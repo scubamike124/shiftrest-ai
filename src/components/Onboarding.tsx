@@ -36,7 +36,11 @@ const ONBOARDING_DOCS = ["terms", "privacy", "disclaimers", "safety", "electroni
 export function Onboarding() {
   const queryClient = useQueryClient();
   const { ready: sessionReady, hasSession, hasAccessToken } = useSession();
-  const { data: prefs, isFetched, isError } = useQuery({
+  const {
+    data: prefs,
+    isFetched,
+    isError,
+  } = useQuery({
     queryKey: ["prefs"],
     queryFn: fetchPrefs,
     initialData: DEFAULT_PREFS,

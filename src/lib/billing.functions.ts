@@ -120,7 +120,11 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
       const customerId = await resolveOrCreateCustomer(stripe, { email, userId });
       // One free trial per customer: a customer who has ever had a subscription (any status, including a lapsed or
       // trialing one) checks out without another 14-day trial.
-      const prior = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 1 });
+      const prior = await stripe.subscriptions.list({
+        customer: customerId,
+        status: "all",
+        limit: 1,
+      });
       const trialEligible = prior.data.length === 0;
 
       // Subscription mode only: one-time (payment-mode) checkout is no longer
