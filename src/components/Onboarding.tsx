@@ -36,7 +36,11 @@ const ONBOARDING_DOCS = ["terms", "privacy", "disclaimers", "safety", "electroni
 export function Onboarding() {
   const queryClient = useQueryClient();
   const { ready: sessionReady, hasSession, hasAccessToken } = useSession();
-  const { data: prefs, isSuccess } = useQuery({
+  const {
+    data: prefs,
+    isFetched,
+    isError,
+  } = useQuery({
     queryKey: ["prefs"],
     queryFn: fetchPrefs,
     initialData: DEFAULT_PREFS,
@@ -57,7 +61,12 @@ export function Onboarding() {
   }, []);
 
   const authOk = sessionReady && hasSession && hasAccessToken;
-  const open = ready && authOk && isSuccess && !prefs.onboarded && !dismissed;
+  // Decide from the user's REAL prefs only. initialData (DEFAULT_PREFS, onboarded: false) counts as a successful query,
+  // so the full-screen onboarding used to flash open for returning users until the fetch landed, swallowing taps on
+  // the bottom navigation during that window (WebKit e2e: "bottom navigation reaches the main tabs"). isFetched is
+  // false until a fetch has completed. A failed read keeps it closed: fetchPrefs reports a read error as onboarded
+  // (prefs.ts), and a thrown error is excluded here, so someone who already finished it is never sent back through.
+  const open = ready && authOk && isFetched && !isError && !prefs.onboarded && !dismissed;
   if (!open) return null;
 
   const NAME_STEP_INDEX = INTRO_SLIDES.length; // after intro slides
@@ -221,7 +230,7 @@ export function Onboarding() {
       <DebugHUD
         signedIn={sessionReady ? hasSession : null}
         companionOn={false}
-        prefsLoaded={isSuccess}
+        prefsLoaded={isFetched}
         micState="not-mounted"
         voiceStatus="not-mounted"
         orbState="onboarding"

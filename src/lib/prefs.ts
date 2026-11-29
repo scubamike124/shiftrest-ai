@@ -345,7 +345,11 @@ export async function fetchPrefs(): Promise<Prefs> {
     )
     .eq("user_id", uid)
     .maybeSingle();
-  if (error || !data) return DEFAULT_PREFS;
+  // A failed read (offline cold start, a 5xx) is not "no prefs": the defaults are returned so every screen keeps
+  // working, but marked onboarded so a returning user is not sent through onboarding again. A missing row (no error)
+  // is a genuinely new user, who gets the defaults with onboarded: false.
+  if (error) return { ...DEFAULT_PREFS, onboarded: true };
+  if (!data) return DEFAULT_PREFS;
   return rowToPrefs(data as Row);
 }
 

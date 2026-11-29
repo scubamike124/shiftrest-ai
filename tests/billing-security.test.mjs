@@ -23,6 +23,15 @@ function fixture(options = {}) {
       const key = lookup_keys[0];
       return {data:[{id:'price_test',lookup_key:key,active:true,type:key==='restpilot_lifetime'?'one_time':'recurring',product:'prod_test',recurring:{interval:key==='restpilot_monthly'?'month':'year',interval_count:1},...options.price}]};
     } },
+    subscriptions: {
+      async list({ customer, status, limit }) {
+        calls.push("subscription:list");
+        assert.equal(status, "all");
+        assert.equal(limit, 1);
+        assert.ok(customer);
+        return { data: options.priorSubscriptions ?? [] };
+      },
+    },
     products: { async retrieve() {return {name:'Lifetime'};} },
     checkout: { sessions: { async create(payload) { calls.push('checkout:create'); checkoutPayload=payload; return {client_secret:'test_secret'}; } } },
     billingPortal: { sessions: { async create(payload) {calls.push('portal:create');portalPayload=payload;return {url:'https://billing.stripe.com/test'};} } },

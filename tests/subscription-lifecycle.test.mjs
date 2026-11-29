@@ -290,7 +290,13 @@ test('(c) duplicates: guard lets checkout proceed unchanged once the Apple subsc
   const h = checkoutHarness({ env: { NODE_ENV: 'production', IAP_ENABLED: 'true' },
     storeRows: [{ environment: 'live', plan: 'monthly', period_type: 'normal', expires_at: iso(Date.now() - DAY), grace_expires_at: null, will_renew: false }] });
   assert.equal((await h.checkout('restpilot_monthly')).clientSecret, 'cs_secret_test');
-  assert.deepEqual(h.stripeCalls, ['prices.list', 'customers.search', 'customers.create', 'checkout.sessions.create']);
+  assert.deepEqual(h.stripeCalls, [
+    "prices.list",
+    "customers.search",
+    "customers.create",
+    "subscriptions.list",
+    "checkout.sessions.create",
+  ]);
 });
 
 test('(c) duplicates: guard fails closed when the App Store status cannot be read', async () => {
@@ -339,6 +345,12 @@ function checkoutHarness({ env, storeRows = [], storeError = null }) {
     customers: { async search() { stripeCalls.push('customers.search'); return { data: [] }; }, async create() { stripeCalls.push('customers.create'); return { id: 'cus_new' }; } },
     prices: { async list({ lookup_keys }) { stripeCalls.push('prices.list'); const k = lookup_keys[0];
       return { data: [{ id: `price_${k}`, lookup_key: k, active: true, type: 'recurring', product: 'prod', recurring: { interval: k === 'restpilot_monthly' ? 'month' : 'year', interval_count: 1 } }] }; } },
+    subscriptions: {
+      async list() {
+        stripeCalls.push("subscriptions.list");
+        return { data: [] };
+      },
+    },
     checkout: { sessions: { async create() { stripeCalls.push('checkout.sessions.create'); return { client_secret: 'cs_secret_test' }; } } },
   };
   const supabase = {
