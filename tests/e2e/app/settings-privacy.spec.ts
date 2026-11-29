@@ -214,7 +214,14 @@ test.describe("cookie consent", () => {
 
   test("banner offers reject-non-essential and remembers the choice", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: /Reject non-essential/i }).click();
+    // The banner collapses to a "Cookie preferences" pill after 6s without interaction (CookieBanner), which a slow
+    // first load (WebKit in CI) can already have used up: reopen it from the pill, as a visitor would.
+    const reject = page.getByRole("button", { name: /Reject non-essential/i });
+    const pill = page.getByRole("button", { name: "Cookie preferences" });
+    await expect(async () => {
+      if (await pill.isVisible()) await pill.click();
+      await reject.click({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     await page.reload();
     await expect(page.getByRole("button", { name: /Reject non-essential/i })).toHaveCount(0);
   });
