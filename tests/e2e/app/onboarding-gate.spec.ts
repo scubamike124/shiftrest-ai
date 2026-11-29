@@ -45,15 +45,16 @@ test.describe("onboarding gate", () => {
   test("a failed prefs read never sends a returning user through onboarding", async ({
     authedPage: page,
   }) => {
-    await page.route("**/rest/v1/user_prefs*", (route) =>
-      route.request().method() === "GET"
-        ? route.fulfill({
-            status: 503,
-            contentType: "application/json",
-            body: '{"message":"unavailable"}',
-          })
-        : route.continue(),
-    );
+    let failedReads = 0;
+    await page.route("**/rest/v1/user_prefs*", (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      failedReads += 1;
+      return route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: '{"message":"unavailable"}',
+      });
+    });
     await page.goto("/dashboard");
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await page.waitForLoadState("networkidle");
