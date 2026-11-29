@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, RefreshCw, Sparkles, Moon, Sun, Coffee, Bed, Car, Heart, Bell } from "lucide-react";
-import { aiTomorrowPreview, type TomorrowPreviewResponse, type TomorrowPreviewBlock } from "@/lib/ai-client";
+import {
+  aiTomorrowPreview,
+  OFFLINE_AI_MESSAGE,
+  type TomorrowPreviewResponse,
+  type TomorrowPreviewBlock,
+} from "@/lib/ai-client";
+import { useRetryOnReconnect } from "@/hooks/use-online";
 import { FeedbackChips } from "./FeedbackChips";
 import { ConfidenceBadge, RecommendationActions, WhyButton } from "./ai/trust";
 
@@ -76,6 +82,10 @@ export function TomorrowPreviewCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, enabled]);
 
+  // R6: a card that failed because the device was offline retries once when the
+  // connection returns (debounced; see src/lib/offline-retry.ts).
+  useRetryOnReconnect(!data && error === OFFLINE_AI_MESSAGE, () => void load(true));
+
   if (!signedIn || !enabled) return null;
 
   return (
@@ -93,7 +103,7 @@ export function TomorrowPreviewCard({
           onClick={() => load(true)}
           disabled={loading}
           aria-label="Refresh tomorrow"
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
@@ -110,7 +120,12 @@ export function TomorrowPreviewCard({
       {error && !data && (
         <div className="mt-4 text-sm text-muted-foreground">
           <p>{error}</p>
-          <button onClick={() => load(true)} className="mt-2 text-sm font-semibold text-primary">Try again</button>
+          <button
+            onClick={() => load(true)}
+            className="hit-area mt-2 text-sm font-semibold text-primary"
+          >
+            Try again
+          </button>
         </div>
       )}
 

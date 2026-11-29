@@ -5,6 +5,8 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Recommendation } from "@/lib/recommendations";
 import { lsGet, lsSet } from "@/lib/offline/cache";
+import { aiFetchBackground } from "@/lib/ai/consent-client";
+import { aiRefusalText, readAIRefusal } from "@/lib/ai/refusal-client";
 
 async function authHeaders(): Promise<{ headers: HeadersInit; userId: string | null }> {
   const { data } = await supabase.auth.getSession();
@@ -35,6 +37,9 @@ function aiCacheScope(payload: Record<string, unknown>): string {
   return `ai:${intent}${tail}`;
 }
 
+/** The message of an AI request that failed because the device was offline. */
+export const OFFLINE_AI_MESSAGE = "You're offline and I don't have a cached version of this yet.";
+
 class OfflineAiError extends Error {
   constructor(message: string) {
     super(message);
@@ -64,18 +69,19 @@ async function postIntent<T>(payload: Record<string, unknown>): Promise<T> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     const cached = lsGet<T>(scope, userId);
     if (cached) return cached.value;
-    throw new OfflineAiError("You're offline and I don't have a cached version of this yet.");
+    throw new OfflineAiError(OFFLINE_AI_MESSAGE);
   }
 
   try {
-    const res = await fetch("/api/ai", {
+    const res = await aiFetchBackground("/api/ai", {
       method: "POST",
       headers,
       body: JSON.stringify({ ...localTimePayload(), ...payload }),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error || `AI request failed (${res.status})`);
+      // Text chosen by the server's `code` (request limit / allowance / provider
+      // busy), so a card never shows a raw "rate_limited" or a wrong reason.
+      throw new Error(aiRefusalText(await readAIRefusal(res), `AI request failed (${res.status})`));
     }
     const json = (await res.json()) as T;
     // Persist on success so the next offline open has something to show.
@@ -86,7 +92,7 @@ async function postIntent<T>(payload: Record<string, unknown>): Promise<T> {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       const cached = lsGet<T>(scope, userId);
       if (cached) return cached.value;
-      throw new OfflineAiError("You're offline and I don't have a cached version of this yet.");
+      throw new OfflineAiError(OFFLINE_AI_MESSAGE);
     }
     throw e;
   }

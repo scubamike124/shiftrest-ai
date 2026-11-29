@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { SafetyNote } from "@/components/legal/SafetyNote";
 import { Link } from "@tanstack/react-router";
 import { Sparkles, AlertCircle, Clock, ArrowRight, RefreshCw, Info } from "lucide-react";
-import { aiRightNow, type RightNowResponse } from "@/lib/ai-client";
+import { aiRightNow, OFFLINE_AI_MESSAGE, type RightNowResponse } from "@/lib/ai-client";
+import { useRetryOnReconnect } from "@/hooks/use-online";
 import { FeedbackChips } from "./FeedbackChips";
 import { ConfidenceBadge, RecommendationActions, WhyButton } from "./ai/trust";
 
@@ -127,6 +128,10 @@ export function RightNowCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, ctxFingerprint]);
 
+  // R6: a card that failed because the device was offline retries once when the
+  // connection returns (debounced; see src/lib/offline-retry.ts).
+  useRetryOnReconnect(!data && error === OFFLINE_AI_MESSAGE, () => void load(true));
+
   if (!signedIn) {
     return (
       <section className="relative overflow-hidden rounded-[28px] border border-primary/20 bg-card p-6">
@@ -167,7 +172,7 @@ export function RightNowCard({
           onClick={() => load(true)}
           disabled={loading}
           aria-label="Refresh"
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
@@ -187,7 +192,7 @@ export function RightNowCard({
           <p>{error}</p>
           <button
             onClick={() => load(true)}
-            className="mt-2 text-sm font-semibold text-primary"
+            className="hit-area mt-2 text-sm font-semibold text-primary"
           >
             Try again
           </button>
