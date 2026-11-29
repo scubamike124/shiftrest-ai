@@ -60,8 +60,8 @@ export function Onboarding() {
   // Decide from the user's REAL prefs only. initialData (DEFAULT_PREFS, onboarded: false) counts as a successful query,
   // so the full-screen onboarding used to flash open for returning users until the fetch landed, swallowing taps on
   // the bottom navigation during that window (WebKit e2e: "bottom navigation reaches the main tabs"). isFetched is
-  // false until a fetch has completed; a failed fetch keeps it closed rather than showing onboarding to someone who
-  // may already have finished it.
+  // false until a fetch has completed. A failed read keeps it closed: fetchPrefs reports a read error as onboarded
+  // (prefs.ts), and a thrown error is excluded here, so someone who already finished it is never sent back through.
   const open = ready && authOk && isFetched && !isError && !prefs.onboarded && !dismissed;
   if (!open) return null;
 
