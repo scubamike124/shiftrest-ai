@@ -47,14 +47,15 @@ export function CookieBanner() {
 
   if (mode === "hidden") return null;
 
-  // Floating pill — never blocks content. Tappable to reopen.
+  // Floating pill — never blocks content. Tappable to reopen. z-[45]: above the bottom navigation (z-40), below every
+  // sheet and dialog (z-50+), so it can no longer cover a sheet's buttons (QA R5: Skip on the Companion intro sheet).
   if (mode === "pill") {
     return (
       <button
         type="button"
         onClick={() => setMode("banner")}
         aria-label="Cookie preferences"
-        className="fixed z-[70] inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-full border border-border bg-card/90 text-[11px] font-medium sm:h-auto sm:w-auto sm:px-3 sm:py-2 text-foreground shadow-lg backdrop-blur-md transition hover:bg-card"
+        className="fixed z-[45] inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-full border border-border bg-card/90 text-[11px] font-medium sm:h-auto sm:w-auto sm:px-3 sm:py-2 text-foreground shadow-lg backdrop-blur-md transition hover:bg-card"
         style={{
           left: "calc(env(safe-area-inset-left, 0px) + 12px)",
           bottom: "calc(env(safe-area-inset-bottom, 0px) + var(--app-bottom-nav, 0px) + 12px)",
