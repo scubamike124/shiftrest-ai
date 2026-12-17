@@ -13,17 +13,18 @@
 - [x] Change C switched off again at the owner's request (empty closed tables remain; deleting them needs the owner to allow breaking database changes)
 - [x] Fix D applied and checked: email queue and request-limit helpers backend-only
 - [ ] Apple purchases, including a fresh App Store tables migration (handover §14) — waits on the Apple setup and the RevenueCat-or-StoreKit decision
-- [ ] Apple Health feeding the plan (needs the plan-timing port) — next development pass
 - [ ] Home redesign, themes, AI failover from the release candidate — next development pass
 - [ ] zod 4 upgrade — needs its own test pass
 - [x] Deep security scan: 8 critical (email queue, fix D), 14 warnings listed in the handover §13
-- [ ] Deep-scan warnings (return links, contact recipient, calendar feed fetch, voice ids) — next development pass
 
 ## Final pass (owner, 17 Dec 06:35 UTC)
-- [ ] Resolve the 12 deep-scan warnings where applicable
-- [ ] Signed-in checks on the published site
-- [ ] Live Companion and voice check with the test account
-- [ ] Apple Health feeding the recovery plan, existing scheduling unchanged
-- [ ] Subscription access and checkout check without a real charge
-- [ ] Final Codex handover: White Glove, 20-profile mobile testing, TestFlight
-- [ ] Publish the checkout fix and this pass's security fixes (owner approved 17 Dec 06:49), then re-check the live Upgrade page
+- [x] 12 deep-scan warnings: 8 fixed, 4 accepted with reasons (handover §16.2)
+- [x] Website checkout restored on the live site and guarded by a live check
+- [x] Signed-in checks on the published site
+- [x] Companion, tap-to-talk and spoken replies checked live
+- [x] Two-way live voice: owner decided to keep it off for now
+- [x] Apple Health feeding the recovery plan, existing scheduling unchanged
+- [x] Live checkout opened for both plans without paying
+- [x] Final Codex handover: §16 (White Glove, 20-profile matrix, TestFlight)
+- [ ] Owner to confirm the proposed 20-profile matrix
+- [ ] Apple purchases — waits on the purchase-provider decision and a fresh App Store tables change

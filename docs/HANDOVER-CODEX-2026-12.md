@@ -212,3 +212,110 @@ Owner approved the publish. `main` at `994549e` is on https://restpilotai.com, b
 - The 10 deep-scan findings closed by fix D are marked fixed; 12 warnings remain (§13).
 
 Not rechecked on the live site after publishing: signed-in pages, a Companion reply, live voice, a real payment. They were checked in the preview against the same backend before the publish (§9), except live voice and payment, which were not exercised at all.
+
+
+## 16. Final development pass, 17 Dec 2026 (web side ready for native release preparation)
+
+`main` at the commit that contains this section is on https://restpilotai.com, build `b-1797490347812`. `node scripts/post-publish-verify.mjs`: 26 PASS, 0 FAIL. `python3 scripts/qa/readonly-smoke.py https://restpilotai.com`: 87 of 89 (the 2 Railway-only "app preview" checks).
+
+### 16.1 Incident found and fixed: website checkout was off after the first publish
+
+After the publish in §15 the live Upgrade and Pricing pages showed "New subscriptions are available in the RestPilot iPhone app" and no checkout. Cause: the switch was kept on only by `VITE_WEB_CHECKOUT_ENABLED="true"` in `.env.production`, and the publish step writes its own `.env.production` (payments token), so the line never reached the published build. It was off from about 06:30 to 06:55 UTC; existing subscribers were not affected.
+
+Fix: `src/lib/billing-flags.ts` now treats website checkout as **on unless a build sets the exact value `"false"`**. `scripts/post-publish-verify.mjs` has two new checks ("/pricing offers website checkout", "/paywall offers website checkout") so this cannot pass silently again. The iPhone app is unaffected: inside the app shell the page shows no purchase button and the server refuses checkout (`native-app.ts`, `billing.functions.ts`).
+
+Do not rely on `.env.production` or `.env.development` for any switch that must survive a Lovable publish.
+
+### 16.2 Security warnings (12) resolved
+
+| Warning | Result |
+|---|---|
+| Checkout return link, billing-portal return link | Fixed: `src/lib/billing-return-url.ts`; only RestPilot's own hosts or the request's own origin |
+| Calendar feed fetch can reach internal addresses | Fixed: `src/lib/calendar/url-guard.ts`; public hosts only, standard ports, redirects followed by hand and re-checked (max 4). DNS answers are not checked (not possible in the Worker runtime) |
+| Any ElevenLabs voice on `/api/tts-elevenlabs` | Fixed: `src/lib/companion/eleven-voices.ts`; only the four listed voices |
+| Contact form can email any address with chosen text | Fixed: acknowledgement has fixed wording and is limited to one per address per hour |
+| App-email route reveals who unsubscribed | Fixed: a signed-in caller can only send to their own address (templates with a fixed recipient unchanged) |
+| Unsubscribe token in a failure log | Fixed |
+| `has_role` answers about any account | Fixed in the database (`drizzle/migrations/0005_has_role_own_account_only.sql`, owner approved): signed-in callers get an answer only about themselves; backend unaffected. Checked: test account asking about the admin account gets `false` |
+| Lab Simli face id, lab Simli voice id | Accepted, not changed: staff-only lab tools behind tester/admin role, AI permission and the daily allowance |
+| `/api/ai` accepts caller-supplied earlier assistant turns | Accepted: history is held by the browser by design; affects only the caller's own chat and allowance; crisis screening runs server-side on every user turn |
+| Live-voice key usable for 60 s after permission is withdrawn | Accepted: 60-second lifetime, same user only, no provider-side revocation |
+
+Tests: `tests/security-hardening.test.mjs`. The Security view shows no active findings; the deep scan has not been re-run on the new commit.
+
+### 16.3 Apple Health in the recovery plan
+
+- `src/lib/health/device-insights.ts` (ported from the release candidate, adapted to `main`'s engine). Inside the iPhone app, Apple Health nights from the last 14 days feed sleep debt, HRV trend, fatigue and recovery, and "last night" on Home.
+- Home (`dashboard.tsx`): "Last night" shows "Measured · from Apple Health"; the summary card shows "Estimate · includes your sleep and HRV from Apple Health"; advice driven by measurements is labelled "Estimate · from Apple Health data". Plan (`plan.tsx`) uses the same calculation and label.
+- Privacy rule kept: Apple Health stays on the phone. The text sent to the AI (`contextString`) is always the one computed without Apple Health, and `CompanionWhisper` gets the non-Apple-Health insights.
+- Existing scheduling is unchanged: with no Apple Health nights (every web user) the result is the same `computeInsights` call as before. The plan's event times (`schedule-core` work on the Railway line) were **not** ported; shift anchors, reminders and plan times are exactly as they were.
+- Tests: `tests/apple-health-plan.test.mjs` (4). Browser check in the preview with seeded nights: labels appear on Home and Plan, 5 h nights produce the "Bank … extra tonight" advice, and everything disappears when the stored nights are removed.
+- Not checked: real HealthKit data from the plugin on a device. That is Codex's device test (profile 9 to 12 below).
+
+### 16.4 Verified on the published site with the existing test account (WGT Test)
+
+| Area | Result |
+|---|---|
+| Signed-in pages | Profile (shows the account email), Home, Plan, Memory, Decisions, Sleep Sounds, Coach, Playbooks, Shift Swap, Privacy settings all load, no page errors |
+| Data persistence | Event added, survived reload, deleted, stayed deleted |
+| Companion (typed) | `/api/ai` 200, relevant reply, spoken reply requested (`/api/tts` 200) |
+| Tap-to-talk (Pilot) | Recording with a synthetic microphone: `/api/stt` 200, `/api/tts` 200 |
+| Two-way live voice | **Off by design.** `mintRealtimeSession` answers "voice_disabled" because the secret `REALTIME_VOICE_ENABLED` is not `1`. The owner decided on 17 Dec to keep it off for now; do not set it without a hard spend limit on the OpenAI key. The accounting functions it needs exist (§13) but have not been exercised end to end |
+| Checkout | Live Stripe checkout opened for Monthly and Annual: "14 days free", then $7.99 per month / $49.99 per year (shown converted to EUR for the test browser's location). No card entered, no charge |
+| Subscription access | Only one subscription row exists (a canceled monthly plan that ended 4 Jul 2026), so there is no active subscriber to test with. The test account correctly shows as free with the Upgrade link. Access rules are covered by `tests/subscription-lifecycle.test.mjs`, `entitlement-merge.test.mjs`, `stripe-webhook-existing.test.mjs` |
+| AI daily allowance | Enforced: the test account hit its 15,000-token allowance during testing and got the friendly limit message (429). For the live checks its allowance was raised temporarily and set back to 15,000 |
+
+Observations, not changed:
+
+- The Stripe **test** catalogue has no RestPilot prices, so checkout in the Lovable preview answers "Price not found". Live has `restpilot_monthly` (799) and `restpilot_annual` (4999). The Stripe account is shared with the owner's other products; nothing there was touched.
+- Opening Home fires several background AI cards (about 8,000 tokens a load when the day's data changed). A free account can use its 15,000 daily allowance in two or three such loads. Worth a product decision before launch.
+- On first visit the cookie banner sits above the "Meet your Companion" sheet's buttons until a cookie choice is made.
+- No real payment, no new-account sign-up and no physical iPhone were exercised.
+
+### 16.5 White Glove checklist for Codex
+
+1. `ios-app/` stays on `codex/restpilot-railway-migration` at `35b5def8`; confirm `capacitor.config.json` loads `https://restpilotai.com`.
+2. Inside the app shell (user agent contains `RestPilotApp/`): Upgrade shows the neutral notice and no prices or purchase buttons; `createCheckoutSession` refuses. Verify on device.
+3. Sign in with Apple and with email; password reset email arrives (`notify.restpilotai.com`).
+4. AI permission is asked before the first AI feature; declining keeps the app usable; Privacy settings can withdraw it.
+5. Reminders: permission prompt, a reminder fires at the planned time, quiet hours respected, "Reminders aren't available in the app yet" never appears on the current build.
+6. Apple Health: connect, see last night on Home with the "Measured" label, plan advice labelled "Estimate", disconnect removes all of it, second account on the same phone sees none of it.
+7. Account deletion from Profile completes and signs out.
+8. Offline: Home and Plan open from the saved plan; banner shown.
+9. Legal links (Terms, Privacy, Subscription Terms) open in the app.
+10. Apple purchases stay off until the owner chooses RevenueCat or direct StoreKit (§11) and approves a fresh App Store tables change (§14).
+
+### 16.6 Twenty-profile mobile test matrix (proposed)
+
+The request named "20-profile mobile testing" but no existing list was found in the repository, so this matrix is a proposal for the owner and Codex to confirm. Run each on the TestFlight build; 1 to 8 also in Safari on the phone.
+
+| # | Profile | Device | Focus |
+|---|---|---|---|
+| 1 | New user, fixed day shifts | iPhone SE (3rd gen) | Onboarding, small-screen layout, first plan |
+| 2 | New user, fixed night shifts | iPhone 15 | Night anchors, wind-down reminder |
+| 3 | 2-on-2-off rotation, 2-week cycle | iPhone 15 Pro Max | Rotation anchor, week A/B |
+| 4 | Pitman / DuPont from Playbooks | iPhone 13 mini | Playbook import, 14-day horizon |
+| 5 | Irregular swings, quick turnarounds | iPhone 14 | Fatigue warnings, nap advice |
+| 6 | Two employers | iPhone 15 | Employer colours, overlapping shifts |
+| 7 | No shifts entered | iPhone SE | Empty states, default plan |
+| 8 | Traveller, time zone change | iPhone 15 | Time zone detection, trip, plan in new zone |
+| 9 | Apple Health, good sleep | iPhone + Apple Watch | Measured last night, no debt advice |
+| 10 | Apple Health, short sleep for a week | iPhone + Apple Watch | Sleep-debt advice with the estimate label |
+| 11 | Apple Health, permission denied | iPhone | Card explains, plan unchanged |
+| 12 | Apple Health, then second account on same phone | iPhone | No data carried over |
+| 13 | Oura or Fitbit connected on the web | iPhone | Server wearable shown; Apple Health takes over when connected |
+| 14 | Reminders allowed, quiet hours set | iPhone | Reminder timing and daily cap |
+| 15 | Reminders denied | iPhone | Fallback wording, no crash |
+| 16 | AI permission declined | iPhone | App usable, AI cards explain |
+| 17 | Free account at daily AI limit | iPhone | Limit message, typed text preserved |
+| 18 | Existing website subscriber (Stripe, test or owner account) | iPhone | Premium recognised in the app, "Manage" opens outside purchase rules correctly |
+| 19 | Low connectivity / airplane mode | iPhone | Offline plan, retry on reconnect |
+| 20 | Accessibility: VoiceOver, largest text size, reduced motion | iPhone | Labels, focus order, no clipped text |
+
+### 16.7 TestFlight preparation, in order
+
+1. White Glove checklist (16.5) on a signed build.
+2. Matrix 16.6; file each failure against `main` (web) or `ios-app/` (native).
+3. Owner decisions still open: purchase provider (§11), live voice switch (16.4), free allowance versus Home's background AI cards (16.4).
+4. App Store Connect: subscription group with `restpilot_monthly` and `restpilot_annual` equivalents, 14-day introductory offer, review notes explaining that purchases are switched off or on.
+5. Any web change needed during testing goes to `main` here and needs the owner's publish approval; run both post-publish scripts afterwards.
