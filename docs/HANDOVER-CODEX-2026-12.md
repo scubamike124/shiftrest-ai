@@ -200,3 +200,15 @@ Consequence for the Apple work: `supabase/pending-migrations/20261115120000_stor
 | Tests | 586 pass, 0 fail, 15 skipped |
 
 Not exercised after D: the request limiter on a live AI or voice call (it uses the service role, which keeps access). The deep scan has not been re-run, so its 8 critical findings still show in the Security view until the next scan.
+
+
+## 15. Published, 17 Dec 2026
+
+Owner approved the publish. `main` at `994549e` is on https://restpilotai.com, build `b-1797488938130`.
+
+- `node scripts/post-publish-verify.mjs`: 24 PASS, 0 FAIL (was 12 FAIL on the Aug 17 build).
+- `python3 scripts/qa/readonly-smoke.py https://restpilotai.com`: 87 of 89 pass; the 2 left are the "app preview" link checks that exist only on the Railway line.
+- `/for-sale` 200; RevenueCat webhook 404 (purchases off).
+- The 10 deep-scan findings closed by fix D are marked fixed; 12 warnings remain (§13).
+
+Not rechecked on the live site after publishing: signed-in pages, a Companion reply, live voice, a real payment. They were checked in the preview against the same backend before the publish (§9), except live voice and payment, which were not exercised at all.
