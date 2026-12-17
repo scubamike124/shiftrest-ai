@@ -181,3 +181,8 @@ test('pricing and paywall wait for positive web detection before showing plans',
     assert.ok(mounted >= 0 && mounted < app && app < wait && wait < plans, route);
   }
 });
+
+test('the sticky site header reserves the iPhone status bar above its controls', () => {
+  const header = read('src/components/site/SiteHeader.tsx').split('<header')[1].split('<div')[0];
+  assert.ok(header.includes('pt-[env(safe-area-inset-top,0px)]'));
+});
