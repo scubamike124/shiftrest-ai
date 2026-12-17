@@ -1910,7 +1910,6 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      apply_store_entitlement: { Args: { _snapshot: Json }; Returns: boolean }
       charge_voice_overage: {
         Args: {
           _bucket: number

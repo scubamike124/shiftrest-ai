@@ -8,11 +8,11 @@
 - [x] Security checks: quick scan, database notices, package scan, live database review
 - [x] Approval document: docs/OWNER-APPROVAL-2026-12.md
 - [x] Codex handover: docs/HANDOVER-CODEX-2026-12.md
-- [x] Apply and check database changes A, B and C (owner approved 17 Dec)
+- [x] Apply and check database changes A and B (owner approved 17 Dec)
 - [ ] Publish to restpilotai.com (owner approved 17 Dec) and run the two post-publish checks
-- [ ] Keep or remove change C — waits on the owner's answer (later message said A and B only)
-- [ ] Fix D: email queue and request-limit helpers backend-only — waits on the owner's approval
-- [ ] Apple purchases — waits on the Apple setup and the RevenueCat-or-StoreKit decision
+- [x] Change C switched off again at the owner's request (empty closed tables remain; deleting them needs the owner to allow breaking database changes)
+- [x] Fix D applied and checked: email queue and request-limit helpers backend-only
+- [ ] Apple purchases, including a fresh App Store tables migration (handover §14) — waits on the Apple setup and the RevenueCat-or-StoreKit decision
 - [ ] Apple Health feeding the plan (needs the plan-timing port) — next development pass
 - [ ] Home redesign, themes, AI failover from the release candidate — next development pass
 - [ ] zod 4 upgrade — needs its own test pass

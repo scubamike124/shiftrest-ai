@@ -22,6 +22,20 @@
       "when": 1797488277016,
       "tag": "0002_store_entitlements",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797488809829,
+      "tag": "0003_retire_store_entitlements",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797488830555,
+      "tag": "0004_lock_email_queue_and_rate_limit_functions",
+      "breakpoints": true
     }
   ]
 }

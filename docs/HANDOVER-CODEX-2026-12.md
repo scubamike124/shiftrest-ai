@@ -181,3 +181,22 @@ Notes:
 22 findings: 8 critical, 14 warnings. The 8 critical are four functions reported twice: `enqueue_email`, `read_email_batch`, `delete_email`, `move_to_dlq` can be run without signing in. Confirmed on the live database. Proposed fix D is in `docs/OWNER-APPROVAL-2026-12.md` and waits for the owner. It also covers the warnings on `rate_limit_hit` and `email_queue_dispatch`.
 
 Warnings left open, for a later pass: checkout and billing-portal return links accept an outside address; `/api/public/contact` can email a caller-chosen recipient; calendar feed fetch can reach internal addresses; `/api/ai` accepts caller-supplied earlier assistant turns; `/api/tts-elevenlabs` and the lab Simli routes accept any voice or face id; unsubscribe tokens appear in a failure log; `has_role` lets a signed-in user test whether an account is staff; the transactional send route reveals who unsubscribed; a minted live-voice key stays usable after AI permission is withdrawn.
+
+
+## 14. Update, 17 Dec 2026 06:30 UTC: C retired, fix D applied
+
+**Change C is switched off again** (owner's answer: "Remove C"). `drizzle/migrations/0003_retire_store_entitlements.sql` restored `has_active_subscription` to the earlier definition (Stripe and lifetime only; compared with the pre-change text), dropped `apply_store_entitlement`, dropped the read policy and revoked every app role, including `service_role`, from `store_entitlements` and `store_webhook_events`. Both tables were empty. The project's permission setting blocks dropping tables, so the two tables remain as empty, closed shells with a `DEPRECATED` comment. §13's rows about C describe the state before this.
+
+Consequence for the Apple work: `supabase/pending-migrations/20261115120000_store_entitlements.sql` can no longer be applied as written, because its `create table` statements would hit the existing shells. When the owner approves Apple purchases, write a new migration that re-adds the grants, the policy (with `(select auth.uid())`), `apply_store_entitlement` and the App Store clause in `has_active_subscription`; or drop the shells first once the owner allows breaking changes in Settings, Agent permissions. Until then the code path is unchanged: `IAP_ENABLED` is unset.
+
+**Fix D is applied** (owner approved). `drizzle/migrations/0004_lock_email_queue_and_rate_limit_functions.sql` removed EXECUTE from `PUBLIC`, `anon` and `authenticated` on `enqueue_email`, `read_email_batch`, `delete_email`, `move_to_dlq`, `email_queue_dispatch` and `rate_limit_hit`; `service_role` keeps it.
+
+| Check after D | Result |
+|---|---|
+| Signed-out call to `enqueue_email`, `rate_limit_hit`, `email_queue_dispatch` | 401, each |
+| Signed-in (test account) call to the same three | 403, each |
+| Function privileges on all six | `postgres` and `service_role` only |
+| Password-reset request for the test account | accepted; `email_send_log` shows `recovery` pending then sent two seconds later |
+| Tests | 586 pass, 0 fail, 15 skipped |
+
+Not exercised after D: the request limiter on a live AI or voice call (it uses the service role, which keeps access). The deep scan has not been re-run, so its 8 critical findings still show in the Security view until the next scan.
