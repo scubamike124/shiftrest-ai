@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPrefs } from "@/lib/prefs";
+import { useAIConsent } from "@/lib/ai/consent-client";
 import { Sparkles, ShieldCheck, Mic2 } from "lucide-react";
 import {
   Sheet,
@@ -51,12 +52,17 @@ export function CompanionIntroSheet() {
   const { data: prefs, isSuccess, isFetched } = useQuery({ queryKey: ["prefs"], queryFn: fetchPrefs });
   const onboarded = isSuccess && isFetched && prefs.onboarded;
 
+  // The AI permission dialog is modal too. While it is up the sheet stays
+  // away, so two modal layers never stack (the dialog was hidden from screen
+  // readers and keyboard focus behind the sheet); the sheet shows afterwards.
+  const { dialogOpen: aiConsentOpen } = useAIConsent();
+
   // Open once per device after mount, once onboarding has cleared.
   useEffect(() => {
-    if (!onboarded || hasSeenCompanionIntro()) return;
+    if (!onboarded || aiConsentOpen || hasSeenCompanionIntro()) return;
     const id = window.setTimeout(() => setOpen(true), 600);
     return () => window.clearTimeout(id);
-  }, [onboarded]);
+  }, [onboarded, aiConsentOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -83,7 +89,7 @@ export function CompanionIntroSheet() {
   const StepIcon = STEPS[step].icon;
 
   return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
+    <Sheet open={open && !aiConsentOpen} onOpenChange={handleOpenChange}>
       <SheetContent
         side="bottom"
         className="mx-auto flex max-h-[90dvh] max-w-lg flex-col overflow-y-auto rounded-t-3xl border-border bg-card pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl"

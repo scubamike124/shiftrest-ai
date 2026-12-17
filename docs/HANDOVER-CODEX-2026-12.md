@@ -71,3 +71,81 @@ If the 19 come from another run (for example the Playwright suite on the release
 - The app identifies itself with `RestPilotApp/<version>` in the user agent; `main` refuses website checkout and the Stripe portal for it, and shows the App Store paywall only when the server reports `iapReady`.
 - Product ids on both sides: `restpilot_monthly` ($7.99), `restpilot_annual` ($49.99), each with a 14-day free trial.
 - Order: owner items 2 to 4, then a signed TestFlight build, sandbox purchase, restore and cancel on a real iPhone, then the flags.
+
+---
+
+# Update, 17 Dec 2026 (second pass)
+
+Owner decisions today: **stay on Lovable hosting**, **website checkout stays on**, prices unchanged ($7.99, $49.99, 14-day trial). The Railway line is therefore not the production target; `main` is. Section 5, item 2 above is settled.
+
+## 7. Commits
+
+- `7dab6fd0e79bfabc5d8a701511f4b7e251c514af` on GitHub `main`: the first pass (confirmed through the GitHub API).
+- `767d4d3` on `main`: Apple Health and phone reminders. It was saved automatically by Lovable under the title "Verified App Store & $109.99"; that title is not a description of its content and no $109.99 price exists anywhere.
+- The commit that adds this section: the pop-up fix, package updates, the approval document and the read-only check script.
+
+## 8. Reconciled in this pass
+
+From the release candidate, unchanged unless noted:
+
+- **Native bridge** (`src/components/native/NativeAppBridge.tsx`, `src/lib/native/*`): deep links, notification taps, the saved offline plan, sync of reminders on sign-in and sign-out.
+- **Phone reminders** (`NativeRemindersCard`, `src/lib/native/reminders.ts`): shown in Profile inside the app when the local-notifications plugin is present; the website keeps web push.
+- **Apple Health, on the phone** (`AppleHealthCard`, `src/hooks/use-apple-health.ts`, `src/lib/health/*`): connect, read-only, stored on the phone, tied to the account, deleted on Disconnect.
+- Tests: `native-reminders` (15), `apple-health` (14 of 18), `apple-health-availability`.
+- Everything is invisible in a normal browser; the website is unchanged.
+
+**Not yet on `main`:** Apple Health changing the plan the phone shows (`src/lib/health/device-insights.ts` and its use in the dashboard and plan pages). It depends on the release candidate's rewrite of the plan timing (`schedule-core.ts`, `insights.ts`, `recommendations.ts`, `sleep-engine.ts`, Long Clock), which changes the times every web user sees. That port needs its own pass with the Playwright suite. The four tests that cover it were left out of `tests/apple-health.test.mjs` and are marked there. Also still only on the release candidate: the Home redesign and themes, AI model failover, the QA workflows, the Maestro flows.
+
+Fixes found while testing:
+- The "Meet your Companion" sheet and the AI permission dialog opened on top of each other; the dialog was unreachable for keyboard and screen-reader users. The sheet now waits for the dialog.
+- The collapsed cookie chip no longer sits above sheets and dialogs (release candidate QA item R5).
+- 13 indirect packages updated to versions with security fixes (`bun.lock` only).
+
+## 9. Verified in this pass
+
+| Check | Result |
+|---|---|
+| Unit tests | **586 pass, 0 fail, 15 skipped** (the 15 need a local PostgreSQL) |
+| Build and typecheck | OK |
+| Existing test account ("WGT Test", created 15 Nov) | Signs in; saved name and settings load |
+| Scheduling and persistence | An event was added, was still there after a reload, was deleted, and stayed deleted. Only that one row was touched |
+| AI Companion | Permission was asked before any AI use; after Allow, one typed question got a relevant spoken-style reply (HTTP 200) |
+| Password recovery | Request accepted (HTTP 200), confirmation shown, the email service reports the message sent and the sending domain healthy. Opening the link from the inbox was not done |
+| Backend security scan (quick) | No issues found |
+| Database notices | 22 notices of 4 kinds, all older than this work (listed in `docs/OWNER-APPROVAL-2026-12.md`) |
+| Package scan | 2 high and 4 moderate advisories remain, down from 40: `zod` 3 (fix is a major upgrade) and tools used only to preview emails |
+| Live database | Two security changes from November were never applied. See `docs/OWNER-APPROVAL-2026-12.md` |
+
+**Not verified:** creating a brand-new account end to end (it creates a real user that cannot be removed afterwards); live voice (needs a microphone, and is refused until database change B is applied); a real Stripe payment; anything on a physical iPhone.
+
+## 10. The 19 failures in run 46210064600
+
+Job 141189374213 is "Live read-only smoke (production)" of the `QA full` workflow on `codex/restpilot-preserve-first-claim` (`b3f60d8c`), 29 Nov 2026. It runs the release candidate's read-only Playwright checks in two browser sizes against restpilotai.com, and is marked informational in the workflow ("Production runs main via Lovable, not this branch"). The run log itself needs a GitHub sign-in and could not be read, so the checks were ported to `scripts/qa/readonly-smoke.py` and run again on 17 Dec:
+
+| Target | Result | Failing checks |
+|---|---|---|
+| restpilotai.com (17 Aug build) | 75 of 89 pass, **14 fail** | per size: $99 on `/pricing`; lifetime wording on `/paywall`; lifetime at `/paywall?plan=lifetime`; price list includes $99; privacy policy date; robots.txt host; no "app preview" link |
+| Lovable preview of `main` | 85 of 89 pass, 4 fail | per size: no "app preview" link; `sw.js` not served in the preview (it is on the published site) |
+
+So 12 of today's 14 live failures are fixed on `main` and clear with a publish. The "app preview" check (2) tests a link that exists only on the Railway line; it should be dropped or rewritten for `main`. The gap between 19 and 14 could not be identified without the log.
+
+## 11. StoreKit without RevenueCat
+
+What exists today: `ios-app/ios/App/RestPilot.storekit` is a local test file for the simulator. It is not a purchase integration. All purchase code, in the app (`@revenuecat/purchases-capacitor` 9.2.2) and on `main` (`src/lib/entitlements/*`, the webhook, the pending tables), is written for RevenueCat.
+
+Going without RevenueCat is possible and needs no paid service, but it is new development:
+
+1. **In the app (Codex, Xcode):** a small Capacitor plugin on StoreKit 2, like `plugins/restpilot-health`: list the two products, buy, restore, report the signed transaction, pass the account id as `appAccountToken`.
+2. **On the server (`main`):** verify Apple's signed transactions against Apple's certificate chain, receive App Store Server Notifications V2 at a new public address, and write the same `store_entitlements` rows. The table currently only accepts `provider = 'revenuecat'`, so change C would need a one-line adjustment before it is applied.
+3. **Owner:** an In-App Purchase key from App Store Connect, stored as a secret.
+
+Trade-off: RevenueCat is free up to $2,500 of tracked revenue a month and 1% of tracked revenue above that (revenuecat.com/pricing, read 17 Dec 2026), and the code for it is written and tested (172 tests). The direct route costs nothing but adds roughly the same amount of code again, plus a security review of the signature checks. Recommendation: start with RevenueCat on the free tier, since nothing is charged until revenue passes $2,500 a month; build the direct route only if that fee becomes a concern. This is the owner's decision; nothing was created.
+
+## 12. For Codex, in order
+
+1. Owner approves `docs/OWNER-APPROVAL-2026-12.md` (database changes A and B, then the publish).
+2. After the publish, run `node scripts/post-publish-verify.mjs` and `python3 scripts/qa/readonly-smoke.py https://restpilotai.com`.
+3. Keep `ios-app/` on `codex/restpilot-railway-migration` at `35b5def8` as the single copy. It needs no change for this pass: the web side it loads now has the bridge, reminders and Apple Health card it expects. Check `capacitor.config.json` still points at `https://restpilotai.com`.
+4. Owner decides RevenueCat or direct StoreKit (§11), then the Apple setup, then database change C.
+5. Signed TestFlight build; on a real iPhone: sign in, reminders permission and a reminder firing, Apple Health connect and disconnect, account deletion, the neutral purchase notice, then sandbox purchase, restore and cancel once purchases are on.
+6. Port the Apple Health plan integration (§8) before App Review, since it is the strongest answer to guideline 4.2.

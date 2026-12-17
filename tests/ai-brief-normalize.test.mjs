@@ -72,7 +72,9 @@ test("companion intro sheet waits for onboarding to finish", () => {
   const src = readFileSync(new URL("../src/components/companion/CompanionIntroSheet.tsx", import.meta.url), "utf8");
   assert.match(src, /queryKey: \["prefs"\]/);
   assert.match(src, /const onboarded = isSuccess && isFetched && prefs\.onboarded/);
-  assert.match(src, /if \(!onboarded \|\| hasSeenCompanionIntro\(\)\) return;/);
+  // It also stays away while the AI permission dialog is up (two modal layers must not stack).
+  assert.match(src, /if \(!onboarded \|\| aiConsentOpen \|\| hasSeenCompanionIntro\(\)\) return;/);
+  assert.match(src, /open=\{open && !aiConsentOpen\}/);
 });
 
 test("dashboard has an h1", () => {

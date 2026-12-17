@@ -1,11 +1,17 @@
 # Roadmap
 
 - [x] Compare the release candidate (35b5def8) with the Lovable project
-- [x] Port the Apple subscription preparation (PR #63, includes #57), inert, website checkout kept on
-- [x] Confirm $7.99 / $49.99 / 14-day trial and no $99 lifetime offer in the preview
-- [x] Handover for Codex: docs/HANDOVER-CODEX-2026-12.md
-- [ ] Publish to restpilotai.com — waits on the owner's go-ahead (clears the 12 live check failures)
-- [ ] Identify the "19 production test failures" — waits on the run log from the owner
-- [ ] Apply the store migration (supabase/pending-migrations) — waits on the owner's approval
-- [ ] Sign-up, password-recovery email, live Companion reply, voice and schedule edits end to end — waits on a test account
-- [ ] Port the remaining release-candidate features to main — waits on the hosting decision (Lovable or Railway)
+- [x] Apple subscription preparation on main (inert), website checkout kept on
+- [x] Phone reminders, native bridge and on-phone Apple Health on main
+- [x] Functional checks with the existing test account (events, Companion reply, password-reset request)
+- [x] Identify the 19 production failures (run 46210064600) and reproduce them
+- [x] Security checks: quick scan, database notices, package scan, live database review
+- [x] Approval document: docs/OWNER-APPROVAL-2026-12.md
+- [x] Codex handover: docs/HANDOVER-CODEX-2026-12.md
+- [ ] Apply database changes A and B — waits on the owner's approval
+- [ ] Publish to restpilotai.com — waits on the owner's approval, after A and B
+- [ ] Database change C and Apple purchases — waits on the Apple setup and the RevenueCat-or-StoreKit decision
+- [ ] Apple Health feeding the plan (needs the plan-timing port) — next development pass
+- [ ] Home redesign, themes, AI failover from the release candidate — next development pass
+- [ ] zod 4 upgrade — needs its own test pass
+- [ ] Deep security scan — started, result pending
