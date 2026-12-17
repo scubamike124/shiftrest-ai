@@ -149,3 +149,35 @@ Trade-off: RevenueCat is free up to $2,500 of tracked revenue a month and 1% of 
 4. Owner decides RevenueCat or direct StoreKit (§11), then the Apple setup, then database change C.
 5. Signed TestFlight build; on a real iPhone: sign in, reminders permission and a reminder firing, Apple Health connect and disconnect, account deletion, the neutral purchase notice, then sandbox purchase, restore and cancel once purchases are on.
 6. Port the Apple Health plan integration (§8) before App Review, since it is the strongest answer to guideline 4.2.
+
+
+## 13. Update, 17 Dec 2026 06:30 UTC: database changes applied
+
+Owner approval received ("A, B, C and publish"). Applied through the Lovable migration tool, byte for byte from the files named in `docs/OWNER-APPROVAL-2026-12.md`. The tool records them under `drizzle/migrations/` (`0000_lock_ai_daily_token_cap`, `0001_voice_session_ledger_and_budget_rpc_lockdown`, `0002_store_entitlements`); do not edit that folder by hand.
+
+Checked on the live database after applying, with the existing test account (WGT Test) through the public API:
+
+| Check | Result |
+|---|---|
+| `user_prefs_guard_ai_cap` trigger present | yes |
+| Signed-in user sets `ai_daily_token_cap` to 9,999,999 | request accepted, value stays 15,000 |
+| Signed-in user calls `has_ai_budget`, `claim_voice_session`, `apply_store_entitlement` | 403 permission denied, each |
+| `claim_voice_session`, `end_voice_session`, `charge_voice_overage` exist, service role only | yes |
+| `store_entitlements`: signed-in read | 200, own rows only (empty) |
+| `store_entitlements`: signed-in insert, signed-out read | 403, 401 |
+| `store_webhook_events`: signed-in read | 403 |
+| `has_active_subscription` Stripe conditions | identical to the previous live definition, plus the App Store clause |
+| Tests after the changes | 586 pass, 0 fail, 15 skipped |
+
+Notes:
+
+- C is applied, so `supabase/pending-migrations/20261115120000_store_entitlements.sql` is now a reference copy (a test reads it). Apple purchases stay off: `IAP_ENABLED` is unset. The owner later wrote "A and B and publish" and has been asked whether to keep C; if the answer is to remove it, a reversing migration drops the two empty tables and the function and restores the earlier `has_active_subscription`.
+- If the direct StoreKit route (§11) is chosen, `store_entitlements.provider` and `store_webhook_events.provider` need their check widened in a new migration.
+- Performance note from the database advisor: the `store_entitlements` read policy should use `(select auth.uid())`. Same access; fold it into the next approved migration.
+- Not exercised: a live voice session end to end (the three functions exist and are locked, but no voice call was made).
+
+### Deep security scan (finished 17 Dec 2026)
+
+22 findings: 8 critical, 14 warnings. The 8 critical are four functions reported twice: `enqueue_email`, `read_email_batch`, `delete_email`, `move_to_dlq` can be run without signing in. Confirmed on the live database. Proposed fix D is in `docs/OWNER-APPROVAL-2026-12.md` and waits for the owner. It also covers the warnings on `rate_limit_hit` and `email_queue_dispatch`.
+
+Warnings left open, for a later pass: checkout and billing-portal return links accept an outside address; `/api/public/contact` can email a caller-chosen recipient; calendar feed fetch can reach internal addresses; `/api/ai` accepts caller-supplied earlier assistant turns; `/api/tts-elevenlabs` and the lab Simli routes accept any voice or face id; unsubscribe tokens appear in a failure log; `has_role` lets a signed-in user test whether an account is staff; the transactional send route reveals who unsubscribed; a minted live-voice key stays usable after AI permission is withdrawn.

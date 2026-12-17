@@ -2,6 +2,8 @@
 
 _Nov 15 2026. Owner decision: RestPilot sells new subscriptions through Apple's App Store (In-App Purchase, through RevenueCat) instead of Stripe. Monthly $7.99 and Annual $49.99 stay, each with a 14-day free trial. There is no lifetime plan. Existing Stripe monthly, annual, past-due and lifetime customers keep working unchanged._
 
+**Update 17 Dec 2026:** the database migration below was applied to the live database with the owner's approval (see `docs/HANDOVER-CODEX-2026-12.md` §13). Skip the "Approve the database migration" step. Everything else here still stands; `IAP_ENABLED` is unset.
+
 Nothing here was published or activated. Nothing called Stripe, RevenueCat or Apple. The database migration has **not** been applied.
 
 ## 1. What is on `main` (all inert until you switch it on)

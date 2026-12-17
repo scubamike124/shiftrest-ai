@@ -1,6 +1,6 @@
 # RestPilot AI: one approval for the database changes and the publish (17 Dec 2026)
 
-Nothing below has been done. Each item waits for the owner's yes.
+**Status, 17 Dec 2026 06:20 UTC:** the owner approved "A, B, C and publish". A, B and C are applied to the live database and checked (see `docs/HANDOVER-CODEX-2026-12.md` §13). A later owner message said "A and B and publish"; C was already in place by then, is inert, and the owner has been asked whether to keep it. A new item, fix D (below), waits for the owner's yes.
 
 ## Why this cannot wait long
 
@@ -45,3 +45,11 @@ Rollback: Lovable keeps earlier versions; the previous build can be restored fro
 - Apple setup (App Store Connect, purchase provider): see `docs/HANDOVER-CODEX-2026-12.md` §7.
 - Raising `zod` to version 4 for one remaining advisory: a major upgrade that needs its own test pass.
 - Database notices that predate this work: email-queue and rate-limit helper functions callable without signing in, and the `pg_net` extension in the public schema.
+
+## Fix D: waiting for approval (found by the deep security scan, 17 Dec 2026)
+
+Six backend helper functions in the live database can be run by anyone, signed in or not: `enqueue_email`, `read_email_batch`, `delete_email`, `move_to_dlq`, `email_queue_dispatch`, `rate_limit_hit`. Checked on the live database: each grants EXECUTE to `anon` and `authenticated`. Effect: a stranger could read queued emails (including sign-in and password-reset links while they wait in the queue), delete them, queue email sent as RestPilot, or use up another person's request limit.
+
+The app calls all six only from the backend with the service role (`src/routes/lovable/email/*`, `src/lib/email/send.server.ts`, `src/lib/api/ratelimit.server.ts`), and the queue dispatch runs from the database's own scheduler. The fix removes EXECUTE from `PUBLIC`, `anon` and `authenticated` and keeps it for `service_role`. No data changes. Check afterwards: a password-reset request still sends its email.
+
+This gap is in the live database today and does not depend on the publish.
