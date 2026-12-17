@@ -155,6 +155,14 @@ for (const p of PLAN_PAGES) {
   if (hits.length === 0) pass(`${p} HTML has no lifetime offer`, "no Lifetime / $99 / Founding Member / restpilot_lifetime");
   else fail(`${p} HTML has no lifetime offer`, hits.map(([n, re]) => `${n} ${snippet(html, re, 30)}`).join("; "));
 }
+// Website checkout must be on (owner decision, 17 Dec 2026). When it is off
+// the plan pages show this note instead of the plan buttons.
+for (const p of PLAN_PAGES) {
+  if (pages[p].status !== 200) continue;
+  /New subscriptions are available in the RestPilot iPhone app/.test(pages[p].text || "")
+    ? fail(`${p} offers website checkout`, 'shows "New subscriptions are available in the RestPilot iPhone app"')
+    : pass(`${p} offers website checkout`, "no app-only purchase note");
+}
 // "$99" or Founding Member on the home page or the other pages as well.
 for (const p of ["/", "/safety", "/coach"]) {
   if (pages[p].status !== 200) continue;

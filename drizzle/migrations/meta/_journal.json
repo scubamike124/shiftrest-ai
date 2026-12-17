@@ -36,6 +36,13 @@
       "when": 1797488830555,
       "tag": "0004_lock_email_queue_and_rate_limit_functions",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797490203763,
+      "tag": "0005_has_role_own_account_only",
+      "breakpoints": true
     }
   ]
 }

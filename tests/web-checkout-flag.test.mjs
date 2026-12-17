@@ -11,22 +11,14 @@ import { loadTs } from './_load-ts.mjs';
 const OFF_MESSAGE = loadBillingFlags().WEB_CHECKOUT_DISABLED_MESSAGE;
 
 // ---- the flag ---------------------------------------------------------------
-test('flag: only the exact string "true" turns website checkout on; unset is off', () => {
-  assert.equal(loadBillingFlags({}).webCheckoutEnabled(), false);
-  for (const v of ['', 'false', '1', 'TRUE', 'yes', ' true']) {
-    assert.equal(loadBillingFlags({ VITE_WEB_CHECKOUT_ENABLED: v }).webCheckoutEnabled(), false, JSON.stringify(v));
+test('flag: website checkout is on unless a build sets the exact string "false" (owner decision, 17 Dec 2026)', () => {
+  // The publish step writes its own .env.production, so the default must not
+  // depend on a line in that file: an unset flag keeps the website selling.
+  assert.equal(loadBillingFlags({}).webCheckoutEnabled(), true);
+  for (const v of ['', 'true', '1', 'FALSE', 'no', ' false']) {
+    assert.equal(loadBillingFlags({ VITE_WEB_CHECKOUT_ENABLED: v }).webCheckoutEnabled(), true, JSON.stringify(v));
   }
-  assert.equal(loadBillingFlags({ VITE_WEB_CHECKOUT_ENABLED: 'true' }).webCheckoutEnabled(), true);
-});
-
-test('flag: the code default stays off; the owner keeps website checkout on in the build env files (decision of 17 Dec 2026)', () => {
-  const env = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
-  const on = /^\s*VITE_WEB_CHECKOUT_ENABLED\s*=\s*["']?true["']?\s*$/m;
-  // Website checkout ($7.99 monthly, $49.99 annual, 14-day trial) keeps selling.
-  assert.match(env('.env.production'), on, '.env.production');
-  assert.match(env('.env.development'), on, '.env.development');
-  // The documented default (and the code default, tested above) is still off.
-  assert.doesNotMatch(env('.env.example'), on, '.env.example');
+  assert.equal(loadBillingFlags({ VITE_WEB_CHECKOUT_ENABLED: 'false' }).webCheckoutEnabled(), false);
 });
 
 // ---- server -------------------------------------------------------------------

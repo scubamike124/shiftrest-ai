@@ -26,3 +26,4 @@
 - [ ] Apple Health feeding the recovery plan, existing scheduling unchanged
 - [ ] Subscription access and checkout check without a real charge
 - [ ] Final Codex handover: White Glove, 20-profile mobile testing, TestFlight
+- [ ] Publish the checkout fix and this pass's security fixes (owner approved 17 Dec 06:49), then re-check the live Upgrade page

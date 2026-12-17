@@ -1,25 +1,26 @@
 // Website (Stripe) checkout switch.
 //
-// Owner decision (Nov 15 2026): new RestPilot subscriptions are sold through
-// Apple's App Store (In-App Purchase in the iPhone app), not Stripe. With
-// VITE_WEB_CHECKOUT_ENABLED unset or anything other than "true" (the
-// default), the website shows plan information only:
+// Owner decision (Dec 17 2026): RestPilot stays on Lovable hosting and keeps
+// selling on the website, so checkout is ON unless a build sets
+// VITE_WEB_CHECKOUT_ENABLED="false". The default lives here, in code, because
+// the publish step writes its own .env.production (payments token) and a flag
+// kept only in that file did not reach the published site.
+//
+// With the switch off, the website shows plan information only:
 //   - no Stripe checkout and no start-trial button on any page;
 //   - createCheckoutSession refuses on the server before any Stripe call.
-// Existing Stripe subscribers are not affected: the Stripe webhook, the
-// Customer Portal (Profile → Manage subscription / Manage billing), account
+// Existing Stripe subscribers are not affected either way: the Stripe webhook,
+// the Customer Portal (Profile → Manage subscription / Manage billing), account
 // deletion's Stripe cancel and lifetime access all keep working.
 //
-// REVENUE RISK: while this is off and the App Store app is not live yet,
-// nobody can start a new paid subscription anywhere. The owner chooses when
-// to Publish it. To sell on the website again, set
-// VITE_WEB_CHECKOUT_ENABLED="true" in .env.production and Publish.
+// The iPhone app never shows website checkout, whatever this says (see
+// native-app.ts and the server refusal in billing.functions.ts).
 //
 // The value is inlined at build time (Vite), identically in the client and
 // server bundles, so the page and the server always agree.
 
 export function webCheckoutEnabled(): boolean {
-  return import.meta.env.VITE_WEB_CHECKOUT_ENABLED === "true";
+  return import.meta.env.VITE_WEB_CHECKOUT_ENABLED !== "false";
 }
 
 /** Server refusal when website checkout is off. */
