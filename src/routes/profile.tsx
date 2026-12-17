@@ -49,6 +49,7 @@ import { getStripeEnvironment, isPaymentsConfigured } from "@/lib/stripe";
 import { toast } from "sonner";
 import { geocodeWeatherQuery } from "@/lib/weather/weather.functions";
 import { WearableCard } from "@/components/WearableCard";
+import { AppleHealthCard } from "@/components/native/AppleHealthCard";
 import { NotificationsSection } from "@/components/NotificationsSection";
 import { AssistantSettings } from "@/components/AssistantSettings";
 import { VoiceSettings } from "@/components/voice/VoiceSettings";
@@ -688,6 +689,8 @@ function Profile() {
       <AssistantSettings prefs={prefs} signedIn={signedIn} onChange={update} />
 
       <VoiceSettings prefs={prefs} signedIn={signedIn} onChange={update} />
+
+      <AppleHealthCard />
 
       <WearableCard />
 
