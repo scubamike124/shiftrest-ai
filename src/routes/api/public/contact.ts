@@ -109,6 +109,15 @@ export const Route = createFileRoute("/api/public/contact")({
 
         const { name, email, subject, message } = parsed.data;
 
+        // The acknowledgement goes to an address the visitor typed, which may
+        // not be theirs. Keep it to one per address per hour, and never put
+        // the visitor's own words in it (see below).
+        const ackLimited = await enforceRateLimit(email.toLowerCase(), {
+          bucket: "contact-ack",
+          limit: 1,
+          windowSec: 60 * 60,
+        });
+
         if (looksLikeSpam({ name, subject, message })) {
           return jsonError(400, "spam_detected");
         }
@@ -119,13 +128,16 @@ export const Route = createFileRoute("/api/public/contact")({
             import("@/lib/ops/alert.server"),
           ]);
 
-          // Confirmation to user
-          await sendTransactionalEmailServer({
-            templateName: "contact-received",
-            recipientEmail: email,
-            idempotencyKey: `contact-${email}-${Date.now()}`,
-            templateData: { name, message },
-          });
+          // Confirmation to the visitor: fixed wording only, so this form
+          // cannot be used to send someone else text of the sender's choosing.
+          if (!ackLimited) {
+            await sendTransactionalEmailServer({
+              templateName: "contact-received",
+              recipientEmail: email,
+              idempotencyKey: `contact-${email}-${Date.now()}`,
+              templateData: {},
+            });
+          }
 
           // Owner alert (uses ops-alert template — routes to OWNER_ALERT_EMAIL).
           // This is a real notification, not an error, so use "warning" so it

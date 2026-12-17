@@ -12,15 +12,10 @@ const RENDERER_KEY = "companion.renderer";
 const TTS_KEY = "companion.tts.provider";
 const ELEVEN_VOICE_KEY = "companion.tts.elevenVoiceId";
 
-// Curated premium voice lineup — 4 personalities, each professionally tuned.
-// Picked from the ElevenLabs official voice library (commercially licensed).
-export const ELEVEN_VOICES = [
-  { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah", tone: "Calm female · default" },
-  { id: "JBFqnCBsd6RMkjVDRZzb", label: "George", tone: "Calm male" },
-  { id: "Xb7hH8MSUJpSbSDYk0k2", label: "Alice", tone: "Warm British" },
-  { id: "XrExE9yKIg1WjnnlVkGX", label: "Matilda", tone: "Soft Australian" },
-] as const;
-export const DEFAULT_ELEVEN_VOICE = "EXAVITQu4vr4xnSDxMaL";
+// Curated premium voice lineup (the list lives in eleven-voices.ts so the
+// server speech routes can refuse any other voice).
+import { ELEVEN_VOICES, DEFAULT_ELEVEN_VOICE } from "./eleven-voices";
+export { ELEVEN_VOICES, DEFAULT_ELEVEN_VOICE };
 
 function readLS(key: string, fallback: string): string {
   if (typeof window === "undefined") return fallback;

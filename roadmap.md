@@ -18,3 +18,11 @@
 - [ ] zod 4 upgrade — needs its own test pass
 - [x] Deep security scan: 8 critical (email queue, fix D), 14 warnings listed in the handover §13
 - [ ] Deep-scan warnings (return links, contact recipient, calendar feed fetch, voice ids) — next development pass
+
+## Final pass (owner, 17 Dec 06:35 UTC)
+- [ ] Resolve the 12 deep-scan warnings where applicable
+- [ ] Signed-in checks on the published site
+- [ ] Live Companion and voice check with the test account
+- [ ] Apple Health feeding the recovery plan, existing scheduling unchanged
+- [ ] Subscription access and checkout check without a real charge
+- [ ] Final Codex handover: White Glove, 20-profile mobile testing, TestFlight

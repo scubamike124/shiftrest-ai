@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { loadTs as loadTsForReturnUrl } from './_load-ts.mjs';
+const loadReturnUrlGuard = () => loadTsForReturnUrl('src/lib/billing-return-url.ts');
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
@@ -64,7 +66,7 @@ export function billingHarness({ headers = { 'user-agent': SAFARI_UA }, existing
   }
   const envs = [];
   const ctx = vm.createContext({
-    createServerFn, requireSupabaseAuth: {}, getStripeErrorMessage: (e) => e.message,
+    createServerFn, requireSupabaseAuth: {}, ...loadReturnUrlGuard(), getStripeErrorMessage: (e) => e.message,
     createStripeClient(env) { envs.push(env); return stripe; },
     getRequest: () => new Request('https://restpilotai.com/_serverFn/x', { method: 'POST', headers }),
     isNativeAppRequest: native.isNativeAppRequest, NATIVE_PURCHASE_UNAVAILABLE: native.NATIVE_PURCHASE_UNAVAILABLE,

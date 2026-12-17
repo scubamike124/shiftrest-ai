@@ -3,6 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { isNativeAppRequest, NATIVE_PURCHASE_UNAVAILABLE } from "@/lib/native-app";
 import { webCheckoutEnabled, WEB_CHECKOUT_DISABLED_MESSAGE } from "@/lib/billing-flags";
 import { appleSubscriptionBlocksCheckout } from "@/lib/entitlements/checkout-guard";
+import { isAllowedReturnUrl, RETURN_URL_REFUSED } from "@/lib/billing-return-url";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   type StripeEnv,
@@ -74,6 +75,8 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
     // purchase here, before any Stripe or database call. Existing Stripe
     // subscribers are unaffected (portal, webhook and renewals are separate).
     if (!webCheckoutEnabled()) return { error: WEB_CHECKOUT_DISABLED_MESSAGE };
+    // After paying, Stripe may only send people back to RestPilot itself.
+    if (!isAllowedReturnUrl(data.returnUrl, getRequest()?.url)) return { error: RETURN_URL_REFUSED };
     try {
       const { supabase, userId } = context;
       // Duplicate-billing guard: never sell a Stripe subscription to someone
@@ -148,6 +151,9 @@ export const createPortalSession = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<PortalResult> => {
     // The Stripe portal can switch or renew plans; keep it out of the app too.
     if (isNativeAppRequest(getRequest()?.headers)) return { error: NATIVE_PURCHASE_UNAVAILABLE };
+    if (data.returnUrl && !isAllowedReturnUrl(data.returnUrl, getRequest()?.url)) {
+      return { error: RETURN_URL_REFUSED };
+    }
     try {
       const { supabase, userId } = context;
       const { data: sub } = await supabase

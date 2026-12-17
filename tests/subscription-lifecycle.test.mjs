@@ -20,6 +20,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
 import { loadTs } from './_load-ts.mjs';
+import { loadTs as loadTsForReturnUrl } from './_load-ts.mjs';
+const loadReturnUrlGuard = () => loadTsForReturnUrl('src/lib/billing-return-url.ts');
 
 const merge = loadTs('src/lib/entitlements/merge.ts');
 const policy = loadTs('src/lib/entitlements/paywall-policy.ts');
@@ -353,7 +355,7 @@ function checkoutHarness({ env, storeRows = [], storeError = null, webCheckout =
   };
   function createServerFn() { let v; const b = { middleware() { return b; }, inputValidator(fn) { v = fn; return b; }, handler(fn) { return (a) => fn({ ...a, data: v(a.data) }); } }; return b; }
   const ctx = vm.createContext({ URL, process: { env }, createServerFn, requireSupabaseAuth: {}, createStripeClient: () => stripe,
-    getStripeErrorMessage: (e) => e.message, appleSubscriptionBlocksCheckout: guard.appleSubscriptionBlocksCheckout,
+    ...loadReturnUrlGuard(), getStripeErrorMessage: (e) => e.message, appleSubscriptionBlocksCheckout: guard.appleSubscriptionBlocksCheckout,
     // A website request with website checkout switched on (the guard only matters then).
     getRequest: () => new Request('https://restpilotai.com/', { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh)' } }),
     isNativeAppRequest: () => false, NATIVE_PURCHASE_UNAVAILABLE: 'native', webCheckoutEnabled: () => webCheckout, WEB_CHECKOUT_DISABLED_MESSAGE: 'web checkout off' });

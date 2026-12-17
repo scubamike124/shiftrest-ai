@@ -2,7 +2,10 @@
 // Fetches an ICS payload from a feed URL with a tight timeout and size cap.
 // Never throws; returns null + an error string for clean caller handling.
 
+import { feedUrlRefusal } from "@/lib/calendar/url-guard";
+
 const FETCH_TIMEOUT_MS = 8000;
+const MAX_REDIRECTS = 4;
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB cap — every consumer feed fits.
 
 export interface IcsFetchResult {
@@ -19,27 +22,42 @@ function normalizeWebcal(url: string): string {
 export async function fetchIcsFeed(url: string): Promise<IcsFetchResult> {
   const target = normalizeWebcal(url.trim());
   // Guard against obviously bad inputs without spending a network call.
-  let parsed: URL;
-  try {
-    parsed = new URL(target);
-  } catch {
-    return { ok: false, body: null, error: "Invalid URL" };
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return { ok: false, body: null, error: "URL must be http(s) or webcal" };
-  }
+  // Only public websites, on every hop: redirects are followed by hand so a
+  // public address cannot bounce the server to a private one.
+  const refused = feedUrlRefusal(target);
+  if (refused) return { ok: false, body: null, error: refused };
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(parsed.toString(), {
-      signal: ctrl.signal,
-      headers: {
-        Accept: "text/calendar, text/plain;q=0.9, */*;q=0.5",
-        "User-Agent": "RestPilotAI-Calendar/1.0",
-      },
-      redirect: "follow",
-    });
+    let current = target;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const next: Response = await fetch(current, {
+        signal: ctrl.signal,
+        headers: {
+          Accept: "text/calendar, text/plain;q=0.9, */*;q=0.5",
+          "User-Agent": "RestPilotAI-Calendar/1.0",
+        },
+        redirect: "manual",
+      });
+      if (next.status < 300 || next.status >= 400) {
+        res = next;
+        break;
+      }
+      const location = next.headers.get("location");
+      if (!location) return { ok: false, body: null, error: `HTTP ${next.status}` };
+      let hopUrl: string;
+      try {
+        hopUrl = normalizeWebcal(new URL(location, current).toString());
+      } catch {
+        return { ok: false, body: null, error: "Invalid redirect" };
+      }
+      const hopRefused = feedUrlRefusal(hopUrl);
+      if (hopRefused) return { ok: false, body: null, error: hopRefused };
+      current = hopUrl;
+    }
+    if (!res) return { ok: false, body: null, error: "Too many redirects" };
     if (!res.ok) {
       return { ok: false, body: null, error: `HTTP ${res.status}` };
     }

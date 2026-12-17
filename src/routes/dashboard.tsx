@@ -25,7 +25,8 @@ import {
 } from "@/lib/shifts";
 import { fetchEmployers, type Employer } from "@/lib/employers";
 import { circadianDebt, detectRotation } from "@/lib/sleep-engine";
-import { computeInsights } from "@/lib/insights";
+import { useAppleHealth } from "@/hooks/use-apple-health";
+import { computeDeviceInsights, labelRecommendations } from "@/lib/health/device-insights";
 import { buildRecommendations } from "@/lib/recommendations";
 import { CardBoundary } from "@/components/CardBoundary";
 import { AIBriefCard } from "@/components/AIBriefCard";
@@ -327,22 +328,36 @@ function Dashboard() {
     enabled: signedIn === true,
     staleTime: 60_000,
   });
-  const insights = useMemo(
+  // Apple Health (iPhone app only) shapes what this phone shows; the AI context
+  // string stays the one computed without it (see computeDeviceInsights).
+  const appleHealth = useAppleHealth();
+  const device = useMemo(
     () =>
       mounted
-        ? computeInsights(shifts, prefs, today, employers, wearableSummary?.latest ?? null)
+        ? computeDeviceInsights({
+            shifts,
+            prefs,
+            now: today,
+            employers,
+            serverLastNight: wearableSummary?.latest ?? null,
+            appleHealthNights: appleHealth.nights,
+          })
         : null,
-    [shifts, prefs, today, mounted, employers, wearableSummary],
+    [shifts, prefs, today, mounted, employers, wearableSummary, appleHealth.nights],
   );
+  const insights = device?.insights ?? null;
   const recommendations = useMemo(
     () =>
       insights
-        ? buildRecommendations(insights, prefs, today, {
-            lat: prefs.lat ?? null,
-            lon: prefs.lon ?? null,
-          })
+        ? labelRecommendations(
+            buildRecommendations(insights, prefs, today, {
+              lat: prefs.lat ?? null,
+              lon: prefs.lon ?? null,
+            }),
+            device?.source ?? null,
+          )
         : [],
-    [insights, prefs, today],
+    [insights, prefs, today, device?.source],
   );
 
 
@@ -378,14 +393,18 @@ function Dashboard() {
       {insights && (
         <HomeCard accent className="!p-0">
           <CardBoundary label="AI brief">
-            <AIBriefCard insights={insights} recommendations={recommendations} />
+            <AIBriefCard
+              insights={insights}
+              recommendations={recommendations}
+              includesAppleHealth={device?.source === "apple-health"}
+            />
           </CardBoundary>
         </HomeCard>
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <HomeCard className="!p-0">
-          <LastNightStrip />
+          <LastNightStrip appleHealth={device?.appleHealthLastNight ?? null} />
         </HomeCard>
         <HomeCard className="flex flex-col">
           <HomeCardHeader
@@ -425,8 +444,10 @@ function Dashboard() {
       {insights && (
         <HomeCard className="!p-0">
           <CardBoundary label="Companion whisper">
+            {/* It can send its observation to the AI, so it gets the insights
+                computed without Apple Health. */}
             <CompanionWhisper
-              insights={insights}
+              insights={device?.baseInsights ?? insights}
               signedIn={signedIn === true}
               context={insights.contextString}
             />

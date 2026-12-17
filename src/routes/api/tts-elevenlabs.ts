@@ -2,6 +2,7 @@
 // so speak.ts can swap providers behind a flag without UI changes.
 
 import { createFileRoute } from "@tanstack/react-router";
+import { resolveElevenVoice } from "@/lib/companion/eleven-voices";
 
 type Fallback = {
   fallback: true;
@@ -35,7 +36,6 @@ function messageFromReason(reason: Fallback["reason"]): string {
   }
 }
 
-const DEFAULT_VOICE = "EXAVITQu4vr4xnSDxMaL"; // Sarah
 
 export const Route = createFileRoute("/api/tts-elevenlabs")({
   server: {
@@ -95,8 +95,8 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
             return fallback("config", messageFromReason("config"));
           }
 
-          const voiceId =
-            reqBody.voice && /^[a-zA-Z0-9]+$/.test(reqBody.voice) ? reqBody.voice : DEFAULT_VOICE;
+          // Only the voices RestPilot offers; anything else gets the default.
+          const voiceId = resolveElevenVoice(reqBody.voice);
           const mode = reqBody.mode ?? "normal";
           const textLen = text.length;
 

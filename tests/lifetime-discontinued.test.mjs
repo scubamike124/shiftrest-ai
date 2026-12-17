@@ -5,6 +5,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
+import { loadTs as loadTsForReturnUrl } from './_load-ts.mjs';
+const loadReturnUrlGuard = () => loadTsForReturnUrl('src/lib/billing-return-url.ts');
 
 // Owner decision (Nov 14 2026): the $99 lifetime membership is permanently
 // discontinued for NEW customers. Existing lifetime entitlements stay valid.
@@ -29,7 +31,7 @@ function checkoutHarness(priceType = 'recurring', { webCheckout = true } = {}) {
     const b = { middleware() { return b; }, inputValidator(fn) { validator = fn; return b; }, handler(fn) { return async (args) => fn({ ...args, data: validator(args.data) }); } };
     return b;
   }
-  const ctx = vm.createContext({ createServerFn, requireSupabaseAuth: {}, createStripeClient() { calls.push('stripe'); return stripe; }, getStripeErrorMessage: (e) => e.message,
+  const ctx = vm.createContext({ createServerFn, requireSupabaseAuth: {}, createStripeClient() { calls.push('stripe'); return stripe; }, ...loadReturnUrlGuard(), getStripeErrorMessage: (e) => e.message,
     // Website request (not the iPhone app): the native-app refusal does not apply.
     getRequest: () => new Request('https://restpilotai.com/', { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh)' } }), isNativeAppRequest: () => false, NATIVE_PURCHASE_UNAVAILABLE: '',
     webCheckoutEnabled: () => webCheckout, WEB_CHECKOUT_DISABLED_MESSAGE: 'off',
