@@ -1280,6 +1280,80 @@ export type Database = {
         }
         Relationships: []
       }
+      store_entitlements: {
+        Row: {
+          billing_issue: boolean
+          environment: string
+          expires_at: string | null
+          grace_expires_at: string | null
+          management_url: string | null
+          period_type: string | null
+          plan: string | null
+          product_id: string | null
+          provider: string
+          snapshot_at: string
+          store: string | null
+          updated_at: string
+          user_id: string
+          will_renew: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          billing_issue?: boolean
+          environment: string
+          expires_at?: string | null
+          grace_expires_at?: string | null
+          management_url?: string | null
+          period_type?: string | null
+          plan?: string | null
+          product_id?: string | null
+          provider?: string
+          snapshot_at: string
+          store?: string | null
+          updated_at?: string
+          user_id: string
+          will_renew?: boolean
+        }
+        Update: {
+          billing_issue?: boolean
+          environment?: string
+          expires_at?: string | null
+          grace_expires_at?: string | null
+          management_url?: string | null
+          period_type?: string | null
+          plan?: string | null
+          product_id?: string | null
+          provider?: string
+          snapshot_at?: string
+          store?: string | null
+          updated_at?: string
+          user_id?: string
+          will_renew?: boolean
+        }
+        Relationships: []
+      }
+      store_webhook_events: {
+        Row: {
+          event_id: string
+          event_type: string | null
+          processed_at: string
+          provider: string
+        }
+        ComputedFields: never
+        Insert: {
+          event_id: string
+          event_type?: string | null
+          processed_at?: string
+          provider?: string
+        }
+        Update: {
+          event_id?: string
+          event_type?: string | null
+          processed_at?: string
+          provider?: string
+        }
+        Relationships: []
+      }
       subscriptions: {
         Row: {
           cancel_at_period_end: boolean | null
@@ -1836,6 +1910,25 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      apply_store_entitlement: { Args: { _snapshot: Json }; Returns: boolean }
+      charge_voice_overage: {
+        Args: {
+          _bucket: number
+          _sid: string
+          _tokens: number
+          _user_id: string
+        }
+        Returns: boolean
+      }
+      claim_voice_session: {
+        Args: {
+          _debit: number
+          _sid: string
+          _user_id: string
+          _window_seconds: number
+        }
+        Returns: string
+      }
       delete_email: {
         Args: { message_id: number; queue_name: string }
         Returns: boolean
@@ -1843,6 +1936,15 @@ export type Database = {
       email_queue_dispatch: {
         Args: Record<PropertyKey, never>
         Returns: undefined
+      }
+      end_voice_session: {
+        Args: {
+          _delta: number
+          _sid: string
+          _status: string
+          _user_id: string
+        }
+        Returns: number
       }
       enqueue_email: {
         Args: { payload: Json; queue_name: string }

@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797488240292,
+      "tag": "0000_lock_ai_daily_token_cap",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797488259514,
+      "tag": "0001_voice_session_ledger_and_budget_rpc_lockdown",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797488277016,
+      "tag": "0002_store_entitlements",
+      "breakpoints": true
+    }
+  ]
+}
