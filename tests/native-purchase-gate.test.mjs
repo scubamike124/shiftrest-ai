@@ -170,3 +170,14 @@ test('hydration always matches the server, and components mounted later start hi
   const web = load({});
   assert.equal(web.m.useIsNativeApp(), false, 'website stays web');
 });
+
+test('pricing and paywall wait for positive web detection before showing plans', () => {
+  for (const route of ['pricing', 'paywall']) {
+    const source = read('src/routes/' + route + '.tsx');
+    const mounted = source.indexOf('const showWebPlans = useWebOnlyAfterMount();');
+    const app = source.indexOf('return <AppSubscriptionScreen />;');
+    const wait = source.indexOf('if (!showWebPlans) return <p role="status"');
+    const plans = source.indexOf(route === 'pricing' ? 'tiers.map(' : 'if (clientSecret)');
+    assert.ok(mounted >= 0 && mounted < app && app < wait && wait < plans, route);
+  }
+});
