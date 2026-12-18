@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check } from "lucide-react";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
-import { useIsNativeApp } from "@/lib/native-app";
+import { useIsNativeApp, useWebOnlyAfterMount } from "@/lib/native-app";
 import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
 
 export const Route = createFileRoute("/pricing")({
@@ -74,9 +74,12 @@ const matrix = [
 ];
 
 function Pricing() {
+  const showWebPlans = useWebOnlyAfterMount();
   // Inside the iPhone app: no website prices or purchase links (Guideline
   // 3.1.1); the App Store paywall when IAP is set up, else the neutral notice.
   if (useIsNativeApp()) return <AppSubscriptionScreen />;
+  // The native signal is initially false during hydration. Keep that first frame neutral.
+  if (!showWebPlans) return <p role="status" className="px-5 py-16 text-center">Loading…</p>;
   // New purchases moved to the App Store (owner decision, Nov 15 2026): with
   // website checkout off (the default) the plans are information only.
   const checkoutOn = webCheckoutEnabled();
