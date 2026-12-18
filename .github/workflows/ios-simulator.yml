@@ -34,8 +34,35 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm ci
+      - name: Select the newest installed stable Xcode 26
+        run: |
+          set -euo pipefail
+          dev=$(python3 - <<'PY'
+          import glob, re
+          choices = [(tuple(map(int,m[1].split("."))),p) for p in glob.glob("/Applications/Xcode_26*.app") if (m:=re.fullmatch(r"/Applications/Xcode_(26(?:\.\d+)*)\.app",p))]
+          if not choices: raise SystemExit("The runner has no stable Xcode 26")
+          print(max(choices)[1] + "/Contents/Developer")
+          PY
+          )
+          echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$dev" xcodebuild -version
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx cap sync ios
+      - name: Check the unsigned Release archive for an iPhone device
+        run: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/wgt-artifacts"
+          FASTLANE_OPT_OUT=1 FASTLANE_HIDE_GITHUB_ISSUES=1 fastlane run build_app \
+            workspace:ios/App/App.xcworkspace scheme:App configuration:Release \
+            sdk:iphoneos destination:'generic/platform=iOS' \
+            archive_path:"$RUNNER_TEMP/RestPilot.xcarchive" \
+            skip_codesigning:true skip_package_ipa:true \
+            | tee "$CM_BUILD_DIR/wgt-artifacts/device-release.log"
+          app="$RUNNER_TEMP/RestPilot.xcarchive/Products/Applications/App.app"
+          test -f "$app/PrivacyInfo.xcprivacy"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.restpilotai.app
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          plutil -extract DTSDKName raw "$app/Info.plist"
       - name: Build for the simulator without signing
         run: |
           set -o pipefail
