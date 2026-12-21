@@ -213,11 +213,11 @@ function RootComponent() {
     };
   }, [queryClient, signedIn]);
 
-  // Signed-in users belong on the dashboard, not the marketing homepage.
+  // Signed-in users open Companion directly.
   // Soft client-side redirect — keeps SSR/marketing intact for logged-out visitors.
   useEffect(() => {
     if (signedIn && pathname === "/") {
-      navigate({ to: "/dashboard", replace: true });
+      navigate({ to: "/companion", replace: true });
     }
   }, [signedIn, pathname, navigate]);
 

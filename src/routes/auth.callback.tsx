@@ -47,7 +47,7 @@ function AuthCallbackPage() {
   const [status, setStatus] = useState<"working" | "choose" | "confirm" | "confirmed" | "error">(
     "working",
   );
-  const [continueTo, setContinueTo] = useState("/dashboard");
+  const [continueTo, setContinueTo] = useState("/companion");
   const [message, setMessage] = useState("Verifying your link…");
   const [appUrl, setAppUrl] = useState<string | null>(null);
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
@@ -63,7 +63,7 @@ function AuthCallbackPage() {
     const credential = readCredential(url);
     const { tokenHash, otpToken } = credential;
     const rawType = url.searchParams.get("type") as VerifyType | null;
-    const next = url.searchParams.get("next") || "/dashboard";
+    const next = url.searchParams.get("next") || "/companion";
     setLinkType(rawType);
 
     // Supabase may redirect here with a session in the URL hash after /auth/v1/verify.
@@ -76,7 +76,7 @@ function AuthCallbackPage() {
             await flushPendingAcceptance(data.session.user?.email);
             toast.success("You're signed in.");
             navigate({
-              to: (next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard") as never,
+              to: (next.startsWith("/") && !next.startsWith("//") ? next : "/companion") as never,
               replace: true,
             });
             return;
@@ -179,7 +179,7 @@ function AuthCallbackPage() {
       // a dashboard the customer did not mean to use. (Recovery links never reach this branch:
       // they get the app/browser choice above, before the token is consumed.)
       if (shouldPauseAfterSignupConfirm(rawType, window.navigator.userAgent)) {
-        setContinueTo(next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard");
+        setContinueTo(next.startsWith("/") && !next.startsWith("//") ? next : "/companion");
         setStatus("confirmed");
         return;
       }
@@ -196,7 +196,7 @@ function AuthCallbackPage() {
         // `next` is a runtime path validated above; it is not a statically known route.
         navigate({ to: next as never, replace: true });
       } else {
-        navigate({ to: "/dashboard", replace: true });
+        navigate({ to: "/companion", replace: true });
       }
     } catch (err) {
       setStatus("error");
@@ -216,7 +216,7 @@ function AuthCallbackPage() {
     void continueRecovery({
       hasSession: async () => inApp && !!(await supabase.auth.getSession()).data.session,
       signOutLocal: () => supabase.auth.signOut({ scope: "local" }),
-      verify: () => verify(credential, rawType, url.searchParams.get("next") || "/dashboard"),
+      verify: () => verify(credential, rawType, url.searchParams.get("next") || "/companion"),
     });
   }
 

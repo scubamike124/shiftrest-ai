@@ -25,7 +25,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { fetchPrefs, savePrefs, type Prefs } from "@/lib/prefs";
 import { type OrbState } from "@/components/PilotOrb";
 import { PilotPortrait, type PortraitState } from "@/components/companion/PilotPortrait";
-import { avatarStateLabel } from "@/components/companion/Avatar";
 import { MIC_START_FAILED_MESSAGE, useMicRecorder, type MicStopMeta } from "@/lib/voice/useMicRecorder";
 import {
   HandsFreeLoop,
@@ -75,7 +74,7 @@ import {
   type CompanionLocalPrefs,
 } from "@/lib/companion/voice-action-prefs";
 import { inQuietHours } from "@/lib/companion/quiet-hours";
-import { getDayPart, greetingLabel } from "@/lib/time/day-part";
+import { greetingLabel } from "@/lib/time/day-part";
 import {
   speak,
   stopSpeaking,
@@ -91,7 +90,6 @@ import {
 } from "@/lib/companion/consent-gate";
 import { StreamingChunker, type SpeechChunk } from "@/lib/companion/speech-chunker";
 import { track } from "@/lib/companion/analytics";
-import { CompanionIntroSheet } from "@/components/companion/CompanionIntroSheet";
 
 import { ThinkingShimmer } from "@/components/companion/ThinkingShimmer";
 import { MarkdownMessage } from "@/components/companion/MarkdownMessage";
@@ -187,31 +185,6 @@ type Msg = {
   actionDone?: { ok: boolean; message: string } | null;
 };
 
-function firstName(p: Prefs): string {
-  return p.preferredName?.trim() || "there";
-}
-
-/**
- * Time-aware bedside greeting. Returns a short, calm headline + sub-line.
- * Buckets come from the shared @/lib/time/day-part helper so Home,
- * Companion, and the voice brief never disagree about "morning" vs
- * "evening".
- */
-function timeGreeting(name: string): { hi: string; sub: string } {
-  const now = new Date();
-  const part = getDayPart(now);
-  const hi = `${greetingLabel(now)}, ${name}.`;
-  const sub =
-    part === "morning"
-      ? "Want help easing into the day?"
-      : part === "afternoon"
-        ? "Need a reset before the next part of your day?"
-        : part === "evening"
-          ? "Want me to help you wind down?"
-          : "Want something quiet to help you sleep?";
-  return { hi, sub };
-}
-
 function CompanionPage() {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
@@ -290,10 +263,7 @@ function CompanionPage() {
   } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true });
   const [transcribing, setTranscribing] = useState(false);
 
-  // Voice engine — OpenAI Realtime over WebRTC. Replaces the legacy
-  // STT → /api/ai → TTS loop for spoken turns. Text (typed) messages still
-  // flow through handleSend + /api/ai + speak() so action cards, intent
-  // routing, quiet hours, and ElevenLabs voice prefs remain intact.
+  // Realtime requires explicit enablement in both the build and server.
   const rt = useOpenAIRealtime();
   const realtimeActive =
     rt.status === "connecting" ||
@@ -326,6 +296,7 @@ function CompanionPage() {
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
   const navigate = useNavigate();
   const search = useSearch({ from: Route.id });
+  const [showBrief, setShowBrief] = useState(false);
   const [pendingSoundIntent, setPendingSoundIntent] = useState<Intent | null>(null);
   // Slice 5 — once-per-session memory offer (don't overuse memory in chat).
   const [memoryOfferUsed, setMemoryOfferUsed] = useState(false);
@@ -399,9 +370,6 @@ function CompanionPage() {
     let unlocked = false;
     let firstGestureAt = 0;
     const recentFails: number[] = [];
-    const onFirstGesture = () => {
-      firstGestureAt = Date.now();
-    };
     const onStatus = (e: Event) => {
       const detail = (e as CustomEvent<{ status: string; reason?: string }>).detail;
       if (detail.status === "started") {
@@ -449,16 +417,15 @@ function CompanionPage() {
       }
     };
     const onUnlock = () => {
+      if (!unlocked) firstGestureAt = Date.now();
       unlocked = true;
       setVoiceSkipped((cur) =>
         cur === "autoplay_blocked" || cur === "playback_error" ? null : cur,
       );
     };
-    window.addEventListener("companion:first-gesture", onFirstGesture);
     window.addEventListener("companion:voice-status", onStatus);
     window.addEventListener("companion:voice-unlocked", onUnlock);
     return () => {
-      window.removeEventListener("companion:first-gesture", onFirstGesture);
       window.removeEventListener("companion:voice-status", onStatus);
       window.removeEventListener("companion:voice-unlocked", onUnlock);
       if (failTimer) clearTimeout(failTimer);
@@ -467,7 +434,7 @@ function CompanionPage() {
 
   // Phase D — hold-to-talk: cancel-before-send flag for the mic recorder.
   const cancelMicRef = useRef(false);
-  // Auto-reopen mic after Aura finishes speaking if the last turn was a voice turn.
+  // Auto-reopen mic after RestPilot finishes speaking if the last turn was a voice turn.
   const lastTurnViaVoiceRef = useRef(false);
   const autoReopenMicRef = useRef(false);
   // Slice 10 — TTS playback is now serialized in @/lib/companion/speak.ts.
@@ -523,93 +490,6 @@ function CompanionPage() {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages, sending]);
 
-  // One-time greeting on entry. We render greeting text immediately but DO
-  // NOT auto-speak before a user gesture — browsers block autoplay and a
-  // failed greeting playback can leave voiceStatus stuck in "speaking",
-  // causing the avatar to glow indefinitely. Voice begins on the first tap.
-  const greetedRef = useRef(false);
-  useEffect(() => {
-    if (greetedRef.current) return;
-    if (signedIn !== true) return;
-    // Wait for prefs (success or error) so we know the user's name.
-    if (!prefsQ.isSuccess && !prefsQ.isError) return;
-    if (messages.length > 0) return;
-    greetedRef.current = true;
-    const name = firstName(prefs ?? ({} as Prefs));
-    const now = new Date();
-    const part = getDayPart(now);
-    const label = greetingLabel(now);
-    // Soft lead-in ("… ") + comma break = ElevenLabs eases into the opener at
-    // mid-prose loudness instead of a punchy, louder/faster cold start. Mirrors
-    // the fix shipped for the Dashboard Voice Briefing.
-    const tail =
-      part === "morning"
-        ? "I'm here — how can I help this morning?"
-        : part === "afternoon"
-          ? "I'm here — how can I help this afternoon?"
-          : part === "evening"
-            ? "I'm here — how can I help this evening?"
-            : "I'm here — want something calming to help you sleep?";
-    const opener = `… ${label}, ${name}. ${tail}`;
-    setMessages([{ role: "assistant", content: opener }]);
-    greetingTextRef.current = opener;
-    emitDebug("greet-shown");
-    track({ event: "companion_greeting_shown", trigger: search.greet ? "url" : "auto" });
-  }, [signedIn, prefs, prefsQ.isSuccess, prefsQ.isError, messages.length, search.greet]);
-
-  // First user gesture → unlock audio + speak the greeting aloud once.
-  // iOS Safari requires playback to start strictly INSIDE a user gesture and
-  // only after the AudioContext is genuinely resumed. The previous version
-  // called speak() synchronously after prepareVoicePlayback() which raced
-  // the unlock signal and produced spurious "autoplay_blocked" failures →
-  // the false "Voice unavailable" banner. We now:
-  //   1. prime playback,
-  //   2. await the `companion:voice-unlocked` event (or a short fallback),
-  //   3. then speak the greeting.
-  // We also stamp `firstGestureAt` so the voice-status reducer can ignore
-  // any failure events that arrive in the first 750ms after the tap.
-  const greetingTextRef = useRef<string | null>(null);
-  const greetSpokenRef = useRef(false);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (signedIn !== true) return;
-    const onFirstGesture = () => {
-      if (greetSpokenRef.current) return;
-      greetSpokenRef.current = true;
-      window.dispatchEvent(new CustomEvent("companion:first-gesture"));
-      prepareVoicePlayback();
-      const text = greetingTextRef.current;
-      if (!text) return;
-      const fire = () => {
-        void speak(text, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
-      };
-      let done = false;
-      const onUnlock = () => {
-        if (done) return;
-        done = true;
-        window.removeEventListener("companion:voice-unlocked", onUnlock);
-        fire();
-      };
-      window.addEventListener("companion:voice-unlocked", onUnlock);
-      // Fallback: if unlock event never lands (some Safari versions don't
-      // emit it until first playback), fire after 350ms anyway — by then
-      // the AudioContext.resume() inside prepareVoicePlayback() has settled.
-      window.setTimeout(() => {
-        if (!done) {
-          done = true;
-          window.removeEventListener("companion:voice-unlocked", onUnlock);
-          fire();
-        }
-      }, 350);
-    };
-    window.addEventListener("pointerdown", onFirstGesture, { once: true, passive: true });
-    window.addEventListener("click", onFirstGesture, { once: true });
-    return () => {
-      window.removeEventListener("pointerdown", onFirstGesture);
-      window.removeEventListener("click", onFirstGesture);
-    };
-  }, [signedIn, prefs?.voiceId]);
-
   // Safety: reset voiceStatus on mount so a stale "speaking" from a previous
   // session can't leave the avatar wedged in the glowing speaking state.
   useEffect(() => {
@@ -627,7 +507,7 @@ function CompanionPage() {
     window.addEventListener("companion:audio-level", onLvl as EventListener);
     const interval = window.setInterval(() => {
       if (voiceStatus !== "speaking") return;
-      if (performance.now() - lastLevelAt > 2500) {
+      if (!speechOutstandingRef.current && performance.now() - lastLevelAt > 2500) {
         setVoiceStatus("idle");
       }
     }, 500);
@@ -656,14 +536,7 @@ function CompanionPage() {
     }
   }, [micState]);
 
-  // Voice turn — OpenAI Realtime over WebRTC. First tap connects and starts
-  // an always-on session (server-side VAD handles turn detection + barge-in).
-  // Subsequent taps end the session. All state transitions
-  // (listening / thinking / speaking) flow from rt.status into orbState.
-  // Tap-to-talk fallback, used when live voice is switched off on the server:
-  // record one utterance with the existing recorder, transcribe it with the
-  // existing /api/stt, then send it through the normal text path so the reply
-  // is spoken by the existing speak() pipeline (same as typed turns).
+  // Use the existing recorder directly without probing a disabled paid service.
   const handleSendRef = useRef(handleSend);
   const sendingRef = useRef(false);
   const pttGenRef = useRef(0); // bumped on reset/unmount: stale transcripts are dropped
@@ -951,12 +824,16 @@ function CompanionPage() {
   }
 
   async function handleMicTap() {
-    if (rt.voiceUnavailable || localPrefs.handsFreeEnabled || loopRef.current?.active) {
-      await handlePushToTalk();
+    if (realtimeActive) return rt.disconnect();
+    if (sending || transcribing || voiceStatus === "speaking") {
+      handleStop();
+      setVoiceStatus("idle");
       return;
     }
-    if (realtimeActive) {
-      await rt.disconnect();
+    if (micState === "requesting" || micState === "encoding") return;
+    if (import.meta.env.VITE_REALTIME_VOICE_ENABLED !== "1" || rt.voiceUnavailable ||
+        localPrefs.handsFreeEnabled || loopRef.current?.active || micState === "listening") {
+      await handlePushToTalk();
       return;
     }
     // Interrupt any pending greeting/TTS so the session opens cleanly.
@@ -972,25 +849,9 @@ function CompanionPage() {
     await rt.connect();
   }
 
-  // Legacy hold-to-talk handlers reduced to a simple tap toggle. Realtime is
-  // always-on while the session is connected, so hold-to-talk is unnecessary.
-  const handleMicTapRef = useRef(handleMicTap);
-  useEffect(() => {
-    handleMicTapRef.current = handleMicTap;
-  });
   async function cancelMicCapture() {
     await rt.disconnect();
   }
-  function handleMicPointerDown() {
-    /* no-op: tap toggle only */
-  }
-  function handleMicPointerUp() {
-    /* no-op: tap toggle only */
-  }
-  function handleMicClick() {
-    void handleMicTap();
-  }
-
   // Slice 10 — assistant TTS helper. Delegates to the centralized speak()
   // gate which enforces voice prefs, quiet hours, and cancel-prior policy.
   async function speakIfEnabled(text: string) {
@@ -1418,11 +1279,7 @@ function CompanionPage() {
     return (
       <main className="mx-auto flex min-h-[70vh] w-full max-w-md flex-col items-center justify-center gap-4 px-5 py-12 text-center">
         <Loader2 className="h-10 w-10 animate-spin text-primary" />
-        <h1 className="text-2xl font-semibold">Checking your secure session</h1>
-        <p className="text-sm text-muted-foreground">
-          Nova will not call any protected backend service until your Supabase session and auth
-          token are loaded.
-        </p>
+        <h1 className="text-2xl font-semibold">Opening RestPilot…</h1>
         <DebugHUD
           signedIn={null}
           companionOn={false}
@@ -1441,10 +1298,7 @@ function CompanionPage() {
     return (
       <main className="mx-auto flex min-h-[70vh] w-full max-w-md flex-col items-center justify-center gap-4 px-5 py-12 text-center">
         <Sparkles className="h-10 w-10 text-primary" />
-        <h1 className="text-2xl font-semibold">Sign in to meet your Companion</h1>
-        <p className="text-sm text-muted-foreground">
-          Your private AI needs an authenticated session before it can load personal guidance.
-        </p>
+        <h1 className="text-2xl font-semibold">Sign in to talk to RestPilot</h1>
         <Button asChild>
           <Link to="/auth">Sign in</Link>
         </Button>
@@ -1461,6 +1315,16 @@ function CompanionPage() {
       </main>
     );
   }
+
+  const typeOnly = !localPrefs.voiceInputEnabled || micState === "denied";
+  const voiceAction = realtimeActive ? "End voice conversation"
+    : micState === "listening" ? "Tap to send"
+    : micState === "requesting" ? "Starting…"
+    : micState === "encoding" ? "Finishing…"
+    : voiceStatus === "speaking" ? "Stop speaking"
+    : sending || transcribing ? "Stop"
+    : typeOnly ? "Type a message"
+    : "Tap to talk";
 
   return (
     <main className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col px-4 pb-[max(env(safe-area-inset-bottom),1rem)] pt-6 sm:max-w-lg">
@@ -1489,7 +1353,7 @@ function CompanionPage() {
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <Label htmlFor="companion-toggle" className="text-sm font-medium">
-                      Companion Mode
+                      Companion mode (warmer tone)
                     </Label>
                     <p className="text-xs text-muted-foreground">
                       Warmer tone, follow-up questions, personal presence.
@@ -1698,7 +1562,7 @@ function CompanionPage() {
               ? "Mic on • listening"
               : micReserved
                 ? "Mic ready"
-                : "Mic only when you tap"}
+                : typeOnly ? "Mic off" : "Mic idle"}
           </span>
           {micReserved && micState !== "listening" && (
             <button
@@ -1716,9 +1580,6 @@ function CompanionPage() {
         </span>
       </div>
 
-      {/* First-launch Companion intro (auto-shown once per device). */}
-      <CompanionIntroSheet />
-
       {/* Mic permission blocked — clear, dismissible, never a silent failure. */}
       {micState === "denied" && !micBannerDismissed && (
         <div
@@ -1729,7 +1590,7 @@ function CompanionPage() {
           <div className="flex-1">
             <p className="font-semibold">Microphone is blocked.</p>
             <p className="mt-0.5 text-amber-100/80">
-              Enable mic access in your browser settings — or just type below, it works the same.
+              Type below, or allow microphone access in settings and reopen RestPilot.
             </p>
           </div>
           <button
@@ -1750,12 +1611,7 @@ function CompanionPage() {
             type="button"
             onClick={() => {
               emitDebug("tap", `mic=${micState}`);
-              if (loopRef.current?.active) {
-                void handlePushToTalk(); // a tap ends hands-free
-                return;
-              }
-              if (sending) return;
-              if (!localPrefs.voiceInputEnabled || micState === "denied") {
+              if (typeOnly && !sending && !transcribing && voiceStatus !== "speaking" && !realtimeActive) {
                 track({ event: "avatar_tap_to_talk", result: "fallback" });
                 const el = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
                   "[data-companion-composer] textarea, [data-companion-composer] input",
@@ -1769,48 +1625,22 @@ function CompanionPage() {
               });
               void handleMicTap();
             }}
-            className="rounded-full transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={
-              micState === "listening"
-                ? "Stop listening"
-                : `Tap to talk — ${avatarStateLabel(orbState)}`
-            }
+            className="flex flex-col items-center gap-4 rounded-3xl transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            disabled={micState === "requesting" || micState === "encoding"}
+            aria-label={voiceAction}
             aria-pressed={micState === "listening"}
           >
             <PilotPortrait
               state={orbToPortrait(orbState, micState === "listening")}
-              size="xl"
+            size={messages.length ? "md" : "lg"}
               eager
             />
-            <span className="sr-only">{`Pilot — ${avatarStateLabel(orbState)}`}</span>
+            <span className="inline-flex min-h-12 items-center gap-2 rounded-full bg-primary px-7 text-base font-semibold text-primary-foreground">
+              {voiceAction === "Tap to talk" && <Mic className="h-5 w-5" aria-hidden />}
+              {voiceAction}
+            </span>
           </button>
         </div>
-        {/* Reserved presence slot — fixed height prevents column reflow. */}
-        <div className="mt-2 flex h-9 items-center justify-center">
-          {voiceStatus === "speaking" ? (
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setVoiceStatus("idle");
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/15 px-3 py-1 text-xs font-medium text-primary-foreground shadow-sm transition active:scale-[0.97]"
-              aria-label="Stop speaking"
-            >
-              <Square className="h-3 w-3" aria-hidden />
-              Stop
-            </button>
-          ) : voiceStatus === "failed" ? (
-            <p
-              role="status"
-              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
-            >
-              <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-amber-300" />
-              {ttsBadgeLabel(voiceFailReason)}
-            </p>
-          ) : null}
-        </div>
-
         {voiceSkipped && (
           <button
             type="button"
@@ -1818,7 +1648,7 @@ function CompanionPage() {
               if (voiceSkipped === "disabled") {
                 updateLocal({ voiceRepliesEnabled: true });
                 setVoiceSkipped(null);
-                toast.success("Aura's voice is on.");
+                toast.success("Voice is on.");
                 // Replay the last assistant message so the user immediately hears voice.
                 const last = [...messages].reverse().find((m) => m.role === "assistant");
                 if (last?.content) {
@@ -1847,12 +1677,12 @@ function CompanionPage() {
               {voiceSkipped === "disabled" && (
                 <>
                   🔇 Voice is currently turned off.{" "}
-                  <span className="font-medium underline">Tap here to enable Aura's voice.</span>
+                  <span className="font-medium underline">Tap here to enable voice replies.</span>
                 </>
               )}
               {voiceSkipped === "quiet_hours" && (
                 <>
-                  🌙 Quiet Hours is on — Aura is staying silent. Adjust in settings if you'd like
+                  🌙 Quiet Hours is on — voice replies are muted. Adjust in settings if you'd like
                   voice back.
                 </>
               )}
@@ -1868,23 +1698,12 @@ function CompanionPage() {
           </button>
         )}
 
-        <div className="mt-4 text-center">
-          {(() => {
-            const name = firstName(prefs ?? ({} as Prefs));
-            // mountedGreeting is set in a useEffect below — server and first
-            // client render show a time-neutral greeting so hydration matches;
-            // the time-aware one appears one frame later.
-            const g = mountedGreeting ? timeGreeting(name) : { hi: `Hi, ${name}.`, sub: "" };
-            return (
-              <>
-                <p className="text-base font-medium">{g.hi}</p>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  {companionOn ? g.sub : "Turn on Companion Mode to start chatting."}
-                </p>
-              </>
-            );
-          })()}
-        </div>
+        {messages.length === 0 && (
+          <p className="mt-1 text-center text-base font-medium">
+            {mountedGreeting ? greetingLabel(new Date()) : "Hello"}
+            {prefs?.preferredName?.trim() ? `, ${prefs.preferredName.trim()}` : ""}.
+          </p>
+        )}
       </section>
 
       {/* Slice 5 — pending memory proposals (non-intrusive). */}
@@ -1900,37 +1719,6 @@ function CompanionPage() {
         </Link>
       )}
 
-      {/* Slice 7 — Smart Day & Evening Intelligence: time-of-day brief */}
-      {signedIn === true && prefsQ.isSuccess && prefs?.onboarded && (
-        <DailyBrief
-          prefs={prefs ?? null}
-          signedIn={true}
-          forcedPeriod={search.period ?? (forcedMorning() ? "morning" : undefined)}
-        />
-      )}
-
-      {/* Companion off — gentle CTA */}
-      {!companionOn && (
-        <Card className="mt-2 border-primary/20 bg-primary/5 p-4">
-          <div className="flex items-start gap-3">
-            <Sparkles className="mt-0.5 h-5 w-5 text-primary" />
-            <div className="flex-1">
-              <p className="text-sm font-medium">Meet your Companion</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                A warmer, on-call AI that knows your rest patterns. You can turn it off anytime.
-              </p>
-            </div>
-            <Button
-              size="sm"
-              onClick={() => savePref.mutate({ assistantMode: "companion" })}
-              disabled={savePref.isPending}
-            >
-              Turn on
-            </Button>
-          </div>
-        </Card>
-      )}
-
       {/* Conversation list */}
       <div
         ref={listRef}
@@ -1940,31 +1728,11 @@ function CompanionPage() {
         aria-busy={sending}
         className={cn(
           "mt-4 flex-1 space-y-3 overflow-y-auto rounded-2xl border border-border/40 bg-background/40 p-3",
-          !companionOn && "opacity-60",
+          messages.length === 0 && !sending && "hidden",
         )}
-        style={{ minHeight: 220 }}
+        style={{ maxHeight: "40dvh" }}
       >
-        {messages.length === 0 && (
-          <div className="space-y-4 px-1 py-2">
-            {companionOn ? (
-              <>
-                <WindDownQuickAction onStart={() => setBreathingOpen(true)} />
-                <div>
-                  <p className="mb-3 text-center text-[11px] uppercase tracking-[0.18em] text-muted-foreground/80">
-                    Quick actions
-                  </p>
-                  <CompanionQuickGrid disabled={sending} onAction={(id) => handleQuickAction(id)} />
-                </div>
-              </>
-            ) : (
-              <p className="text-center text-xs text-muted-foreground">
-                Conversations are paused while Companion Mode is off.
-              </p>
-            )}
-          </div>
-        )}
-
-        {companionOn && messages.length >= 2 && messages.length <= 6 && (
+        {messages.length >= 2 && messages.length <= 6 && (
           <div className="sticky top-[env(safe-area-inset-top,0px)] z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
             <CompanionQuickGrid
               compact
@@ -2027,7 +1795,7 @@ function CompanionPage() {
       </div>
 
       {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
-      {localPrefs.voiceInputEnabled && (
+      {!typeOnly && (
         <div className="mt-2 flex flex-col items-center gap-1 text-xs text-muted-foreground">
           {handsFreeActive ? (
             <div className="flex items-center gap-2" role="status" aria-live="polite">
@@ -2065,7 +1833,7 @@ function CompanionPage() {
       )}
 
       {/* Voice-replies status badge */}
-      {companionOn && (
+      {(micState === "listening" || transcribing || voiceStatus !== "idle" || !localPrefs.voiceRepliesEnabled || inQuietHours(localPrefs.quietHours) || isQuietModeOn()) && (
         <div
           className="mt-2 flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
           role="status"
@@ -2078,7 +1846,7 @@ function CompanionPage() {
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
               </span>
-              Listening… release to send
+              Listening… I’ll send when you finish.
             </>
           ) : transcribing ? (
             <>
@@ -2098,8 +1866,7 @@ function CompanionPage() {
           ) : localPrefs.voiceRepliesEnabled ? (
             <>
               <Volume2 className="h-3 w-3 text-primary" />
-              Voice replies on
-              {inQuietHours(localPrefs.quietHours) ? " — muted during quiet hours" : ""}
+              Voice replies muted
             </>
           ) : (
             <>
@@ -2121,42 +1888,11 @@ function CompanionPage() {
       )}
 
       {/* Composer */}
-      <form onSubmit={handleSend} className="mt-3 flex items-end gap-2">
-        {localPrefs.voiceInputEnabled && (
-          <Button
-            type="button"
-            variant={realtimeActive || micState === "listening" ? "default" : "outline"}
-            size="icon"
-            className={cn(
-              "h-11 w-11 shrink-0 transition",
-              (realtimeActive || micState === "listening") &&
-                "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
-            )}
-            aria-label={
-              micState === "listening"
-                ? "Stop recording and send"
-                : realtimeActive
-                  ? "End voice conversation"
-                  : "Start voice conversation"
-            }
-            aria-pressed={realtimeActive || micState === "listening"}
-            disabled={sending || transcribing}
-            onClick={handleMicClick}
-            onPointerDown={handleMicPointerDown}
-            onPointerUp={handleMicPointerUp}
-            onPointerCancel={handleMicPointerUp}
-          >
-            {rt.status === "connecting" ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
-            ) : (
-              <Mic className="h-5 w-5" />
-            )}
-          </Button>
-        )}
+      <form data-companion-composer onSubmit={handleSend} className="mt-3 flex items-end gap-2">
         <Input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Message your Companion"
+          placeholder="Type a message"
           disabled={sending}
           className="h-11"
           inputMode="text"
@@ -2185,6 +1921,26 @@ function CompanionPage() {
           </Button>
         )}
       </form>
+      {messages.length === 0 && (
+        <details className="mt-4 text-sm">
+          <summary className="cursor-pointer list-none py-3 text-center text-muted-foreground">Quick actions</summary>
+          <WindDownQuickAction onStart={() => setBreathingOpen(true)} />
+          <CompanionQuickGrid disabled={sending} onAction={handleQuickAction} />
+        </details>
+      )}
+      {signedIn && prefsQ.isSuccess && prefs?.onboarded && (
+        showBrief || search.period || forcedMorning() ? (
+        <DailyBrief
+          prefs={prefs ?? null}
+          signedIn={true}
+          forcedPeriod={search.period ?? (forcedMorning() ? "morning" : undefined)}
+        />
+        ) : (
+          <button type="button" className="py-3 text-sm text-muted-foreground" onClick={() => setShowBrief(true)}>
+            Show daily brief
+          </button>
+        )
+      )}
       {realtimeActive && (
         <div className="mt-2 flex items-center justify-center gap-2">
           <button
@@ -2231,7 +1987,7 @@ function CompanionPage() {
         micState={micState}
         voiceStatus={voiceStatus}
         orbState={orbState}
-        greetShown={greetedRef.current}
+        greetShown={mountedGreeting}
         companionMode={localPrefs.companionMode ?? "normal"}
         onReset={handleHardReset}
       />
