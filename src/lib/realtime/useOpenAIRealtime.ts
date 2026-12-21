@@ -33,7 +33,15 @@ export type TrialSnapshot = {
 
 /** Shown when live (always-on) voice is off; tap-to-talk still works. */
 export const LIVE_VOICE_OFF_MESSAGE =
-  "Live voice is off right now. Tap the mic to talk, then tap it again to send. Replies still use voice.";
+  "Live voice is off right now. Tap the mic to talk, then tap it again to send.";
+const VOICE_OFF_KEY = "restpilot:live-voice-off";
+function readVoiceOff(): boolean {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem(VOICE_OFF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export type RealtimeStatus =
   | "idle"
@@ -108,7 +116,7 @@ export function useOpenAIRealtime() {
   const [error, setError] = useState<string | null>(null);
   // True once the server refused to mint a live session because live voice is
   // switched off (spend kill switch). Callers fall back to tap-to-talk.
-  const [voiceUnavailable, setVoiceUnavailable] = useState(false);
+  const [voiceUnavailable, setVoiceUnavailable] = useState(readVoiceOff);
   const [muted, setMuted] = useState(false);
   const [transcript, setTranscript] = useState<RealtimeTranscriptEvent[]>([]);
   const [debugEvents, setDebugEvents] = useState<RealtimeDebugEvent[]>([]);
@@ -592,6 +600,11 @@ export function useOpenAIRealtime() {
         setError("Trial voice minutes used up.");
       } else if (msg.includes("voice_disabled")) {
         setVoiceUnavailable(true);
+        try {
+          sessionStorage.setItem(VOICE_OFF_KEY, "1");
+        } catch {
+          /* storage unavailable: the flag then lasts for this page only */
+        }
         setError(LIVE_VOICE_OFF_MESSAGE);
       } else if (msg.includes("voice_session_active")) {
         setError("A voice session is already active. End it before starting another.");

@@ -22,6 +22,13 @@ test("companion falls back to tap-to-talk through /api/stt and handleSend", () =
   assert.match(page, /micStop\(\)/);
 });
 
+test("tap-to-talk never drops speech, asks consent first, and ignores stale transcripts", () => {
+  assert.match(page, /getAIConsentState\(\)\.status !== "granted"[\s\S]*?ensureAIConsent\(\{ interactive: true \}\)/);
+  assert.match(page, /if \(sendingRef\.current\) \{[\s\S]*?setInput\(heard\)/);
+  assert.match(page, /gen !== pttGenRef\.current/);
+  assert.doesNotMatch(page, /[^.]fetch\("\/api\/stt"/);
+});
+
 test("the server kill switch itself is unchanged (owner spend control)", () => {
   const fn = readFileSync("src/lib/realtime/openai.functions.ts", "utf8");
   assert.match(fn, /process\.env\.REALTIME_VOICE_ENABLED !== "1"/);

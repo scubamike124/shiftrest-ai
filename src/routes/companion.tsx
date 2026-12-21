@@ -92,7 +92,7 @@ import { DebugHUD } from "@/components/companion/DebugHUD";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { useIsNativeApp } from "@/lib/native-app";
-import { aiFetch, isAIConsentRefusal } from "@/lib/ai/consent-client";
+import { aiFetch, ensureAIConsent, getAIConsentState, isAIConsentRefusal } from "@/lib/ai/consent-client";
 import { readAIRefusal, toastAIRefusal } from "@/lib/ai/refusal-client";
 import {
   CRISIS_LOCAL_REPLY,
@@ -261,10 +261,11 @@ function CompanionPage() {
   useEffect(() => {
     if (rt.error && rt.error !== rtErrorRef.current) {
       rtErrorRef.current = rt.error;
-      toast.error(rt.error);
+      if (rt.voiceUnavailable) toast(rt.error);
+      else toast.error(rt.error);
     }
     if (!rt.error) rtErrorRef.current = null;
-  }, [rt.error]);
+  }, [rt.error, rt.voiceUnavailable]);
 
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
   const navigate = useNavigate();
@@ -600,14 +601,23 @@ function CompanionPage() {
   // existing /api/stt, then send it through the normal text path so the reply
   // is spoken by the existing speak() pipeline (same as typed turns).
   const handleSendRef = useRef(handleSend);
+  const sendingRef = useRef(false);
+  const pttGenRef = useRef(0); // bumped on reset/unmount: stale transcripts are dropped
   useEffect(() => {
     handleSendRef.current = handleSend;
+    sendingRef.current = sending;
   });
+  useEffect(() => {
+    return () => {
+      pttGenRef.current += 1;
+    };
+  }, []);
   async function transcribeAndSend(blob: Blob | null) {
     if (!blob || blob.size < 2000) {
       toast("I didn't hear anything. Tap the mic and try again.");
       return;
     }
+    const gen = pttGenRef.current;
     setTranscribing(true);
     try {
       const form = new FormData();
@@ -635,6 +645,13 @@ function CompanionPage() {
         toast("I didn't hear anything. Tap the mic and try again.");
         return;
       }
+      if (gen !== pttGenRef.current) return; // page left or conversation reset
+      if (sendingRef.current) {
+        // A reply is still streaming: never drop what the user said.
+        setInput(heard);
+        toast("A reply is still in progress. Your words are in the message box.");
+        return;
+      }
       lastTurnViaVoiceRef.current = true;
       await handleSendRef.current(undefined, heard);
     } catch {
@@ -650,6 +667,17 @@ function CompanionPage() {
       return;
     }
     if (transcribing) return;
+    // AI permission is asked before the microphone opens, as live voice does.
+    // When already granted this stays synchronous so the iOS tap gesture holds.
+    if (getAIConsentState().status !== "granted") {
+      const ok = await ensureAIConsent({ interactive: true });
+      if (!ok) {
+        toast.error(
+          "Voice needs your permission to use AI. Allow AI features to talk to your Companion.",
+        );
+      }
+      return; // tap the mic again to start recording
+    }
     try {
       stopSpeaking();
     } catch {
@@ -1082,6 +1110,7 @@ function CompanionPage() {
   }
 
   function handleHardReset() {
+    pttGenRef.current += 1;
     abortRef.current?.abort();
     stopSpeaking();
     setSending(false);
@@ -1393,6 +1422,7 @@ function CompanionPage() {
             type="button"
             onClick={() => {
               emitDebug("tap", `mic=${micState}`);
+              if (sending) return;
               if (!localPrefs.voiceInputEnabled || micState === "denied") {
                 track({ event: "avatar_tap_to_talk", result: "fallback" });
                 const el = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
