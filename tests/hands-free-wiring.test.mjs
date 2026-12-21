@@ -84,3 +84,15 @@ test("hidden app, Stop and stale transcripts (review round 3)", () => {
   assert.match(body, /if \(!stale\(\)\) setTranscribing\(false\)/);
   assert.match(mic, /setError\(MIC_START_FAILED_MESSAGE\)/);
 });
+
+test("first tap on the mic starts recording and its hint toasts never cover the mic (real-browser review)", () => {
+  // The permission answer is loaded on mount, so the first tap is not spent loading it.
+  assert.match(page, /useEffect\(\(\) => \{\s*if \(signedIn\) void loadAIConsent\(\);\s*\}, \[signedIn\]\);/);
+  // And if it still was, the tap says what to do instead of doing nothing.
+  assert.match(page, /toast\("Tap the mic again to start talking\.", MIC_TOAST\)/);
+  // Toasts that point at the mic go to the top: the bottom slot is the composer row.
+  assert.match(page, /const MIC_TOAST = \{ position: "top-center" \} as const;/);
+  assert.equal((page.match(/MIC_TOAST\)/g) ?? []).length, 5);
+  const toaster = readFileSync("src/components/ui/sonner.tsx", "utf8");
+  assert.equal((toaster.match(/top: "calc\(12px \+ env\(safe-area-inset-top, 0px\)\)"/g) ?? []).length, 2);
+});

@@ -7,8 +7,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       className="toaster group"
       // On phones, keep toasts above the app's bottom navigation.
-      mobileOffset={{ bottom: "calc(16px + var(--app-bottom-nav, 0px))" }}
-      offset={{ bottom: "calc(24px + var(--app-bottom-nav, 0px))" }}
+      // Toasts that ask for `position: "top-center"` clear the status bar / notch.
+      mobileOffset={{
+        bottom: "calc(16px + var(--app-bottom-nav, 0px))",
+        top: "calc(12px + env(safe-area-inset-top, 0px))",
+      }}
+      offset={{
+        bottom: "calc(24px + var(--app-bottom-nav, 0px))",
+        top: "calc(12px + env(safe-area-inset-top, 0px))",
+      }}
       toastOptions={{
         classNames: {
           toast:
