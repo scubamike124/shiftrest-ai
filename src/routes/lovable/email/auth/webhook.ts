@@ -206,7 +206,7 @@ export const Route = createFileRoute("/lovable/email/auth/webhook")({
         if (pendingLogError) {
           // Not fatal (the message can still be queued) but the audit trail would be missing.
           authEmailLog("warn", {
-            stage: "hook_enqueued",
+            stage: "hook_warn",
             reason: "pending_log_insert_failed",
             action_type: emailType,
             run_id,

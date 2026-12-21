@@ -2,31 +2,13 @@ import { sendLovableEmail } from '@lovable.dev/email-js'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { createFileRoute } from '@tanstack/react-router'
 import { authEmailLog, scrubForLog } from '@/lib/email/auth-hook-log'
+import { isForbidden, isProviderRejection, isRateLimited } from '@/lib/email/provider-outcome'
 
 const MAX_RETRIES = 5
 const DEFAULT_BATCH_SIZE = 10
 const DEFAULT_SEND_DELAY_MS = 200
 const DEFAULT_AUTH_TTL_MINUTES = 15
 const DEFAULT_TRANSACTIONAL_TTL_MINUTES = 60
-
-// Check if an error is a rate-limit (429) response.
-// Uses EmailAPIError.status when available (email-js >=0.x with structured errors),
-// falls back to parsing the error message for older versions.
-function isRateLimited(error: unknown): boolean {
-  if (error && typeof error === 'object' && 'status' in error) {
-    return (error as { status: number }).status === 429
-  }
-  return error instanceof Error && error.message.includes('429')
-}
-
-// Check if an error is a forbidden (403) response. Retrying won't help.
-// Move straight to DLQ.
-function isForbidden(error: unknown): boolean {
-  if (error && typeof error === 'object' && 'status' in error) {
-    return (error as { status: number }).status === 403
-  }
-  return error instanceof Error && error.message.includes('403')
-}
 
 // Extract Retry-After seconds from a structured EmailAPIError, or default to 60s.
 function getRetryAfterSeconds(error: unknown): number {
@@ -130,6 +112,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
           .single()
 
         if (state?.retry_after_until && new Date(state.retry_after_until) > new Date()) {
+          authEmailLog('info', {
+            stage: 'queue_skipped',
+            reason: 'rate_limited',
+            retry_after_s: Math.max(
+              0,
+              Math.ceil((new Date(state.retry_after_until).getTime() - Date.now()) / 1000)
+            ),
+          })
           return Response.json({ skipped: true, reason: 'rate_limited' })
         }
 
@@ -277,7 +267,7 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
 
               // A 2xx that says success:false is a rejection, not a delivery: do not log it as
               // sent and do not delete the message (the bounded retry/DLQ path handles it).
-              if (providerResponse && providerResponse.success === false) {
+              if (isProviderRejection(providerResponse)) {
                 throw Object.assign(
                   new Error(`provider_rejected status=${String(providerResponse.status ?? 'unknown')}`),
                   { status: 200 }

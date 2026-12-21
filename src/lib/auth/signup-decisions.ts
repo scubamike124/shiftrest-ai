@@ -1,0 +1,30 @@
+// Pure decisions for the sign-up screen, extracted so they can be unit-tested offline.
+import type { AuthErrorKind, AuthMode } from "./signup-flow";
+
+/** Where the screen goes after an auth call failed. */
+export type FailureStep =
+  | "verify_with_message"
+  | "signin_with_notice"
+  | "verify_after_timeout"
+  | "inline_error";
+
+export function nextStepAfterFailure(kind: AuthErrorKind, mode: AuthMode): FailureStep {
+  if (kind === "email_not_confirmed") return "verify_with_message";
+  if (kind === "already_registered") return "signin_with_notice";
+  // A timed-out SIGN-UP may still have created the account and queued the email.
+  if (kind === "timeout" && mode === "signup") return "verify_after_timeout";
+  return "inline_error";
+}
+
+/** Seconds until Resend unlocks after a sign-up timed out: the rest of the cooldown. */
+export function resendDelayAfterTimeout(cooldownS: number, timeoutMs: number): number {
+  return Math.max(0, cooldownS - Math.round(timeoutMs / 1000));
+}
+
+/** After a manual Resend the button always locks for the full cooldown, success or failure. */
+export function resendDelayAfterResend(cooldownS: number): number {
+  return cooldownS;
+}
+
+export const RESEND_SENT_NOTICE =
+  "If an account exists for that address, a new email is on the way. Check your inbox and spam folder.";

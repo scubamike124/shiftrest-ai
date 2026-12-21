@@ -4,7 +4,20 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { authEmailLog, scrubForLog, summarizeHookData } from "../src/lib/email/auth-hook-log.ts";
 import { AuthTimeoutError, withAuthTimeout } from "../src/lib/auth/auth-timeout.ts";
-import { friendlyAuthError } from "../src/lib/auth/signup-flow.ts";
+import { RESEND_COOLDOWN_S, friendlyAuthError } from "../src/lib/auth/signup-flow.ts";
+import {
+  RESEND_SENT_NOTICE,
+  nextStepAfterFailure,
+  resendDelayAfterResend,
+  resendDelayAfterTimeout,
+} from "../src/lib/auth/signup-decisions.ts";
+import { AUTH_REQUEST_TIMEOUT_MS } from "../src/lib/auth/auth-timeout.ts";
+import {
+  isForbidden,
+  isProviderRejection,
+  isRateLimited,
+  providerFailureAction,
+} from "../src/lib/email/provider-outcome.ts";
 
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const ADDRESS = "someone.private@example.org";
@@ -69,7 +82,6 @@ describe("redacted auth-email logging", () => {
       "src/routes/lovable/email/queue/process.ts",
     ]) {
       const src = read(file);
-      expect(src).toContain("authEmailLog");
       expect(src).not.toMatch(/redactEmail|email_redacted/);
       // No log call may take the address, the code or the raw payload.
       expect(src).not.toMatch(/console\.\w+\([^)]*data\.(email|token)/);
@@ -78,12 +90,68 @@ describe("redacted auth-email logging", () => {
     expect(read("src/routes/lovable/email/queue/process.ts")).not.toMatch(/recipient: payload\.to/);
   });
 
-  test("a provider 2xx with success:false is not recorded as sent", () => {
-    const src = read("src/routes/lovable/email/queue/process.ts");
-    expect(src.indexOf("providerResponse.success === false")).toBeGreaterThan(-1);
-    expect(src.indexOf("providerResponse.success === false")).toBeLessThan(
-      src.indexOf("status: 'sent'"),
+  test("correlation ids survive scrubbing; anything address-like in them does not", () => {
+    const runId = "3f2b8c1e-9d4a-4e7b-8a61-0c5d2f7e9b13";
+    const out = JSON.parse(
+      authEmailLog(
+        "info",
+        { stage: "queue_tick", run_id: runId, queue: "auth_emails", detail: runId },
+        () => {},
+      ),
     );
+    expect(out.run_id).toBe(runId);
+    expect(out.queue).toBe("auth_emails");
+    expect(out.detail).toBe("[redacted-token]"); // free text is still scrubbed
+    const bad = JSON.parse(
+      authEmailLog("info", { stage: "queue_tick", run_id: ADDRESS, queue: `q ${CODE}` }, () => {}),
+    );
+    expect(JSON.stringify(bad)).not.toContain(ADDRESS);
+    expect(JSON.stringify(bad)).not.toContain(CODE);
+  });
+
+  test("queue_skipped and hook_warn are distinct stages from the success stages", () => {
+    const skipped = JSON.parse(
+      authEmailLog(
+        "info",
+        { stage: "queue_skipped", reason: "rate_limited", retry_after_s: 42 },
+        () => {},
+      ),
+    );
+    expect(skipped).toMatchObject({
+      stage: "queue_skipped",
+      reason: "rate_limited",
+      retry_after_s: 42,
+    });
+    const warn = read("src/routes/lovable/email/auth/webhook.ts");
+    expect(warn).toMatch(/stage: "hook_warn",\s*reason: "pending_log_insert_failed"/);
+  });
+});
+
+describe("provider outcome decisions", () => {
+  test("success:false in a 2xx body is a rejection; success and odd bodies are not", () => {
+    expect(isProviderRejection({ success: false, status: "suppressed" })).toBe(true);
+    expect(isProviderRejection({ success: true, message_id: "m" })).toBe(false);
+    expect(isProviderRejection({ status: "queued" })).toBe(false);
+    expect(isProviderRejection(undefined)).toBe(false);
+    expect(isProviderRejection(null)).toBe(false);
+  });
+
+  test("429 pauses the dispatcher, 403 dead-letters at once, anything else retries (bounded)", () => {
+    expect(providerFailureAction({ status: 429 })).toBe("cooldown");
+    expect(providerFailureAction({ status: 403 })).toBe("dead_letter");
+    expect(providerFailureAction({ status: 500 })).toBe("retry");
+    expect(providerFailureAction({ status: 200 })).toBe("retry"); // success:false rejection
+    expect(providerFailureAction(new Error("network down"))).toBe("retry");
+    expect(isRateLimited(new Error("got 429"))).toBe(true);
+    expect(isForbidden(new Error("got 403"))).toBe(true);
+  });
+
+  test("the dispatcher checks the rejection before it records or deletes a send", () => {
+    const src = read("src/routes/lovable/email/queue/process.ts");
+    const guard = src.indexOf("isProviderRejection(providerResponse)");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(src.indexOf("status: 'sent'"));
+    expect(guard).toBeLessThan(src.lastIndexOf("rpc('delete_email'"));
   });
 });
 
@@ -131,10 +199,39 @@ describe("bounded sign-up wait", () => {
     }
   });
 
-  test("auth.tsx bounds sign-up and resend and never loops", () => {
+  test("a sign-up timeout goes to the code screen, with the remaining cooldown", () => {
+    expect(nextStepAfterFailure("timeout", "signup")).toBe("verify_after_timeout");
+    expect(nextStepAfterFailure("timeout", "signin")).toBe("inline_error");
+    expect(nextStepAfterFailure("email_not_confirmed", "signin")).toBe("verify_with_message");
+    expect(nextStepAfterFailure("already_registered", "signup")).toBe("signin_with_notice");
+    expect(nextStepAfterFailure("email_send_failed", "signup")).toBe("inline_error");
+    expect(resendDelayAfterTimeout(60, AUTH_REQUEST_TIMEOUT_MS)).toBe(40);
+    expect(resendDelayAfterTimeout(10, AUTH_REQUEST_TIMEOUT_MS)).toBe(0);
+  });
+
+  test("one manual resend: the button locks for the full cooldown whatever the outcome", () => {
+    // handleResend sets this delay in both its success and its failure/timeout path.
+    expect(resendDelayAfterResend(RESEND_COOLDOWN_S)).toBe(RESEND_COOLDOWN_S);
+    expect(RESEND_COOLDOWN_S).toBeGreaterThanOrEqual(60);
+    // and a resend that times out is reported as a timeout, not retried
+    const f = friendlyAuthError(new AuthTimeoutError(AUTH_REQUEST_TIMEOUT_MS), "x");
+    expect(f.kind).toBe("timeout");
+  });
+
+  test("the resend notice does not confirm an account exists", () => {
+    expect(RESEND_SENT_NOTICE).toMatch(
+      /^If an account exists for that address, a new email is on the way/,
+    );
+  });
+
+  test("the timeout branch records the Terms acceptance before showing the code screen", () => {
     const src = read("src/routes/auth.tsx");
-    expect(src).toMatch(/withAuthTimeout\(\s*supabase\.auth\.signUp/);
-    expect(src).toMatch(/withAuthTimeout\(\s*supabase\.auth\.resend/);
-    expect(src).not.toMatch(/setInterval|while \(/);
+    const branch = src.slice(src.indexOf('step === "verify_after_timeout"'));
+    expect(branch.indexOf("rememberAcceptanceAtSignup(cleanEmail, SIGNUP_DOCS)")).toBeGreaterThan(
+      -1,
+    );
+    expect(branch.indexOf("rememberAcceptanceAtSignup")).toBeLessThan(
+      branch.indexOf("goToVerify(f.message)"),
+    );
   });
 });

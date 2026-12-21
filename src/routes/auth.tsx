@@ -18,6 +18,12 @@ import {
   visibleOAuthProviders,
 } from "@/lib/auth/oauth-providers";
 import { AUTH_REQUEST_TIMEOUT_MS, withAuthTimeout } from "@/lib/auth/auth-timeout";
+import {
+  nextStepAfterFailure,
+  RESEND_SENT_NOTICE,
+  resendDelayAfterResend,
+  resendDelayAfterTimeout,
+} from "@/lib/auth/signup-decisions";
 import { flushPendingAcceptance, rememberAcceptanceAtSignup } from "@/lib/legal/pending-acceptance";
 import {
   type AuthMode,
@@ -254,20 +260,23 @@ function AuthPage() {
       }
     } catch (err) {
       const f = friendlyAuthError(err, "We couldn't sign you in. Please try again.");
-      if (f.kind === "email_not_confirmed") {
+      const step = nextStepAfterFailure(f.kind, mode);
+      if (step === "verify_with_message") {
         goToVerify(f.message);
         return;
       }
-      if (f.kind === "already_registered") {
+      if (step === "signin_with_notice") {
         setMode("signin");
         setPassword("");
         setNotice(f.message);
         return;
       }
-      if (f.kind === "timeout" && mode === "signup") {
-        // The account may exist and the email may be on its way. Show the code screen with one
-        // manual Resend (after the rest of the cooldown) instead of an endless spinner.
-        setResendIn(Math.max(0, RESEND_COOLDOWN_S - Math.round(AUTH_REQUEST_TIMEOUT_MS / 1000)));
+      if (step === "verify_after_timeout") {
+        // The account may exist and the email may be on its way. Record the Terms the customer
+        // just accepted (so a sign-up that completes late still has its consent), then show the
+        // code screen with one manual Resend after the rest of the cooldown, not a spinner.
+        rememberAcceptanceAtSignup(cleanEmail, SIGNUP_DOCS);
+        setResendIn(resendDelayAfterTimeout(RESEND_COOLDOWN_S, AUTH_REQUEST_TIMEOUT_MS));
         goToVerify(f.message);
         return;
       }
@@ -318,11 +327,11 @@ function AuthPage() {
         }),
       );
       if (error) throw error;
-      setResendIn(RESEND_COOLDOWN_S);
-      setNotice("A new email is on the way. Check your inbox and spam folder.");
+      setResendIn(resendDelayAfterResend(RESEND_COOLDOWN_S));
+      setNotice(RESEND_SENT_NOTICE);
     } catch (err) {
       // One manual resend per cooldown, whatever the outcome: never a loop.
-      setResendIn(RESEND_COOLDOWN_S);
+      setResendIn(resendDelayAfterResend(RESEND_COOLDOWN_S));
       setFormError(friendlyAuthError(err, "We couldn't resend the email.").message);
     } finally {
       setLoading(false);

@@ -11,6 +11,8 @@ export type AuthEmailStage =
   | "hook_enqueue_failed" // could not put the message on the queue: Supabase Auth sees a 500
   | "hook_enqueued" // accepted: the dispatcher still has to send it
   | "dispatcher_rejected" // the cron-driven dispatcher call was refused (bad/missing key, missing env)
+  | "hook_warn" // hook accepted the mail but a side effect failed (e.g. the audit-log insert)
+  | "queue_skipped" // dispatcher tick skipped (rate-limit cooldown)
   | "queue_tick" // dispatcher read messages from a queue
   | "provider_accepted" // provider returned 2xx and success was not false
   | "provider_rejected" // provider non-2xx, or 2xx with success:false
@@ -61,6 +63,15 @@ export function summarizeHookData(data: Record<string, unknown> | null | undefin
   };
 }
 
+// Correlation ids (hook run id, queue name) must survive scrubbing or a hook line cannot be matched
+// to its dispatcher line. They are kept only if they look like a plain id; anything else (an
+// address, a link, spaces) is scrubbed like every other string.
+const CORRELATION_KEYS = new Set(["run_id", "queue"]);
+const PLAIN_ID = /^[A-Za-z0-9_.:-]{1,80}$/;
+function keepId(v: string): string {
+  return PLAIN_ID.test(v) ? v : scrubForLog(v, 120);
+}
+
 /** One JSON line. Only whitelisted primitive fields are emitted; strings are scrubbed. */
 export function authEmailLog(
   level: "info" | "warn" | "error",
@@ -71,7 +82,8 @@ export function authEmailLog(
   const safe: Record<string, string | number | boolean | null> = { evt: "auth_email", level };
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined) continue;
-    safe[k] = typeof v === "string" ? scrubForLog(v, 120) : v;
+    safe[k] =
+      typeof v === "string" ? (CORRELATION_KEYS.has(k) ? keepId(v) : scrubForLog(v, 120)) : v;
   }
   const line = JSON.stringify(safe);
   sink(line);

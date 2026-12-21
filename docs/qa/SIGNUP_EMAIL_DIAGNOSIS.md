@@ -25,9 +25,11 @@ link. Fields: `stage`, `http_status`, `reason`, `action_type`, `run_id`, `durati
 | --- | --- |
 | `stage":"hook_enqueued"` for `action_type":"signup"` | Stage 2 worked. `duration_ms` over ~4000 risks Supabase's 5 s hook limit. `token_len":6,"token_is_digits":true` means the template had a 6-digit code to show. |
 | `reason":"signup_code_missing_or_not_6_digits"` | Email would have no usable 6-digit code. |
+| `stage":"hook_warn"` (`pending_log_insert_failed`) | The mail was queued but the audit row was not written. This is **not** a success line; do not count it as `hook_enqueued`. |
 | No `hook_enqueued` at all after a sign-up | The hook is not reaching this deployment (hook URL / hook disabled / wrong host). |
 | `stage":"hook_rejected"` (`invalid_signature`, `stale_timestamp`, `missing_lovable_api_key`, `missing_supabase_env`) | Stage 2 refused; Supabase Auth shows the customer an error. |
 | `stage":"hook_enqueue_failed"` | Queue RPC failed (`pg_code`). |
+| `stage":"queue_skipped"` `reason":"rate_limited"` | The dispatcher is paused by a provider 429 cooldown (`retry_after_s`); mail waits in the queue (15 min limit). |
 | `stage":"queue_tick"` | Stage 3 is running and found mail. Never appearing after `hook_enqueued` = cron job missing/inactive/pointed at the wrong URL. |
 | `stage":"dispatcher_rejected"` `dispatcher_key_mismatch` / `dispatcher_no_bearer` | cron's stored key differs from the deployment's service key. |
 | `stage":"provider_accepted"` | Lovable accepted the send (this is "handed to provider", not "inbox"). |
