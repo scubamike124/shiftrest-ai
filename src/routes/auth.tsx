@@ -394,7 +394,7 @@ function AuthPage() {
       <p className="mt-1 text-center text-sm text-muted-foreground">{subline}</p>
 
       {step === "verify" ? (
-        <form onSubmit={handleVerifyCode} className="mt-8 flex flex-col gap-3">
+        <form method="post" onSubmit={handleVerifyCode} className="mt-8 flex flex-col gap-3">
           <p className="text-center text-xs leading-relaxed text-muted-foreground">
             Enter the 6-digit code from that email to finish creating your account. You can also tap
             the button in the email; if it opens in Safari, come back to this app afterwards and
@@ -421,7 +421,7 @@ function AuthPage() {
           {messages}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !hydrated}
             className="h-12 rounded-2xl bg-primary text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)] disabled:opacity-60"
           >
             {loading ? "Please wait…" : "Confirm email"}
@@ -522,7 +522,7 @@ function AuthPage() {
             <div className="mt-6" />
           )}
 
-          <form onSubmit={handleEmailSubmit} className="flex flex-col gap-3">
+          <form method="post" onSubmit={handleEmailSubmit} className="flex flex-col gap-3">
             <label className="flex h-12 items-center gap-2 rounded-2xl border border-border bg-input px-3">
               <Mail className="h-4 w-4 text-muted-foreground" />
               <input

@@ -12,7 +12,7 @@ import {
   recoveryEntry,
 } from "@/lib/native/app-return";
 import { flushPendingAcceptance } from "@/lib/legal/pending-acceptance";
-import { shouldPauseAfterSignupConfirm } from "@/lib/auth/signup-flow";
+import { linkErrorAction, shouldPauseAfterSignupConfirm } from "@/lib/auth/signup-flow";
 
 type VerifyType = "signup" | "invite" | "magiclink" | "recovery" | "email_change" | "email";
 
@@ -221,6 +221,8 @@ function AuthCallbackPage() {
     navigate({ to: "/", replace: true }); // drops the token from the URL; no session change
   }
 
+  const errorAction = linkErrorAction(linkType);
+
   return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
       <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/15 text-primary shadow-[var(--shadow-glow)]">
@@ -294,38 +296,42 @@ function AuthCallbackPage() {
       ) : null}
       {status === "error" ? (
         <div className="mt-6 flex flex-col items-center gap-3">
-          <button
-            type="button"
-            onClick={async () => {
-              const recovery = linkType === "recovery";
-              const email = window.prompt(
-                recovery
-                  ? "Enter your email to receive a new password reset link:"
-                  : "Enter your email to receive a new verification link:",
-              );
-              if (!email) return;
-              // A failed password-reset link must get a new reset email, not a sign-up confirmation.
-              const { error } = recovery
-                ? await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-                    redirectTo: `${window.location.origin}/reset-password`,
-                  })
-                : await supabase.auth.resend({
-                    type: "signup",
-                    email: email.trim(),
-                    options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-                  });
-              if (error) toast.error(error.message);
-              else
-                toast.success(
+          {errorAction ? (
+            <button
+              type="button"
+              onClick={async () => {
+                const recovery = errorAction === "reset-password";
+                const email = window.prompt(
                   recovery
-                    ? "If that email exists, a new reset link is on the way."
-                    : "New link sent — check your inbox.",
+                    ? "Enter your email to receive a new password reset link:"
+                    : "Enter your email to receive a new verification link:",
                 );
-            }}
-            className="h-11 rounded-2xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)]"
-          >
-            {linkType === "recovery" ? "Send a new reset link" : "Resend verification email"}
-          </button>
+                if (!email) return;
+                // A failed password-reset link must get a new reset email, not a sign-up confirmation.
+                const { error } = recovery
+                  ? await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+                      redirectTo: `${window.location.origin}/reset-password`,
+                    })
+                  : await supabase.auth.resend({
+                      type: "signup",
+                      email: email.trim(),
+                      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+                    });
+                if (error) toast.error(error.message);
+                else
+                  toast.success(
+                    recovery
+                      ? "If that email exists, a new reset link is on the way."
+                      : "New link sent — check your inbox.",
+                  );
+              }}
+              className="h-11 rounded-2xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)]"
+            >
+              {errorAction === "reset-password"
+                ? "Send a new reset link"
+                : "Resend verification email"}
+            </button>
+          ) : null}
           <a href="/auth" className="text-sm text-muted-foreground underline underline-offset-4">
             Back to sign in
           </a>
