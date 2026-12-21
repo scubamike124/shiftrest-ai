@@ -17,6 +17,8 @@ interface SignupEmailProps {
   siteUrl: string
   recipient: string
   confirmationUrl: string
+  /** The one-time code Supabase generated for this email (shown so the app can confirm in-place). */
+  token?: string;
 }
 
 export const SignupEmail = ({
@@ -24,6 +26,7 @@ export const SignupEmail = ({
   siteUrl,
   recipient,
   confirmationUrl,
+  token,
 }: SignupEmailProps) => (
   <Html lang="en" dir="ltr">
     <Head />
@@ -48,6 +51,14 @@ export const SignupEmail = ({
         <Button style={button} href={confirmationUrl}>
           Verify Email
         </Button>
+        {token ? (
+          <>
+            <Text style={text}>
+              Signing up in the RestPilot iPhone app? Enter this code there instead:
+            </Text>
+            <Text style={code}>{token}</Text>
+          </>
+        ) : null}
         <Text style={footer}>
           If you didn't create an account, you can safely ignore this email.
         </Text>
@@ -81,4 +92,11 @@ const button = {
   padding: '12px 20px',
   textDecoration: 'none',
 }
+const code = {
+  fontSize: "26px",
+  fontWeight: "bold" as const,
+  letterSpacing: "6px",
+  color: "#000000",
+  margin: "0 0 25px",
+};
 const footer = { fontSize: '12px', color: '#999999', margin: '30px 0 0' }

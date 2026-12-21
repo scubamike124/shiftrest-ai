@@ -201,6 +201,7 @@ function Features() {
               </p>
               <Link
                 to="/auth"
+                search={{ mode: "signup" }}
                 className="group mt-8 inline-flex items-center gap-2 rounded-full bg-foreground px-7 py-4 text-sm font-semibold text-background transition hover:opacity-90"
               >
                 {webCheckoutEnabled() ? "Start free trial" : "Create a free account"}

@@ -40,7 +40,7 @@ export function SiteFooter() {
           title="Account"
           links={[
             { to: "/auth", label: "Sign in" },
-            { to: "/auth", label: "Get started" },
+            { to: "/auth", search: { mode: "signup" }, label: "Get started" },
             { to: "/profile", label: "Profile" },
           ]}
         />
@@ -74,7 +74,7 @@ function FooterCol({
   links,
 }: {
   title: string;
-  links: { to: string; label: string }[];
+  links: { to: string; label: string; search?: { mode: "signup" } }[];
 }) {
   return (
     <div>
@@ -86,6 +86,7 @@ function FooterCol({
           <li key={l.to + l.label}>
             <Link
               to={l.to}
+              search={l.search as never}
               className="text-sm text-muted-foreground transition hover:text-foreground"
             >
               {l.label}

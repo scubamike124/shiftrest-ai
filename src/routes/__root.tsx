@@ -34,6 +34,7 @@ import { installDebugNetworkProbe } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { StoreEntitlementResync } from "@/components/subscription/StoreEntitlementResync";
 import { NativeAppBridge } from "../components/native/NativeAppBridge";
+import { installAppUrlListener } from "@/lib/native/app-return";
 
 const LOVABLE_PUBLISH_MARKER = "publish-verify-marker-2026-07-06-alpha7q3";
 if (typeof window !== "undefined") (window as unknown as Record<string, string>).__LOVABLE_PUBLISH_MARKER = LOVABLE_PUBLISH_MARKER;
@@ -169,6 +170,9 @@ function RootComponent() {
   const signedIn = authReady && hasSession && hasAccessToken;
 
   installDebugNetworkProbe();
+
+  // Password-recovery return from the email link into the iOS app (no-op on the website).
+  useEffect(() => installAppUrlListener(window as never), []);
 
   useEffect(() => {
     let cancelled = false;
