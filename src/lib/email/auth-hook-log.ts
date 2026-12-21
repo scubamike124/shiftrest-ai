@@ -6,17 +6,56 @@
 // event names, HTTP statuses and durations only. They NEVER carry an address, a code, a token,
 // a link or a provider response body. Search the platform logs for `"evt":"auth_email"`.
 
-export type AuthEmailStage =
-  | "hook_rejected" // signature / payload / config problem: Supabase Auth sees a non-2xx
-  | "hook_enqueue_failed" // could not put the message on the queue: Supabase Auth sees a 500
-  | "hook_enqueued" // accepted: the dispatcher still has to send it
-  | "dispatcher_rejected" // the cron-driven dispatcher call was refused (bad/missing key, missing env)
-  | "hook_warn" // hook accepted the mail but a side effect failed (e.g. the audit-log insert)
-  | "queue_skipped" // dispatcher tick skipped (rate-limit cooldown)
-  | "queue_tick" // dispatcher read messages from a queue
-  | "provider_accepted" // provider returned 2xx and success was not false
-  | "provider_rejected" // provider non-2xx, or 2xx with success:false
-  | "queue_dropped"; // moved to the dead-letter queue (TTL, retries, 403)
+// Closed vocabularies. `stage` and `reason` are fixed machine codes that the runbook searches for,
+// so they are emitted verbatim and never scrubbed (scrubbing would rewrite any 24+ character
+// identifier such as `signup_code_missing_or_not_6_digits` to "[redacted-token]"). A value that
+// is not listed is replaced by a listed placeholder, so free text can never ride in these fields.
+export const AUTH_EMAIL_STAGES = [
+  "hook_rejected", // signature / payload / config problem: Supabase Auth sees a non-2xx
+  "hook_enqueue_failed", // could not put the message on the queue: Supabase Auth sees a 500
+  "hook_enqueued", // accepted: the dispatcher still has to send it
+  "hook_warn", // hook accepted the mail but a side effect failed (e.g. the audit-log insert)
+  "dispatcher_rejected", // the cron-driven dispatcher call was refused (bad/missing key, missing env)
+  "queue_skipped", // dispatcher tick skipped (rate-limit cooldown)
+  "queue_tick", // dispatcher read messages from a queue
+  "provider_accepted", // provider returned 2xx and success was not false
+  "provider_rejected", // provider non-2xx, or 2xx with success:false
+  "queue_dropped", // moved to the dead-letter queue (TTL, retries, 403)
+] as const;
+export type AuthEmailStage = (typeof AUTH_EMAIL_STAGES)[number];
+
+export const AUTH_EMAIL_REASONS = [
+  // hook (webhook.ts)
+  "missing_lovable_api_key",
+  "invalid_signature",
+  "missing_timestamp",
+  "invalid_timestamp",
+  "stale_timestamp",
+  "invalid_payload",
+  "invalid_json",
+  "verification_failed",
+  "missing_run_id",
+  "unsupported_version",
+  "unknown_email_type",
+  "missing_supabase_env",
+  "enqueue_rpc_error",
+  "pending_log_insert_failed",
+  "signup_code_missing_or_not_6_digits",
+  // dispatcher (process.ts)
+  "missing_env",
+  "dispatcher_no_bearer",
+  "dispatcher_key_mismatch",
+  "rate_limited",
+  "ttl_exceeded",
+  "max_retries_exceeded",
+  "provider_forbidden",
+  // fallback for a value outside this list
+  "unlisted_reason",
+] as const;
+export type AuthEmailReason = (typeof AUTH_EMAIL_REASONS)[number];
+
+const STAGE_SET: ReadonlySet<string> = new Set(AUTH_EMAIL_STAGES);
+const REASON_SET: ReadonlySet<string> = new Set(AUTH_EMAIL_REASONS);
 
 export type AuthEmailLogFields = {
   stage: AuthEmailStage;
@@ -24,8 +63,8 @@ export type AuthEmailLogFields = {
   run_id?: string;
   /** HTTP status WE answered with (hook) or the provider answered with (queue). */
   http_status?: number;
-  /** Stable, value-free reason code, e.g. invalid_signature, forbidden, ttl_exceeded. */
-  reason?: string;
+  /** Stable, value-free reason code from AUTH_EMAIL_REASONS. */
+  reason?: AuthEmailReason;
   duration_ms?: number;
   [key: string]: string | number | boolean | null | undefined;
 };
@@ -82,8 +121,11 @@ export function authEmailLog(
   const safe: Record<string, string | number | boolean | null> = { evt: "auth_email", level };
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined) continue;
-    safe[k] =
-      typeof v === "string" ? (CORRELATION_KEYS.has(k) ? keepId(v) : scrubForLog(v, 120)) : v;
+    if (k === "stage") safe[k] = STAGE_SET.has(String(v)) ? String(v) : "unlisted_stage";
+    else if (k === "reason") safe[k] = REASON_SET.has(String(v)) ? String(v) : "unlisted_reason";
+    else if (typeof v === "string")
+      safe[k] = CORRELATION_KEYS.has(k) ? keepId(v) : scrubForLog(v, 120);
+    else safe[k] = v;
   }
   const line = JSON.stringify(safe);
   sink(line);

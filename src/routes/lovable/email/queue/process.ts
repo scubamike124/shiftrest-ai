@@ -1,7 +1,7 @@
 import { sendLovableEmail } from '@lovable.dev/email-js'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { createFileRoute } from '@tanstack/react-router'
-import { authEmailLog, scrubForLog } from '@/lib/email/auth-hook-log'
+import { authEmailLog, scrubForLog, type AuthEmailReason } from '@/lib/email/auth-hook-log'
 import { isForbidden, isProviderRejection, isRateLimited } from '@/lib/email/provider-outcome'
 
 const MAX_RETRIES = 5
@@ -22,7 +22,8 @@ async function moveToDlq(
   supabase: SupabaseClient<any, any>,
   queue: string,
   msg: { msg_id: number; message: Record<string, unknown> },
-  reason: string
+  reason: string,
+  code: AuthEmailReason
 ): Promise<void> {
   const payload = msg.message
   await supabase.from('email_send_log').insert({
@@ -40,7 +41,8 @@ async function moveToDlq(
   })
   authEmailLog('error', {
     stage: 'queue_dropped',
-    reason: scrubForLog(reason, 80),
+    reason: code,
+    detail: scrubForLog(reason, 80),
     queue,
     action_type: typeof payload.label === 'string' ? payload.label : undefined,
     run_id: typeof payload.run_id === 'string' ? payload.run_id : undefined,
@@ -207,14 +209,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
                   queued_at: queuedAt,
                   ttl_minutes: ttlMinutes[queue],
                 })
-                await moveToDlq(supabase, queue, msg, `TTL exceeded (${ttlMinutes[queue]} minutes)`)
+                await moveToDlq(supabase, queue, msg, `TTL exceeded (${ttlMinutes[queue]} minutes)`, 'ttl_exceeded')
                 continue
               }
             }
 
             // Move to DLQ if max failed send attempts reached.
             if (failedAttempts >= MAX_RETRIES) {
-              await moveToDlq(supabase, queue, msg, `Max retries (${MAX_RETRIES}) exceeded (attempted ${failedAttempts} times)`)
+              await moveToDlq(supabase, queue, msg, `Max retries (${MAX_RETRIES}) exceeded (attempted ${failedAttempts} times)`, 'max_retries_exceeded')
               continue
             }
 
@@ -343,7 +345,7 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
               // 403s are permanent configuration or authorization failures for this
               // message, so move straight to DLQ and stop processing the rest of the batch.
               if (isForbidden(error)) {
-                await moveToDlq(supabase, queue, msg, errorMsg.slice(0, 1000))
+                await moveToDlq(supabase, queue, msg, errorMsg.slice(0, 1000), 'provider_forbidden')
                 return Response.json({ processed: totalProcessed, stopped: 'forbidden' })
               }
 

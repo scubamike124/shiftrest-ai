@@ -4,7 +4,7 @@ import { parseEmailWebhookPayload } from "@lovable.dev/email-js";
 import { WebhookError, verifyWebhookRequest } from "@lovable.dev/webhooks-js";
 import { createClient } from "@supabase/supabase-js";
 import { createFileRoute } from "@tanstack/react-router";
-import { authEmailLog, scrubForLog, summarizeHookData } from "@/lib/email/auth-hook-log";
+import { authEmailLog, scrubForLog, summarizeHookData, type AuthEmailReason } from "@/lib/email/auth-hook-log";
 import { SignupEmail } from "@/lib/email-templates/signup";
 import { InviteEmail } from "@/lib/email-templates/invite";
 import { MagicLinkEmail } from "@/lib/email-templates/magic-link";
@@ -118,11 +118,11 @@ export const Route = createFileRoute("/lovable/email/auth/webhook")({
               case "missing_timestamp":
               case "invalid_timestamp":
               case "stale_timestamp":
-                authEmailLog("error", { stage: "hook_rejected", http_status: 401, reason: error.code });
+                authEmailLog("error", { stage: "hook_rejected", http_status: 401, reason: error.code as AuthEmailReason });
                 return Response.json({ error: "Invalid signature" }, { status: 401 });
               case "invalid_payload":
               case "invalid_json":
-                authEmailLog("error", { stage: "hook_rejected", http_status: 400, reason: error.code });
+                authEmailLog("error", { stage: "hook_rejected", http_status: 400, reason: error.code as AuthEmailReason });
                 return Response.json({ error: "Invalid webhook payload" }, { status: 400 });
             }
           }

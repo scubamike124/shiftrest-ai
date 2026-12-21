@@ -16,9 +16,13 @@ export function nextStepAfterFailure(kind: AuthErrorKind, mode: AuthMode): Failu
   return "inline_error";
 }
 
-/** Seconds until Resend unlocks after a sign-up timed out: the rest of the cooldown. */
-export function resendDelayAfterTimeout(cooldownS: number, timeoutMs: number): number {
-  return Math.max(0, cooldownS - Math.round(timeoutMs / 1000));
+/**
+ * Seconds until Resend unlocks after a sign-up timed out. The request was unfinished, so the
+ * email may still be sent late: the full cooldown starts when the timeout fires, not when the
+ * request started, so a resend cannot land inside Supabase's 60 s email interval.
+ */
+export function resendDelayAfterTimeout(cooldownS: number): number {
+  return cooldownS;
 }
 
 /** After a manual Resend the button always locks for the full cooldown, success or failure. */

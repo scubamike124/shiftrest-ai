@@ -36,6 +36,17 @@ link. Fields: `stage`, `http_status`, `reason`, `action_type`, `run_id`, `durati
 | `stage":"provider_rejected"` with `http_status` 403 / 429 / 5xx | 403 = sender domain not verified or not allowed; 429 = rate limit (cooldown is honoured). |
 | `stage":"queue_dropped"` | TTL exceeded, 5 failures, or 403: the message is in `auth_emails_dlq`. |
 
+## What the customer sees
+
+- Sign-up request not answered within 20 s: the code screen with "can't tell whether your email was
+  sent". The email may still go out late, so **Resend stays locked for a full 60 s from the moment
+  of the timeout** (Supabase's minimum interval between emails is 60 s). One manual Resend, no retries.
+- Supabase could not reach the hook (`hook_timeout`): "couldn't send your confirmation email"
+  (sign-up), "couldn't send the email, tap Resend once" (resend), "couldn't send the reset email"
+  (Forgot Password).
+- `stage` and `reason` values in the log are a fixed list (`AUTH_EMAIL_STAGES` /
+  `AUTH_EMAIL_REASONS` in `src/lib/email/auth-hook-log.ts`) and are never scrubbed.
+
 ## Read-only SQL (SQL editor; selects no addresses)
 
 ```sql

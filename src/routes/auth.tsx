@@ -17,7 +17,7 @@ import {
   probeAppleProvider,
   visibleOAuthProviders,
 } from "@/lib/auth/oauth-providers";
-import { AUTH_REQUEST_TIMEOUT_MS, withAuthTimeout } from "@/lib/auth/auth-timeout";
+import { withAuthTimeout } from "@/lib/auth/auth-timeout";
 import {
   nextStepAfterFailure,
   RESEND_SENT_NOTICE,
@@ -276,7 +276,7 @@ function AuthPage() {
         // just accepted (so a sign-up that completes late still has its consent), then show the
         // code screen with one manual Resend after the rest of the cooldown, not a spinner.
         rememberAcceptanceAtSignup(cleanEmail, SIGNUP_DOCS);
-        setResendIn(resendDelayAfterTimeout(RESEND_COOLDOWN_S, AUTH_REQUEST_TIMEOUT_MS));
+        setResendIn(resendDelayAfterTimeout(RESEND_COOLDOWN_S));
         goToVerify(f.message);
         return;
       }
@@ -332,7 +332,7 @@ function AuthPage() {
     } catch (err) {
       // One manual resend per cooldown, whatever the outcome: never a loop.
       setResendIn(resendDelayAfterResend(RESEND_COOLDOWN_S));
-      setFormError(friendlyAuthError(err, "We couldn't resend the email.").message);
+      setFormError(friendlyAuthError(err, "We couldn't resend the email.", "resend").message);
     } finally {
       setLoading(false);
     }
@@ -386,6 +386,7 @@ function AuthPage() {
       const msg = friendlyAuthError(
         err,
         "We couldn't send the reset email. Please try again.",
+        "recovery",
       ).message;
       setFormError(msg);
       toast.error(msg);

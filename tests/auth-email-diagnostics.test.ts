@@ -2,7 +2,13 @@
 // Offline: bun test tests/auth-email-diagnostics.test.ts
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { authEmailLog, scrubForLog, summarizeHookData } from "../src/lib/email/auth-hook-log.ts";
+import {
+  AUTH_EMAIL_REASONS,
+  AUTH_EMAIL_STAGES,
+  authEmailLog,
+  scrubForLog,
+  summarizeHookData,
+} from "../src/lib/email/auth-hook-log.ts";
 import { AuthTimeoutError, withAuthTimeout } from "../src/lib/auth/auth-timeout.ts";
 import { RESEND_COOLDOWN_S, friendlyAuthError } from "../src/lib/auth/signup-flow.ts";
 import {
@@ -109,6 +115,62 @@ describe("redacted auth-email logging", () => {
     expect(JSON.stringify(bad)).not.toContain(CODE);
   });
 
+  test("stage and reason are a closed vocabulary: every code the source emits survives intact", () => {
+    const files = [
+      "src/routes/lovable/email/auth/webhook.ts",
+      "src/routes/lovable/email/queue/process.ts",
+    ];
+    const used = new Set<string>();
+    for (const f of files) {
+      const src = read(f);
+      for (const m of src.matchAll(/reason: (?:[^"'\n]*\?\s*)?["']([a-z0-9_]+)["']/g))
+        used.add(m[1]!);
+      for (const m of src.matchAll(/moveToDlq\([^\n]*,\s*'([a-z0-9_]+)'\)/g)) used.add(m[1]!);
+    }
+    // WebhookError codes the hook passes through as `reason`
+    for (const c of [
+      "invalid_signature",
+      "missing_timestamp",
+      "invalid_timestamp",
+      "stale_timestamp",
+      "invalid_payload",
+      "invalid_json",
+    ])
+      used.add(c);
+    expect(used.size).toBeGreaterThan(15);
+    expect(used.has("signup_code_missing_or_not_6_digits")).toBe(true);
+    expect(used.has("pending_log_insert_failed")).toBe(true);
+    for (const reason of used) {
+      expect(AUTH_EMAIL_REASONS as readonly string[]).toContain(reason);
+      const out = JSON.parse(
+        authEmailLog("info", { stage: "hook_warn", reason: reason as never }, () => {}),
+      );
+      expect(out.reason).toBe(reason); // not rewritten to [redacted-token]
+    }
+    for (const stage of AUTH_EMAIL_STAGES) {
+      expect(JSON.parse(authEmailLog("info", { stage }, () => {})).stage).toBe(stage);
+    }
+    const stagesUsed = [
+      ...read(files[0]!).matchAll(/stage: ["']([a-z_]+)["']/g),
+      ...read(files[1]!).matchAll(/stage: ["']([a-z_]+)["']/g),
+    ].map((m) => m[1]!);
+    for (const st of stagesUsed) expect(AUTH_EMAIL_STAGES as readonly string[]).toContain(st);
+  });
+
+  test("an address-like or free-text reason/stage is replaced, never echoed", () => {
+    const out = authEmailLog(
+      "error",
+      { stage: `x ${ADDRESS}` as never, reason: `${ADDRESS} ${CODE}` as never },
+      () => {},
+    );
+    expect(out).not.toContain(ADDRESS);
+    expect(out).not.toContain(CODE);
+    expect(JSON.parse(out)).toMatchObject({ stage: "unlisted_stage", reason: "unlisted_reason" });
+    // free-form text is still scrubbed
+    const detail = authEmailLog("info", { stage: "hook_warn", detail: ADDRESS }, () => {});
+    expect(detail).not.toContain(ADDRESS);
+  });
+
   test("queue_skipped and hook_warn are distinct stages from the success stages", () => {
     const skipped = JSON.parse(
       authEmailLog(
@@ -205,8 +267,10 @@ describe("bounded sign-up wait", () => {
     expect(nextStepAfterFailure("email_not_confirmed", "signin")).toBe("verify_with_message");
     expect(nextStepAfterFailure("already_registered", "signup")).toBe("signin_with_notice");
     expect(nextStepAfterFailure("email_send_failed", "signup")).toBe("inline_error");
-    expect(resendDelayAfterTimeout(60, AUTH_REQUEST_TIMEOUT_MS)).toBe(40);
-    expect(resendDelayAfterTimeout(10, AUTH_REQUEST_TIMEOUT_MS)).toBe(0);
+    // The request was unfinished at the timeout, so the email may still go out late: the FULL
+    // cooldown starts when the timeout fires (not 20 s earlier, when the request started).
+    expect(resendDelayAfterTimeout(60)).toBe(60);
+    expect(resendDelayAfterTimeout(RESEND_COOLDOWN_S)).toBe(RESEND_COOLDOWN_S);
   });
 
   test("one manual resend: the button locks for the full cooldown whatever the outcome", () => {
@@ -216,6 +280,29 @@ describe("bounded sign-up wait", () => {
     // and a resend that times out is reported as a timeout, not retried
     const f = friendlyAuthError(new AuthTimeoutError(AUTH_REQUEST_TIMEOUT_MS), "x");
     expect(f.kind).toBe("timeout");
+  });
+
+  test("hook / send failures use copy that matches the action that failed", () => {
+    const hook = { code: "hook_timeout", status: 422, message: "Failed to reach hook" };
+    const plain = { status: 500, message: "Error sending confirmation email" };
+    const signup = friendlyAuthError(hook, "x", "form");
+    expect(signup.message).toMatch(/tap Create Account again/);
+    const resend = friendlyAuthError(hook, "x", "resend");
+    expect(resend.kind).toBe("email_send_failed");
+    expect(resend.message).toBe("We couldn't send the email. Wait a minute, then tap Resend once.");
+    const recovery = friendlyAuthError(hook, "x", "recovery");
+    expect(recovery.message).toBe("We couldn't send the reset email. Try again in a minute.");
+    for (const ctx of ["resend", "recovery"] as const) {
+      expect(friendlyAuthError(plain, "x", ctx).message).not.toMatch(/Create Account/);
+    }
+    // a resend that times out is not told to "Resend once" again right away
+    const t = friendlyAuthError(new AuthTimeoutError(20000), "x", "resend");
+    expect(t.kind).toBe("timeout");
+    expect(t.message).toMatch(/wait a minute before tapping Resend again/);
+    // the screen passes the right context
+    const src = read("src/routes/auth.tsx");
+    expect(src).toMatch(/We couldn't resend the email\.", "resend"/);
+    expect(src).toMatch(/We couldn't send the reset email\. Please try again\.",\s*"recovery"/);
   });
 
   test("the resend notice does not confirm an account exists", () => {
