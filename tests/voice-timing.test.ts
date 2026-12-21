@@ -265,3 +265,20 @@ describe("readout switch", () => {
     expect(isVoiceDebugQuery("")).toBe(false);
   });
 });
+
+test("capture server components separately from local sound without retaining headers", async () => {
+  const { captureServerTiming } = await import("../src/lib/companion/voice-timing");
+  const store = createTimingStore({now:()=>0});
+  store.beginTurn("tap", 0);
+  captureServerTiming("stt", new Headers({"server-timing":"prepare;dur=100, upstream;dur=400, usage;dur=80, ignored;desc=private"}),store);
+  store.mark("ai_first_token", 2020);
+  store.mark("local_requested", 2170);
+  store.mark("local_started", 2280);
+  store.mark("playback_start", 2281);
+  const t = store.turns()[0];
+  expect(t.server?.stt).toEqual({prepare:100,upstream:400,usage:80});
+  expect(JSON.stringify(t)).not.toContain("private");
+  expect(durationsOf(t).local_start).toBe(110);
+  expect(durationsOf(t).time_to_first_sound).toBe(2281);
+  expect(durationsOf(t).tts_clip).toBeUndefined();
+});

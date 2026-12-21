@@ -31,7 +31,7 @@ import { normalizeForSpeech } from "./speech-normalize";
 import { getTtsProvider, getElevenVoice, ELEVEN_VOICES } from "./renderer-pref";
 import { aiFetchBackground } from "@/lib/ai/consent-client";
 import { fetchSpeechAudio, isTtsProviderCoolingDown, type TtsProviderName } from "./tts-fetch";
-import { cancelDeviceSpeech, deviceSpeechSupported, speakOnDevice } from "./device-speech";
+import { cancelDeviceSpeech, deviceSpeechSupported, pickDeviceVoice, speakOnDevice } from "./device-speech";
 import { planChunks } from "./speech-chunker";
 import { GaplessSpeechQueue, type SchedulerEnv } from "./speech-scheduler";
 import { SpeechAudioCache } from "./speech-cache";
@@ -58,6 +58,7 @@ let outputWarmed = false;
 // Skips the network and provider cost for fixed strings (greetings, brief
 // intros, sleep cues) and repeated sentences, and joins a request that is
 // already in flight instead of starting an identical second one.
+type LocalClip = { kind: "local"; text: string; meta: ChunkMeta; voice: SpeechSynthesisVoice };
 type SpeechAudio = { blob: Blob; provider: "elevenlabs" | "openai"; key: string };
 const speechCache = new SpeechAudioCache<SpeechAudio>(30);
 
@@ -81,6 +82,7 @@ const SILENT_WAV =
  */
 export function prepareVoicePlayback(): void {
   if (typeof window === "undefined") return;
+  try { window.speechSynthesis?.getVoices(); } catch { /* OS voices unavailable */ }
   try {
     ensureAudioGraph();
     if (levelCtx && levelCtx.state === "suspended") {
@@ -361,6 +363,7 @@ function stopLevelMeter() {
 }
 
 export type SpeakOptions = {
+  localLanguage?: string;
   voice?: string | null;
   source?: "assistant_reply" | "action_narration" | "manual";
   /** Pass 2 — pacing/timbre preset. Defaults to "normal".
@@ -375,6 +378,7 @@ export type SpeakOptions = {
 
 // ── Provider requests ──────────────────────────────────────────────────
 type ChunkMeta = {
+  localLanguage?: string;
   mode: "normal" | "sleep" | "encouraging" | "thinking";
   voice: string | null;
   /** Why the provider chain produced no audio (set by requestSpeech). */
@@ -469,6 +473,7 @@ async function requestSpeech(
 // are scheduled only after it has ended. (Scheduling them at the old tail time
 // made a device-voice chunk and the next clip talk over each other.)
 type Playable =
+  | LocalClip
   | { kind: "web"; buffer: AudioBuffer; atten: number }
   | { kind: "html"; blob: Blob; atten: number; key: string }
   | { kind: "device"; text: string; mode: string; cause: string };
@@ -606,6 +611,46 @@ function runHtml(p: Extract<Playable, { kind: "html" }>, h: Hooks, gen: number, 
         h.onError(e);
       }),
     );
+}
+
+// A local utterance occupies the same ordering barrier as an HTML clip.
+let localFallback: AbortController | null = null;
+let localUnavailable = false;
+async function runLocal(p: LocalClip, h: Hooks, gen: number, done: () => void) {
+  let started = false;
+  const result = localUnavailable ? "unsupported" : await speakOnDevice(p.text, {
+    localVoice: p.voice, lang: p.voice.lang, startTimeoutMs: 800,
+    rate: p.meta.mode === "sleep" ? 0.9 : 1,
+    onStart: () => {
+      if (gen !== envGen) return;
+      started = true;
+      markVoice("local_started");
+      h.onStart();
+    },
+  });
+  if (gen !== envGen) return;
+  if (started) {
+    // Never replay words that may already have been heard.
+    if (result === "spoken") h.onEnd();
+    else h.onError(new SpeechFailure("device_interrupted"));
+    done();
+    return;
+  }
+  // A silent WebView gets one ordinary provider request, never a paid race.
+  localUnavailable = true;
+  const ctrl = new AbortController();
+  localFallback = ctrl;
+  try {
+    const audio = await requestSpeech(p.text, p.meta, ctrl.signal);
+    if (gen !== envGen) return;
+    if (!audio) throw new SpeechFailure("tts_" + (p.meta.failure ?? "unavailable"));
+    runHtml({ kind: "html", blob: audio.blob, key: audio.key,
+      atten: audio.provider === "openai" ? OPENAI_FALLBACK_ATTEN : 1 }, h, gen, done);
+  } catch (err) {
+    if (gen === envGen) { h.onError(err); done(); }
+  } finally {
+    if (localFallback === ctrl) localFallback = null;
+  }
 }
 
 function runDevice(
@@ -769,6 +814,7 @@ function startNonWeb(item: EnvItem & { p: Exclude<Playable, { kind: "web" }> }):
     envTimer = null;
     if (gen !== envGen) return;
     if (item.p.kind === "html") runHtml(item.p, item, gen, done);
+    else if (item.p.kind === "local") void runLocal(item.p, item, gen, done);
     else runDevice(item.p, item, gen, done);
   };
   if (item.leadMs > 0) envTimer = setTimeout(go, item.leadMs);
@@ -793,12 +839,13 @@ function pumpEnv(): void {
   }
 }
 
-const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
+const playbackEnv: SchedulerEnv<SpeechAudio | LocalClip, Playable> = {
   now: () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 
   async decode(a) {
+    if ("kind" in a) return a;
     const atten = a.provider === "openai" ? OPENAI_FALLBACK_ATTEN : 1;
     await ensureContextRunning();
     if (levelCtx && levelCtx.state === "running") {
@@ -833,6 +880,8 @@ const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
 
   stopAll() {
     envGen++;
+    localFallback?.abort();
+    localFallback = null;
     envQueue.length = 0;
     nonWebRunning = false;
     for (const rec of [...webActive]) {
@@ -876,15 +925,27 @@ const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
 };
 
 // ── Turns ──────────────────────────────────────────────────────────────
-type SpeechQueue = GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>;
+type SpeechQueue = GaplessSpeechQueue<SpeechAudio | LocalClip, Playable, ChunkMeta>;
 let turnId = 0;
 let activeQueue: SpeechQueue | null = null;
 let speakingNow = false;
 
 function createQueue(): SpeechQueue {
-  const q: SpeechQueue = new GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>(
+  const q: SpeechQueue = new GaplessSpeechQueue<SpeechAudio | LocalClip, Playable, ChunkMeta>(
     playbackEnv,
-    (text, meta, signal) => requestSpeech(text, meta ?? { mode: "normal", voice: null }, signal),
+    async (text, meta, signal) => {
+      if (meta?.localLanguage && !localUnavailable && getTtsProvider() !== "elevenlabs") {
+        try {
+          const voices = window.speechSynthesis.getVoices().filter(v => v.localService);
+          const voice = pickDeviceVoice(voices, meta.localLanguage);
+          if (voice && deviceSpeechSupported()) {
+            markVoice("local_requested");
+            return { kind: "local" as const, text, voice, meta };
+          }
+        } catch { /* Fall through to the existing provider chain. */ }
+      }
+      return requestSpeech(text, meta ?? { mode: "normal", voice: null }, signal);
+    },
     {
       onStart: (chunk) => {
         if (activeQueue !== q) return;
@@ -956,7 +1017,7 @@ function addChunk(q: SpeechQueue, raw: string, opts: SpeakOptions, pauseAfterMs:
   const mode = opts.mode ?? (prefs.companionMode === "sleep" ? "sleep" : "normal");
   const spoken = normalizeForSpeech(raw, mode === "sleep" ? "sleep" : "normal");
   if (!spoken.trim()) return;
-  q.add(spoken, { pauseAfterMs, meta: { mode, voice: opts.voice ?? null } });
+  q.add(spoken, { pauseAfterMs, meta: { mode, voice: opts.voice ?? null, localLanguage: opts.localLanguage } });
 }
 
 function enqueueText(q: SpeechQueue, text: string, opts: SpeakOptions): void {

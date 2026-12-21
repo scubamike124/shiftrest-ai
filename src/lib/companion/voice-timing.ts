@@ -12,7 +12,9 @@
 // `voiceTiming` instance; tests build their own with a fake clock.
 
 export const VOICE_MARKS = [
-  "speech_end", // last voiced audio (auto stop) or the tap that stopped the recording
+  "speech_end", // last voiced audio, including on manual stop
+  "local_requested",
+  "local_started",
   "recorder_stopped", // recorder closed and the WAV is encoded
   "stt_request_start", // POST /api/stt is about to be sent
   "stt_response", // /api/stt answered (transcript text is NOT recorded)
@@ -26,6 +28,7 @@ export const VOICE_MARKS = [
 export type VoiceMark = (typeof VOICE_MARKS)[number];
 
 const SOUND_MARKS: ReadonlySet<VoiceMark> = new Set<VoiceMark>([
+  "local_requested", "local_started",
   "tts_first_request",
   "tts_first_audio_byte",
   "playback_start",
@@ -44,11 +47,15 @@ export type VoiceTurn = {
   endReason: EndReason | null;
   /** Monotonic ms per mark (first occurrence wins). */
   marks: Partial<Record<VoiceMark, number>>;
+  server?: Partial<Record<"stt" | "ai", { prepare: number; upstream: number; usage?: number }>>;
 };
 
 /** One stage = the time between two marks. */
 export const STAGES = [
   { id: "endpointing", label: "Wait for silence", from: "speech_end", to: "recorder_stopped" },
+  { id: "upload_prep", label: "Prepare upload", from: "recorder_stopped", to: "stt_request_start" },
+  { id: "local_queue", label: "First sentence ready", from: "ai_first_token", to: "local_requested" },
+  { id: "local_start", label: "Device voice start", from: "local_requested", to: "local_started" },
   { id: "stt_wait", label: "Speech to text", from: "stt_request_start", to: "stt_response" },
   { id: "to_ai", label: "Hand-off to AI", from: "stt_response", to: "ai_request_start" },
   { id: "ai_first_token", label: "AI first word", from: "ai_request_start", to: "ai_first_token" },
@@ -69,7 +76,7 @@ export const TOTAL_ID = "time_to_first_sound" as const;
 
 /** Stages that add up to the time to first sound (ai_total overlaps the others). */
 export const CHAIN_STAGE_IDS: readonly StageId[] = [
-  "endpointing",
+  "endpointing", "upload_prep", "local_queue", "local_start",
   "stt_wait",
   "to_ai",
   "ai_first_token",
@@ -294,6 +301,22 @@ export function createTimingStore(opts: TimingOptions = {}): TimingStore {
 
 /** The page-wide store the Companion marks into. */
 export const voiceTiming: TimingStore = createTimingStore();
+
+// Server durations are nested within the phone measurements. Never subtract
+// server timestamps from the phone clock or retain arbitrary header contents.
+export function captureServerTiming(stage: "stt" | "ai", headers: Headers, store = voiceTiming) {
+  const turn = store.current();
+  const raw = headers?.get?.("Server-Timing");
+  if (!turn || !raw) return;
+  const duration = (key: string) => {
+    const value = raw.split(",").map(v => v.trim()).find(v => v.startsWith(key + ";dur="));
+    if (!value || !/;dur=[0-9]{1,6}$/.test(value)) return undefined;
+    return Number(value.split("=")[1]);
+  };
+  const prepare = duration("prepare"), upstream = duration("upstream");
+  if (prepare === undefined || upstream === undefined) return;
+  (turn.server ??= {})[stage] = { prepare, upstream, usage: duration("usage") };
+}
 
 /** Shorthand used from the recorder, the page and the speech pipeline. */
 export function markVoice(name: VoiceMark, at?: number): void {

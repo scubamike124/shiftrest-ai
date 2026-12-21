@@ -104,6 +104,7 @@ export const Route = createFileRoute("/api/tts")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const startedAt = Date.now();
         // Require an authenticated user — TTS is a paid provider call.
         const { requireUser } = await import("@/lib/api/auth.server");
         const auth = await requireUser(request);
@@ -288,6 +289,7 @@ export const Route = createFileRoute("/api/tts")({
             const { recordAIUsage, estimateTtsTokens } = await import("@/lib/ai/log.server");
             await recordAIUsage(auth.userId, {
               intent: "tts",
+              startedAt,
               model: "openai/gpt-4o-mini-tts",
               promptTokens: estimateTtsTokens(Math.min(text.length, 4000)),
             });

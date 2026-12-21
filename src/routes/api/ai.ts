@@ -16,6 +16,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   AIError,
   DEFAULT_CHAT_MODEL,
+  FAST_MODEL,
   chatJSON,
   chatStream,
   mapUpstreamError,
@@ -48,6 +49,7 @@ type Body = { localTime?: string; timezone?: string } & (
       context?: string | Record<string, unknown>;
       surface?: "voice" | "text";
       expand?: boolean;
+      microphone?: boolean;
     }
   | { intent: "brief"; plan: string }
   | { intent: "daily_plan"; horizon?: "24h" | "72h"; context?: string }
@@ -434,14 +436,19 @@ export const Route = createFileRoute("/api/ai")({
               .slice(-20)
               .map((m) => ({ role: m.role, content: m.content }));
             const isVoice = (body.surface ?? "text") === "voice";
+            // The Companion also sends typed turns on the voice surface.
+            const model = isVoice && body.microphone === true && !body.expand
+              ? FAST_MODEL : DEFAULT_CHAT_MODEL;
+            const prepared = Date.now();
             const upstream = await chatStream({
-              model: DEFAULT_CHAT_MODEL,
+              model,
               messages: [{ role: "system", content: systemWithTime }, ...trimmed],
               maxTokens: isVoice && !body.expand ? 180 : undefined,
               // A spoken short answer should not wait for a long hidden deliberation.
               reasoningEffort: isVoice && !body.expand ? "low" : undefined,
             });
 
+            const headersAt = Date.now();
             // Pipe upstream through a TransformStream so logging + memory
             // extraction complete *before* the response stream closes.
             // (Fire-and-forget background work is killed on the edge runtime.)
@@ -522,7 +529,7 @@ export const Route = createFileRoute("/api/ai")({
                     await logAIRequest(admin, {
                       user_id: userId,
                       intent: "coach",
-                      model: DEFAULT_CHAT_MODEL,
+                      model,
                       prompt_tokens: reported ? usage!.p : estimateTextTokens(promptChars),
                       completion_tokens: reported ? usage!.c : estimateTextTokens(assistant.length),
                       latency_ms: Date.now() - started,
@@ -580,6 +587,8 @@ export const Route = createFileRoute("/api/ai")({
                 "Content-Type": "text/event-stream",
                 "Cache-Control": "no-cache, no-transform",
                 Connection: "keep-alive",
+                "Server-Timing": `prepare;dur=${prepared - started}, upstream;dur=${headersAt - prepared}`,
+                "X-Voice-Model": model === FAST_MODEL ? "lite" : "standard",
               },
             });
           }

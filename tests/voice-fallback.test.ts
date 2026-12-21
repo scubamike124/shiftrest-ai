@@ -170,7 +170,7 @@ describe("/api/tts route: honest status codes", () => {
     stubFetch(() => MP3());
     await (await (await route())({ request: post({ text: "hello there" }) })).arrayBuffer();
     expect(gate.usage).toEqual([
-      { intent: "tts", model: "openai/gpt-4o-mini-tts", promptTokens: 1 },
+      { intent: "tts", model: "openai/gpt-4o-mini-tts", promptTokens: 1, startedAt: expect.any(Number) },
     ]);
     gate.consentRefused = true;
     stubFetch(() => MP3());

@@ -72,6 +72,7 @@ export function useMicRecorder(opts: Options = {}) {
   const chunksRef = useRef<Float32Array[]>([]);
   // Parallel to chunksRef: was that block voiced (used to trim silence before upload).
   const voicedRef = useRef<boolean[]>([]);
+  const lastVoiceRef = useRef<number | null>(null);
   const hasVoiceRef = useRef(false);
   const onStopRef = useRef<((blob: Blob | null, meta: MicStopMeta) => void) | null>(null);
 
@@ -146,7 +147,7 @@ export function useMicRecorder(opts: Options = {}) {
     setMicState("encoding");
     const tapAt = nowFn();
     const blob = finalize();
-    noteStop("manual", tapAt, nowFn());
+    noteStop("manual", lastVoiceRef.current ?? tapAt, nowFn());
     setMicState("idle");
     setLevel(0);
     const cb = onStopRef.current;
@@ -298,6 +299,7 @@ export function useMicRecorder(opts: Options = {}) {
           },
           nowFn(),
         );
+        lastVoiceRef.current = null;
         hasVoiceRef.current = false;
         onStopRef.current = onAutoStop ?? null;
 
@@ -316,11 +318,12 @@ export function useMicRecorder(opts: Options = {}) {
 
           const now = nowFn();
           const r = ep.push(rms, now, (copy.length / ctx.sampleRate) * 1000);
+          if (r.voiced) lastVoiceRef.current = now;
           voicedRef.current.push(r.voiced);
           hasVoiceRef.current = ep.hasVoice;
           if (r.end) {
             // The user stopped talking at the last voiced block, not now.
-            const speechEndAt = r.end === "silence" ? ep.lastVoiceAt : now;
+            const speechEndAt = lastVoiceRef.current ?? now;
             const blob = finalize();
             noteStop(r.end, speechEndAt, nowFn());
             setMicState("idle");
