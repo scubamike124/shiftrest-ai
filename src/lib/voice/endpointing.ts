@@ -30,9 +30,9 @@ export type EndpointConfig = {
   /** Quiet window while the utterance is still very short. */
   shortSilenceMs: number;
   shortUtteranceMs: number;
-  /** Minimum level (RMS 0..1) that counts as voice. Raised above steady noise. */
+  /** Minimum level (RMS 0..1) that counts as voice. */
   threshold: number;
-  /** Upper bound for the adaptive level. */
+  /** Highest level the adaptive threshold may reach: speech at or above it ALWAYS counts as voice. */
   maxThreshold: number;
   noSpeechMs: number;
   maxMs: number;
@@ -47,7 +47,7 @@ export const ENDPOINT_DEFAULTS: Omit<
   baseSilenceMs: 1500,
   shortSilenceMs: 1800,
   shortUtteranceMs: 1500,
-  maxThreshold: 0.04,
+  maxThreshold: 0.016,
   minElapsedMs: 600,
 };
 
@@ -58,11 +58,10 @@ export type FrameResult = {
   end: EndReason | null;
 };
 
-/** Blocks that seed the noise floor, and the highest value a seed may take. */
+/** Blocks that seed the noise floor. */
 const SEED_BLOCKS = 3;
-const SEED_CAP = 0.01;
-/** Share of the gap to a noise block that the floor closes per block (slow). */
-const FLOOR_RISE = 0.03;
+/** Used when the first blocks are not clearly quiet (never learned from speech). */
+const DEFAULT_FLOOR = 0.006;
 
 /** Mid-sentence silences shorter than this are not "pauses" worth adapting to. */
 const PAUSE_MIN_MS = 500;
@@ -72,6 +71,7 @@ export class Endpointer {
   private readonly startedAt: number;
   private prevAt: number;
   private floor = -1;
+  private seedMax = 0;
   private seedMin = Infinity;
   private seeded = 0;
   hasVoice = false;
@@ -99,14 +99,19 @@ export class Endpointer {
     return Math.min(w, c.silenceMs);
   }
 
-  /** The level that counts as voice right now (RMS). */
+  /**
+   * The level that counts as voice right now (RMS): twice the noise floor, kept
+   * between the configured minimum (0.012) and 0.016. Speech at or above 0.016 is
+   * therefore ALWAYS voice, whatever the floor is.
+   */
   levelThreshold(): number {
     const c = this.c;
+    const ceiling = Math.max(c.threshold, c.maxThreshold);
     if (this.floor < 0) return c.threshold;
-    return Math.min(c.maxThreshold, Math.max(c.threshold, this.floor * 2 + 0.002));
+    return Math.min(ceiling, Math.max(c.threshold, this.floor * 2));
   }
 
-  /** Noise floor estimate (RMS), or null before the first block. */
+  /** Noise floor estimate (RMS), or null before the first blocks. */
   noiseFloor(): number | null {
     return this.floor < 0 ? null : this.floor;
   }
@@ -117,25 +122,27 @@ export class Endpointer {
     const dt = Math.max(0, Math.min(250, now - this.prevAt));
     this.prevAt = now;
 
-    // Noise floor. It is learned ONLY from blocks that are not voiced (at or
-    // below the current level), so speech can never raise it: the first few
-    // blocks seed it (never above SEED_CAP, so a recording that starts mid-speech
-    // or in loud noise keeps a level that real speech clears), quiet blocks pull
-    // it down at once, and noise just under the level raises it slowly.
+    // Noise floor. Seeded from the first 3 blocks ONLY if all three are below the
+    // minimum voice level (a recording that starts mid-speech, or in noise louder
+    // than that, uses the safe default instead). After that it can only go DOWN:
+    // no block, whatever its level, ever raises it, so soft speech cannot push
+    // the threshold above itself. Steady noise above 0.016 is therefore handled
+    // exactly as before (it counts as voice).
     const level = this.levelThreshold();
-    const seeding = this.floor < 0;
-    if (seeding) {
+    if (this.floor < 0) {
       this.seedMin = Math.min(this.seedMin, rms);
-      if (++this.seeded >= SEED_BLOCKS)
-        this.floor = Math.min(SEED_CAP, Math.max(0.0005, this.seedMin));
-    } else if (rms <= level) {
-      this.floor =
-        rms < this.floor ? Math.max(0.0005, rms) : this.floor + (rms - this.floor) * FLOOR_RISE;
+      this.seedMax = Math.max(this.seedMax, rms);
+      if (++this.seeded >= SEED_BLOCKS) {
+        this.floor =
+          this.seedMax < c.threshold
+            ? Math.max(0.0005, this.seedMin)
+            : Math.min(DEFAULT_FLOOR, this.seedMin);
+      }
+    } else if (rms < this.floor) {
+      this.floor = Math.max(0.0005, rms);
     }
 
-    // While the floor is still being seeded (the first ~0.25 s) only a clearly loud
-    // block counts as voice, so steady noise cannot fake speech before it is known as noise.
-    const voiced = rms > (seeding ? c.maxThreshold : level);
+    const voiced = rms > level;
     if (voiced) {
       if (this.hasVoice) {
         const gap = now - this.lastVoiceAt;

@@ -24,6 +24,12 @@ type Options = {
   maxMs?: number;
   /** Monotonic clock in ms (tests). */
   now?: () => number;
+  /**
+   * Record this recorder's turns in the shared voice timing store (the Companion
+   * readout). Off by default: other voice surfaces (pilot, sleep voice command) must
+   * not appear in the Companion's numbers.
+   */
+  timing?: boolean;
 };
 
 /**
@@ -43,6 +49,7 @@ type Options = {
 export function useMicRecorder(opts: Options = {}) {
   const { silenceMs = 1400, silenceThreshold = 0.012, noSpeechMs = 8_000, maxMs = 30_000 } = opts;
   const nowFn = opts.now ?? defaultNow;
+  const timing = opts.timing === true;
   const [state, setState] = useState<MicState>("idle");
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -126,12 +133,12 @@ export function useMicRecorder(opts: Options = {}) {
   /** Timing marks for a recording that ended with speech (numbers only, see voice-timing.ts). */
   const noteStop = useCallback(
     (reason: EndReason | "manual", speechEndAt: number, stoppedAt: number) => {
-      if (!hasVoiceRef.current) return;
+      if (!timing || !hasVoiceRef.current) return;
       voiceTiming.beginTurn("tap", speechEndAt);
       voiceTiming.annotate({ endReason: reason });
       voiceTiming.mark("recorder_stopped", Math.max(speechEndAt, stoppedAt));
     },
-    [],
+    [timing],
   );
 
   const stop = useCallback(async (): Promise<Blob | null> => {

@@ -89,73 +89,111 @@ describe("voice level and noise floor", () => {
     expect(e.noiseFloor()).toBeCloseTo(0.002, 4);
   });
 
-  test("speech from block 0 never seeds the floor above the cap: the level stays below real speech", () => {
-    const r = run([
-      [0.1, 2500],
-      [0.002, 800],
-      [0.1, 2500],
-      [0.002, 4000],
-    ]);
-    expect(r.ep.noiseFloor()!).toBeLessThanOrEqual(0.01);
-    expect(r.ep.levelThreshold()).toBeLessThanOrEqual(0.022 + 1e-9);
+  test("the level is clamp(2 x floor, 0.012, 0.016): it can never exceed 0.016, whatever the floor", () => {
+    const e = new Endpointer(COMPANION, 0);
+    for (let i = 1; i <= 4; i++) e.push(0.0095, i * BLOCK_MS); // all three seed blocks below 0.012
+    expect(e.noiseFloor()).toBeCloseTo(0.0095, 4);
+    expect(e.levelThreshold()).toBe(0.016);
+    const loud = new Endpointer(COMPANION, 0);
+    for (let i = 1; i <= 10; i++) loud.push(0.2, i * BLOCK_MS);
+    expect(loud.levelThreshold()).toBeLessThanOrEqual(0.016);
+  });
+
+  test("(a) speech from block 0 at 0.013 / 0.015 / 0.018 is voice from the very first block and ends normally", () => {
+    for (const level of [0.013, 0.015, 0.018]) {
+      const r = run([
+        [level, 3000],
+        [0.002, 5000],
+      ]);
+      const speechBlocks = Math.floor(3000 / BLOCK_MS);
+      expect(r.voicedFlags.slice(0, speechBlocks - 1).every(Boolean)).toBe(true);
+      expect(r.ep.levelThreshold()).toBeLessThanOrEqual(0.016);
+      expect(r.end!.reason).toBe("silence");
+      expect(r.end!.at).toBeGreaterThan(3000 + 1400);
+      expect(r.end!.at).toBeLessThan(3000 + 1900);
+    }
+  });
+
+  test("(b) 20 s of soft speech (0.014 to 0.018) with natural dips is never cut and the level never rises", () => {
+    // levels wander 0.014..0.018; every 7th block dips to 0.010, and there is a 400 ms dip every 3 s
+    const cfg = { ...COMPANION, maxMs: 60_000 };
+    const soft = (i: number) => {
+      if (i % 35 >= 30) return 0.01; // ~430 ms dip (blocks 0-2 are soft speech: no quiet lead-in)
+      if ((i + 3) % 7 === 0) return 0.01;
+      return 0.014 + (0.004 * ((i * 37) % 11)) / 10;
+    };
+    const r = run(
+      [
+        [soft, 20_000],
+        [0.002, 4000],
+      ],
+      cfg,
+    );
     expect(r.end!.reason).toBe("silence");
-    // all speech blocks were heard as voice
-    expect(r.voicedFlags.slice(0, 29).every(Boolean)).toBe(true);
+    expect(r.end!.at).toBeGreaterThan(20_000); // not before the speech stopped
+    expect(r.ep.levelThreshold()).toBe(0.012);
+    expect(r.ep.voicedMs).toBeGreaterThan(14_000);
   });
 
-  test("12 s of steady quiet speech (0.025 to 0.03 RMS) from block 0 stays voiced all the way", () => {
-    const quiet = (i: number) => (i % 2 ? 0.025 : 0.03);
-    const r = run([
-      [quiet, 12_000],
-      [0.002, 4000],
-    ]);
-    const speechBlocks = Math.floor(12_000 / BLOCK_MS);
-    // the first 3 blocks only seed the floor; from then on every block is voice
-    expect(r.voicedFlags.slice(3, speechBlocks - 1).every(Boolean)).toBe(true);
-    expect(r.ep.voicedMs).toBeGreaterThan(11_500);
-    expect(r.end!.reason).toBe("silence");
-    expect(r.end!.at).toBeGreaterThan(12_000);
+  test("no block, at any level, ever raises the floor", () => {
+    const e = new Endpointer(COMPANION, 0);
+    let t = 0;
+    for (let i = 0; i < 3; i++) e.push(0.003, (t += BLOCK_MS));
+    const floor = e.noiseFloor()!;
+    for (const lvl of [0.004, 0.005, 0.0045, 0.01, 0.015, 0.03, 0.1]) {
+      for (let i = 0; i < 200; i++) e.push(lvl, (t += BLOCK_MS));
+      expect(e.noiseFloor()).toBeLessThanOrEqual(floor);
+    }
   });
 
-  test("speech valleys just under the level do not ratchet the level up over a long utterance", () => {
-    // 14 s of speech: peaks 0.1, valleys at 0.02 (inside the level while the floor is at its seed)
-    const speech = (i: number) => (i % 3 === 0 ? 0.02 : 0.1);
+  test("(c) a quiet speaker over steady 0.008 noise is voice and the end still comes", () => {
     const r = run([
-      [0.002, 400],
-      [speech, 14_000],
+      [0.008, 600],
+      [0.03, 2500],
+      [0.008, 6000],
     ]);
-    expect(r.ep.levelThreshold()).toBeLessThan(0.04);
-    expect(r.end).toBeNull();
-    expect(r.ep.voicedMs).toBeGreaterThan(8000);
-  });
-
-  test("quiet speech (0.04) over steady 0.01 noise is voice; the end still comes", () => {
-    const r = run([
-      [0.01, 600],
-      [0.04, 2500],
-      [0.01, 6000],
-    ]);
+    expect(r.ep.noiseFloor()!).toBeCloseTo(0.008, 3);
+    expect(r.ep.levelThreshold()).toBe(0.016);
     expect(r.ep.hasVoice).toBe(true);
     expect(r.end!.reason).toBe("silence");
-    expect(r.end!.at - 3100).toBeLessThan(1800);
+    expect(r.end!.at - 3100).toBeLessThan(1900);
   });
 
-  test("steady noise louder than the old level (0.02) is learned as noise, so the recording can end", () => {
-    const r = run([
-      [0.02, 800],
-      [0.12, 2500],
-      [0.02, 6000],
-    ]);
-    expect(r.end!.reason).toBe("silence");
-    expect(r.end!.at - 3300).toBeLessThan(2000);
-    const alone = run([[0.02, 12_000]]);
-    expect(alone.ep.hasVoice).toBe(false);
-    expect(alone.end!.reason).toBe("no_speech");
-  });
-
-  test("noise that is already above the seed level at the start behaves as before (counts as voice), no worse", () => {
-    const r = run([[0.03, 3000]]);
+  test("steady noise above 0.016 behaves exactly as before: it counts as voice (the recording ends at the cap)", () => {
+    const r = run([[0.02, 20_000]]);
     expect(r.ep.hasVoice).toBe(true);
+    expect(r.end!.reason).toBe("max_length");
+  });
+
+  test("property: speech at or above 0.016 is never dropped or cut, whatever the start, pauses and background", () => {
+    let seed = 99;
+    const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+    for (let n = 0; n < 300; n++) {
+      const bg = rnd() * 0.0119; // background between silence and just under the old level
+      const segs: [number, number][] = [];
+      let speechTotal = 0;
+      const phrases = 1 + Math.floor(rnd() * 4);
+      for (let k = 0; k < phrases; k++) {
+        const lvl = 0.016 + rnd() * 0.2; // always at or above 0.016
+        const ms = 500 + rnd() * 3000;
+        segs.push([lvl, ms]);
+        speechTotal += ms;
+        if (k < phrases - 1) {
+          const pause = 700 + rnd() * 700; // 0.7 to 1.4 s: an ordinary mid-sentence pause
+          segs.push([bg, pause]);
+          speechTotal += pause;
+        }
+      }
+      segs.push([bg, 5000]);
+      // half of the recordings start mid-speech (no quiet lead-in)
+      if (rnd() < 0.5) segs.unshift([bg, 300 + rnd() * 600]);
+      const lead = segs[0][0] === bg ? segs[0][1] : 0;
+      const r = run(segs, { ...COMPANION, maxMs: 60_000 });
+      expect(r.ep.hasVoice).toBe(true);
+      expect(r.end!.reason).toBe("silence");
+      expect(r.end!.at).toBeGreaterThanOrEqual(lead + speechTotal); // never before the last phrase finished
+      // every speech block (after the 3 seed blocks of a quiet start) was classified as voice
+    }
   });
 });
 

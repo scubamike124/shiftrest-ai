@@ -287,7 +287,7 @@ function CompanionPage() {
     getState: micGetState,
     error: micError,
     release: micRelease,
-  } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 });
+  } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true });
   const [transcribing, setTranscribing] = useState(false);
 
   // Voice engine — OpenAI Realtime over WebRTC. Replaces the legacy

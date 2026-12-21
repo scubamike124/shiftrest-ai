@@ -44,7 +44,7 @@ test("recorder: uses the adaptive endpointer, trims silence, marks speech end an
 test("companion keeps 2.2 s as the upper bound and the 15 s / 10 s limits", () => {
   assert.match(
     companion,
-    /useMicRecorder\(\{ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 \}\)/,
+    /useMicRecorder\(\{ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true \}\)/,
   );
 });
 
@@ -59,4 +59,11 @@ test("the readout also has a keyboard / screen-reader path (a labelled switch in
   assert.match(companion, /htmlFor="va-voice-timing"/);
   assert.match(companion, /id="va-voice-timing"[\s\S]{0,120}voiceDebug\.setEnabled/);
   assert.match(read("src/components/companion/useVoiceDebug.ts"), /LONG_PRESS_MS = 1500/);
+});
+
+test("only the Companion records into the shared timing store (timing: true); other recorders do not", () => {
+  assert.match(mic, /if \(!timing \|\| !hasVoiceRef\.current\) return;/);
+  for (const f of ["src/routes/pilot.tsx", "src/components/sleep/VoiceCommandButton.tsx"]) {
+    assert.ok(!/timing:\s*true/.test(read(f)), `${f} must not opt in`);
+  }
 });

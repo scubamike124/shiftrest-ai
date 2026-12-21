@@ -290,7 +290,7 @@ describe("useMicRecorder AudioContext resume", () => {
 describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
   const BLOCK = 4096;
   const BLOCK_MS = (BLOCK / 48000) * 1000;
-  const COMPANION = { silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 };
+  const COMPANION = { silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true };
   const wavSeconds = (b: Blob | null) => (b ? (b.size - 44) / 2 / 16000 : 0);
 
   async function session(opts: Record<string, unknown> = COMPANION) {
@@ -380,23 +380,53 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     expect(w2).toBeLessThan(2400);
   });
 
-  test("steady background noise louder than the old fixed level no longer keeps the mic open until the 15 s cap", async () => {
+  test("soft speech (0.014) from the very first block is heard and sent, with the old 1.5 s ending", async () => {
     const s = await session();
-    s.feed(0.02, 800); // fan / traffic, above the old 0.012 level
-    s.feed(0.12, 2500); // speech
-    const waited = s.feed(0.02, 6000);
+    s.feed(0.014, 2500); // no quiet lead-in at all
+    const waited = s.feed(0.002, 3000);
     const r = s.result()!;
+    expect(r.meta.heardVoice).toBe(true);
     expect(r.meta.reason).toBe("silence");
-    expect(waited).toBeLessThan(2000);
+    expect(waited).toBeGreaterThan(1450);
+    expect(waited).toBeLessThan(1800);
+    expect(wavSeconds(r.blob)).toBeGreaterThan(2.9); // all 2.5 s of speech + the kept tail
   });
 
-  test("noise alone is not 'heard voice': the recording ends as no speech and nothing is sent for transcription", async () => {
+  test("steady background noise above 0.016 is handled as before: it counts as voice and the 15 s cap ends the recording", async () => {
     const s = await session();
-    s.feed(0.02, 12_000);
+    s.feed(0.02, 20_000);
     const r = s.result()!;
-    expect(r.meta.heardVoice).toBe(false);
-    expect(r.meta.reason).toBe("no_speech");
-    expect(s.voiceTiming.turns().length).toBe(0); // no timed turn without speech
+    expect(r.meta.heardVoice).toBe(true);
+    expect(r.meta.reason).toBe("max_length");
+  });
+
+  test("room noise just under the old level (0.009) does not stop speech from ending the recording", async () => {
+    const s = await session();
+    s.feed(0.009, 800);
+    s.feed(0.05, 2500);
+    const waited = s.feed(0.009, 5000);
+    expect(s.result()!.meta.reason).toBe("silence");
+    expect(waited).toBeLessThan(1800);
+  });
+
+  test("timing is opt-in: a recorder without timing:true never writes to the shared voice timing store", async () => {
+    const { voiceTiming } = await import("../src/lib/companion/voice-timing");
+    voiceTiming.clear();
+    const s = await session({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 }); // like pilot / sleep voice command
+    s.feed(0.12, 2000);
+    s.feed(0.002, 3000);
+    expect(s.result()!.meta.heardVoice).toBe(true);
+    expect(voiceTiming.turns().length).toBe(0);
+    // manual stop too
+    const s2 = await session({ silenceMs: 2200 });
+    s2.feed(0.12, 2000);
+    await s2.api.stop();
+    expect(voiceTiming.turns().length).toBe(0);
+    // with timing:true the same capture is recorded
+    const s3 = await session();
+    s3.feed(0.12, 2000);
+    s3.feed(0.002, 3000);
+    expect(voiceTiming.turns().length).toBe(1);
   });
 
   test("the 15 s maximum still ends a recording that never goes quiet", async () => {
