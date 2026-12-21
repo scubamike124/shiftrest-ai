@@ -47,9 +47,15 @@ test("the server kill switch is untouched", () => {
 });
 
 test("hot-mic guards are wired into the page", () => {
-  assert.match(page, /listen: \(\) =>\s*openCapture\(/);
+  assert.match(page, /listen: \(\) => \{\s*captureGenRef\.current = pttGenRef\.current;\s*return openCapture\(/);
   assert.match(page, /d\?\.status === "started"[\s\S]*?onSpeechStartedWhileOpen\(loop, micApiRef\.current\)/);
   assert.equal((page.match(/stopAndDiscard\(loopRef\.current, micApiRef\.current\)/g) ?? []).length, 3);
+  assert.match(page, /loop\?\.captureClosed\(\);/);
+  // the conversation generation is taken when the capture STARTS, and a reset in between drops it
+  assert.match(page, /captureGenRef\.current = pttGenRef\.current;\s*await micStart/);
+  assert.match(page, /if \(gen !== pttGenRef\.current\) return; \/\/ the conversation was reset while recording/);
+  assert.match(page, /Paused while I was speaking\. Tap to talk again\./);
+  assert.match(page, /toast\.error\(micError \?\? MIC_START_FAILED_MESSAGE\)/);
   assert.match(page, /micApiRef\.current\.cancel\(\); \/\/ also aborts a mic that is still opening/);
   assert.match(page, /loop\.markListening\(\)/);
   // a reply that never reached the AI (no session) is not a good reply
@@ -59,7 +65,7 @@ test("hot-mic guards are wired into the page", () => {
 });
 
 test("the recorder resumes any non-running context and aborts cancelled starts", () => {
-  assert.match(mic, /\(c\.state as string\) !== "running"\) await c\.resume\(\)/);
+  assert.match(mic, /\(c\.state as string\) !== "running"\) \{\s*await Promise\.race\(\[\s*c\.resume\(\)/);
   assert.match(mic, /audio_context_not_running/);
   assert.match(mic, /stateRef\.current !== "listening" && stateRef\.current !== "requesting"/);
   assert.match(mic, /gen !== genRef\.current/);

@@ -457,12 +457,62 @@ describe("recorder glue (fake recorder)", () => {
     expect(r.log.stops).toEqual(["user"]);
     expect(api.getState()).toBe("idle");
     expect(rec.onStop).toBeNull();
-    // no session -> nothing to discard (a plain tap-to-talk capture is not touched)
+    // No hands-free session: a plain tap-to-talk capture is still closed (Stop / reset).
     const b = fakeRecorder();
     const q = b.api.start(() => {});
     b.rec.release!();
     await q;
-    stopAndDiscard(r.loop, b.api);
-    expect(b.api.getState()).toBe("listening");
+    stopAndDiscard({ active: false, stop: () => { throw new Error("no session to stop"); } }, b.api);
+    expect(b.api.getState()).toBe("idle");
+    expect(b.rec.onStop).toBeNull();
+  });
+});
+
+describe("watchdog vs speech-to-text (review round 2)", () => {
+  test("item 1: a full-length capture plus slow STT does not trip the listen watchdog", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.markListening();
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS - 5_000); // utterance ran ~15 s
+    r.loop.captureClosed(); // recorder stop callback fired
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS); // upload + STT take another 20 s
+    expect(r.log.stops).toEqual([]);
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false);
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+  });
+
+  test("item 1: STT that never returns is still bounded (reply wait), not hot or forever", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.markListening();
+    r.loop.captureClosed();
+    await r.advance(HANDS_FREE_MAX_REPLY_WAIT_MS - 1);
+    expect(r.log.stops).toEqual([]);
+    await r.advance(2);
+    expect(r.log.stops).toEqual(["stalled"]);
+  });
+
+  test("item 1: markListening after the capture already closed does not re-arm the watchdog", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureClosed();
+    r.loop.markListening();
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS + 1);
+    expect(r.log.stops).toEqual([]);
+  });
+
+  test("item 2: a listen() that never resolves is timed out (watchdog armed before listen)", async () => {
+    const r = rig();
+    r.setListen(() => new Promise<boolean>(() => {}));
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS - 1);
+    expect(r.log.stops).toEqual([]);
+    await r.advance(1);
+    expect(r.log.stops).toEqual(["error"]); // onStop (page) cancels the half-open mic
   });
 });

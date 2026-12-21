@@ -140,6 +140,8 @@ export class HandsFreeLoop {
   private session = 0;
   private gateWaitStart = 0;
   private opening = false;
+  /** The recorder has delivered its audio; the loop is now in speech-to-text. */
+  private captureClosedFlag = false;
 
   constructor(deps: HandsFreeDeps) {
     this.deps = deps;
@@ -168,13 +170,26 @@ export class HandsFreeLoop {
     this._silentStreak = 0;
     this._lastStop = null;
     this.opening = false;
+    this.captureClosedFlag = false;
     this.session += 1;
     this._phase = "listening";
   }
 
+  /**
+   * The recorder's own stop callback fired (silence cut-off, max length or a tap):
+   * the mic is closed. The listen watchdog ends here; speech-to-text is bounded by
+   * the reply wait instead, so a long utterance plus a slow upload is not an error.
+   */
+  captureClosed(): void {
+    if (this._phase !== "listening") return;
+    this.clearListenWatchdog();
+    this.captureClosedFlag = true;
+    this.armGuard();
+  }
+
   /** The recorder is confirmed open: from now on a capture may not outlive the watchdog. */
   markListening(): void {
-    if (this._phase === "listening") this.armListenWatchdog();
+    if (this._phase === "listening" && !this.captureClosedFlag) this.armListenWatchdog();
   }
 
   /**
@@ -262,7 +277,11 @@ export class HandsFreeLoop {
     if (this.opening) return;
     this.opening = true;
     this._phase = "listening";
+    this.captureClosedFlag = false;
     const sid = this.session;
+    // Armed BEFORE the recorder opens: a start that hangs (an iOS audio context that
+    // never resumes) must not leave the mic open with nothing to time it out.
+    this.armListenWatchdog();
     let p: Promise<boolean>;
     try {
       p = this.deps.listen();
@@ -276,7 +295,6 @@ export class HandsFreeLoop {
         if (sid !== this.session) return;
         this.opening = false;
         if (!ok) this.stop("error");
-        else this.markListening();
       },
       () => {
         if (sid !== this.session) return;
@@ -303,7 +321,13 @@ export class HandsFreeLoop {
     this.clearGuard();
     this.guardTimer = this.deps.timers.set(() => {
       this.guardTimer = null;
-      if (this._phase === "awaiting_reply" || this._phase === "awaiting_speech") this.stop("stalled");
+      if (
+        this._phase === "awaiting_reply" ||
+        this._phase === "awaiting_speech" ||
+        (this._phase === "listening" && this.captureClosedFlag)
+      ) {
+        this.stop("stalled");
+      }
     }, HANDS_FREE_MAX_REPLY_WAIT_MS);
   }
 
@@ -346,14 +370,14 @@ export async function openCapture(
   return rec.getState() === "listening";
 }
 
-/** Stop a running session and throw away anything the mic has (hard reset, Stop, toggle off). */
+/** End the session (if any) and throw away anything the mic has (hard reset, Stop). */
 export function stopAndDiscard(
   loop: { active: boolean; stop(reason: HandsFreeStopReason): void },
   rec: Pick<RecorderLike, "cancel">,
   reason: HandsFreeStopReason = "user",
 ): void {
-  if (!loop.active) return;
-  loop.stop(reason);
+  if (loop.active) loop.stop(reason);
+  // Also a plain tap-to-talk capture: after Stop or a reset nothing may be sent.
   rec.cancel();
 }
 
