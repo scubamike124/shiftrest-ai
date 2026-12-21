@@ -12,6 +12,7 @@ import { lovable } from "@/integrations/lovable/index";
 import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useIsNativeApp } from "@/lib/native-app";
+import { SpamNote } from "@/components/auth/SpamNote";
 import {
   hasNativeWebOAuth,
   probeAppleProvider,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/auth/oauth-providers";
 import { withAuthTimeout } from "@/lib/auth/auth-timeout";
 import {
+  createRequestGate,
   nextStepAfterFailure,
   RESEND_SENT_NOTICE,
   resendDelayAfterResend,
@@ -120,6 +122,11 @@ function AuthPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [resendIn, setResendIn] = useState(0);
+  // True once a password-reset email was requested from this screen (the Spam/Junk note shows).
+  const [resetRequested, setResetRequested] = useState(false);
+  // A password-reset request still in flight when the customer switches mode must not report back
+  // on the other form (the request is not cancelable and the mode switch is not disabled).
+  const resetGate = useRef(createRequestGate());
   // False until React has hydrated. Before that the browser would submit this <form> natively
   // (a GET to /auth?email=...&password=..., leaking the password into the URL and history).
   const [hydrated, setHydrated] = useState(false);
@@ -172,6 +179,8 @@ function AuthPage() {
     setFormError(null);
     setNotice(null);
     setConsentError(false);
+    setResetRequested(false);
+    resetGate.current.invalidate();
   }
 
   function goToVerify(message: string | null) {
@@ -368,21 +377,27 @@ function AuthPage() {
   async function handleForgotPassword() {
     setFormError(null);
     setNotice(null);
+    setResetRequested(false);
     if (!email.trim()) {
       const msg = "Enter your email first, then tap Forgot Password.";
       setFormError(msg);
       toast.error(msg);
       return;
     }
+    const requestId = resetGate.current.begin();
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(normalizeEmail(email), {
         redirectTo: `${window.location.origin}/reset-password`,
       });
       if (error) throw error;
+      // The customer moved to another form while this was in flight: say nothing there.
+      if (!resetGate.current.isCurrent(requestId)) return;
       const msg = "If that email exists, a reset link is on the way.";
       setNotice(msg);
+      setResetRequested(true);
       toast.success(msg);
     } catch (err) {
+      if (!resetGate.current.isCurrent(requestId)) return;
       const msg = friendlyAuthError(
         err,
         "We couldn't send the reset email. Please try again.",
@@ -443,9 +458,10 @@ function AuthPage() {
             sign in with your email and password.
           </p>
           <p className="text-center text-xs leading-relaxed text-muted-foreground">
-            No email after a minute? Check spam, then tap Resend. Still nothing? Email
-            support@restpilotai.com and we will look into it.
+            No email after a minute? Tap Resend once. Still nothing? Email support@restpilotai.com
+            and we will look into it.
           </p>
+          <SpamNote />
           <label className="flex h-12 items-center gap-2 rounded-2xl border border-border bg-input px-3">
             <KeyRound className="h-4 w-4 text-muted-foreground" />
             <input
@@ -648,6 +664,7 @@ function AuthPage() {
               </label>
             )}
             {messages}
+            {resetRequested && mode === "signin" && <SpamNote />}
             {/* Not disabled while the box is unticked: a dead button gives no reason. The submit
                 handler explains what is missing. */}
             <button
