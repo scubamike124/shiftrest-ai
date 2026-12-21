@@ -241,6 +241,10 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <PreviewWarningBanner />
       <NativeAppBridge signedIn={signedIn} />
+      {/* Solid strip exactly as tall as the iPhone status bar / notch (0px on
+          desktop and any device without one). Page content and sticky headers
+          scroll under it instead of under the clock. */}
+      <div aria-hidden="true" data-status-bar-scrim className="status-bar-scrim" />
       {signedIn && <StoreEntitlementResync />}
       {surface === "marketing" && (
         <div className="flex min-h-dvh w-full flex-col overflow-x-clip">
@@ -266,7 +270,7 @@ function RootComponent() {
       )}
 
       {surface === "bare" && (
-        <div className="min-h-dvh">
+        <div className="min-h-dvh pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
           <Outlet />
         </div>
       )}

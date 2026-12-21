@@ -1,0 +1,297 @@
+// Hands-free loop rules (src/lib/companion/hands-free-loop.ts): a fake clock and a
+// fake recorder stand in for the page. This proves the rules only; it is not a
+// phone test.
+//
+//   bun test tests/hands-free-loop.test.ts
+import { describe, expect, test } from "bun:test";
+import {
+  HANDS_FREE_MAX_GATE_WAIT_MS,
+  HANDS_FREE_MAX_REPLY_WAIT_MS,
+  HANDS_FREE_MAX_TURNS,
+  HANDS_FREE_SETTLE_MS,
+  HandsFreeLoop,
+  classifyCapture,
+  evaluateGate,
+  stopMessage,
+  type GateSnapshot,
+  type HandsFreeStopReason,
+} from "../src/lib/companion/hands-free-loop";
+
+const OK: GateSnapshot = {
+  visible: true,
+  consentGranted: true,
+  crisisCard: false,
+  repliesAudible: true,
+  speaking: false,
+  sending: false,
+  transcribing: false,
+  micBusy: false,
+};
+
+function rig(initial: Partial<GateSnapshot> = {}, listenResult = true) {
+  let t = 0;
+  let nextId = 1;
+  const pending = new Map<number, { at: number; fn: () => void }>();
+  const snap: GateSnapshot = { ...OK, ...initial };
+  const log = { listens: 0, stops: [] as HandsFreeStopReason[], listenWhileSpeaking: 0 };
+  let listenImpl: () => Promise<boolean> = async () => listenResult;
+  const loop = new HandsFreeLoop({
+    timers: {
+      set: (fn, ms) => {
+        const id = nextId++;
+        pending.set(id, { at: t + ms, fn });
+        return id;
+      },
+      clear: (h) => void pending.delete(h as number),
+    },
+    now: () => t,
+    gate: () => evaluateGate(snap),
+    listen: () => {
+      log.listens++;
+      if (snap.speaking) log.listenWhileSpeaking++;
+      return listenImpl();
+    },
+    onStop: (r) => log.stops.push(r),
+  });
+  const advance = async (ms: number) => {
+    const end = t + ms;
+    for (;;) {
+      let next: [number, { at: number; fn: () => void }] | null = null;
+      for (const e of pending) if (e[1].at <= end && (!next || e[1].at < next[1].at)) next = e;
+      if (!next) break;
+      t = Math.max(t, next[1].at);
+      pending.delete(next[0]);
+      next[1].fn();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    t = end;
+  };
+  return { loop, snap, log, advance, pending, setListen: (f: () => Promise<boolean>) => (listenImpl = f) };
+}
+
+describe("evaluateGate", () => {
+  test("ok when nothing is happening", () => expect(evaluateGate(OK)).toEqual({ kind: "ok" }));
+  test("hard stops", () => {
+    expect(evaluateGate({ ...OK, visible: false })).toEqual({ kind: "stop", reason: "hidden" });
+    expect(evaluateGate({ ...OK, consentGranted: false })).toEqual({ kind: "stop", reason: "consent" });
+    expect(evaluateGate({ ...OK, crisisCard: true })).toEqual({ kind: "stop", reason: "crisis" });
+    expect(evaluateGate({ ...OK, repliesAudible: false })).toEqual({ kind: "stop", reason: "muted" });
+  });
+  test("crisis wins over a busy assistant (never waits, never listens)", () => {
+    expect(evaluateGate({ ...OK, crisisCard: true, speaking: true })).toEqual({ kind: "stop", reason: "crisis" });
+  });
+  test("waits while speaking, streaming, transcribing or recording", () => {
+    for (const k of ["speaking", "sending", "transcribing", "micBusy"] as const) {
+      expect(evaluateGate({ ...OK, [k]: true })).toEqual({ kind: "wait" });
+    }
+  });
+});
+
+describe("classifyCapture / stopMessage", () => {
+  test("no voice or an empty transcript is silence", () => {
+    expect(classifyCapture(false, "hello")).toBe("silence");
+    expect(classifyCapture(true, "   ")).toBe("silence");
+    expect(classifyCapture(true, null)).toBe("silence");
+    expect(classifyCapture(true, "hi")).toBe("speech");
+  });
+  test("silent stops say nothing; automatic stops explain themselves", () => {
+    expect(stopMessage("user")).toBeNull();
+    expect(stopMessage("unmount")).toBeNull();
+    for (const r of ["no_speech", "error", "crisis", "muted", "max_turns", "stalled"] as const) {
+      expect(stopMessage(r)).toBeTruthy();
+    }
+  });
+});
+
+describe("HandsFreeLoop", () => {
+  test("reopens the mic after the reply has been spoken, never before", async () => {
+    const r = rig({ speaking: true });
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(true);
+    await r.advance(HANDS_FREE_SETTLE_MS * 3);
+    expect(r.log.listens).toBe(0); // still waiting for the audio
+    r.snap.speaking = false;
+    r.loop.speechFinished();
+    await r.advance(HANDS_FREE_SETTLE_MS - 1);
+    expect(r.log.listens).toBe(0); // settle delay: the speaker tail is gone first
+    await r.advance(1);
+    expect(r.log.listens).toBe(1);
+    expect(r.log.listenWhileSpeaking).toBe(0);
+    expect(r.loop.phase).toBe("listening");
+  });
+
+  test("a reply without audio reopens after the settle delay", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false);
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+  });
+
+  test("never listens while audio is playing even if the page signals early", async () => {
+    const r = rig({ speaking: true });
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false); // page thinks it is done, but the gate still sees audio
+    await r.advance(5_000);
+    expect(r.log.listens).toBe(0);
+    r.snap.speaking = false;
+    await r.advance(300);
+    expect(r.log.listens).toBe(1);
+    expect(r.log.listenWhileSpeaking).toBe(0);
+  });
+
+  test("stops after two consecutive no-speech captures; speech resets the count", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+    r.loop.captureEnded("speech"); // resets the streak
+    r.loop.replyDone(false);
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.stops).toEqual([]);
+    r.loop.captureEnded("silence");
+    expect(r.log.stops).toEqual(["no_speech"]);
+    await r.advance(10_000);
+    expect(r.log.listens).toBe(3);
+  });
+
+  test("a capture error stops the loop", () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("error");
+    expect(r.log.stops).toEqual(["error"]);
+  });
+
+  test("a failed reply stops the loop", () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false, false);
+    expect(r.log.stops).toEqual(["error"]);
+  });
+
+  test("listen() failing or throwing stops the loop", async () => {
+    const a = rig({}, false);
+    a.loop.start();
+    a.loop.captureEnded("silence");
+    await a.advance(HANDS_FREE_SETTLE_MS);
+    expect(a.log.stops).toEqual(["error"]);
+
+    const b = rig();
+    b.setListen(() => Promise.reject(new Error("denied")));
+    b.loop.start();
+    b.loop.captureEnded("silence");
+    await b.advance(HANDS_FREE_SETTLE_MS);
+    expect(b.log.stops).toEqual(["error"]);
+  });
+
+  test("hard gate stops at reopen time: hidden, consent, crisis, muted", async () => {
+    for (const [patch, reason] of [
+      [{ visible: false }, "hidden"],
+      [{ consentGranted: false }, "consent"],
+      [{ crisisCard: true }, "crisis"],
+      [{ repliesAudible: false }, "muted"],
+    ] as const) {
+      const r = rig(patch);
+      r.loop.start();
+      r.loop.captureEnded("speech");
+      r.loop.replyDone(false);
+      await r.advance(HANDS_FREE_SETTLE_MS);
+      expect(r.log.stops).toEqual([reason]);
+      expect(r.log.listens).toBe(0);
+    }
+  });
+
+  test("the user can stop at any time; nothing reopens afterwards", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false);
+    r.loop.stop("user");
+    await r.advance(60_000);
+    expect(r.log.listens).toBe(0);
+    expect(r.log.stops).toEqual(["user"]);
+    r.loop.stop("user"); // idempotent
+    expect(r.log.stops).toEqual(["user"]);
+    expect(r.loop.active).toBe(false);
+  });
+
+  test("unmount cancels the pending reopen", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    r.loop.stop("unmount");
+    await r.advance(60_000);
+    expect(r.log.listens).toBe(0);
+    expect(r.pending.size).toBe(0);
+  });
+
+  test(`is bounded: stops after ${HANDS_FREE_MAX_TURNS} turns, after the last reply was heard`, async () => {
+    const r = rig();
+    r.loop.start();
+    for (let i = 1; i <= HANDS_FREE_MAX_TURNS; i++) {
+      r.loop.captureEnded("speech");
+      r.loop.replyDone(true);
+      r.loop.speechFinished();
+      if (i < HANDS_FREE_MAX_TURNS) {
+        expect(r.loop.active).toBe(true);
+        await r.advance(HANDS_FREE_SETTLE_MS);
+      }
+    }
+    expect(r.log.stops).toEqual(["max_turns"]);
+    expect(r.log.listens).toBe(HANDS_FREE_MAX_TURNS - 1);
+    await r.advance(60_000);
+    expect(r.log.listens).toBe(HANDS_FREE_MAX_TURNS - 1);
+  });
+
+  test("a new session after max_turns starts fresh", async () => {
+    const r = rig();
+    r.loop.start();
+    for (let i = 0; i < HANDS_FREE_MAX_TURNS; i++) {
+      r.loop.captureEnded("speech");
+      r.loop.replyDone(false);
+      await r.advance(HANDS_FREE_SETTLE_MS);
+    }
+    expect(r.loop.lastStopReason).toBe("max_turns");
+    r.loop.start();
+    expect(r.loop.turns).toBe(0);
+    expect(r.loop.active).toBe(true);
+  });
+
+  test("gives up if the audio never finishes or the gate never clears", async () => {
+    const a = rig();
+    a.loop.start();
+    a.loop.captureEnded("speech");
+    a.loop.replyDone(true);
+    await a.advance(HANDS_FREE_MAX_REPLY_WAIT_MS + 1);
+    expect(a.log.stops).toEqual(["stalled"]);
+
+    const b = rig({ speaking: true });
+    b.loop.start();
+    b.loop.captureEnded("silence");
+    await b.advance(HANDS_FREE_MAX_GATE_WAIT_MS + HANDS_FREE_SETTLE_MS + 500);
+    expect(b.log.stops).toEqual(["stalled"]);
+    expect(b.log.listens).toBe(0);
+  });
+
+  test("late or stray events are ignored", async () => {
+    const r = rig();
+    r.loop.captureEnded("speech"); // not started
+    r.loop.speechFinished();
+    r.loop.replyDone(false);
+    expect(r.loop.active).toBe(false);
+    r.loop.start();
+    r.loop.speechFinished(); // not waiting for audio
+    r.loop.replyDone(false); // not waiting for a reply
+    await r.advance(10_000);
+    expect(r.log.listens).toBe(0);
+    expect(r.loop.phase).toBe("listening");
+  });
+});

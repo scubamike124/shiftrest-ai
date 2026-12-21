@@ -28,7 +28,7 @@ export function PreviewWarningBanner() {
   if (!visible) return null;
 
   return (
-    <div className="fixed inset-x-0 top-0 z-[100] border-b border-amber/30 bg-amber/15 px-4 py-3 backdrop-blur-md">
+    <div className="fixed inset-x-0 top-0 z-[100] border-b border-amber/30 bg-amber/15 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] backdrop-blur-md">
       <div className="mx-auto flex max-w-5xl items-start gap-3">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber" aria-hidden="true" />
         <div className="flex-1">

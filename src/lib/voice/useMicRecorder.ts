@@ -3,6 +3,9 @@ import { encodeWav } from "./wav-encoder";
 
 export type MicState = "idle" | "requesting" | "listening" | "encoding" | "denied" | "error";
 
+/** Passed to the stop callback: whether any voice was heard while recording. */
+export type MicStopMeta = { heardVoice: boolean };
+
 type Options = {
   silenceMs?: number;
   silenceThreshold?: number;
@@ -40,7 +43,7 @@ export function useMicRecorder(opts: Options = {}) {
   const lastVoiceRef = useRef<number>(0);
   const hasVoiceRef = useRef(false);
   const startedRef = useRef<number>(0);
-  const onStopRef = useRef<((blob: Blob | null) => void) | null>(null);
+  const onStopRef = useRef<((blob: Blob | null, meta: MicStopMeta) => void) | null>(null);
 
   const setMicState = useCallback((next: MicState) => {
     stateRef.current = next;
@@ -90,9 +93,22 @@ export function useMicRecorder(opts: Options = {}) {
     setLevel(0);
     const cb = onStopRef.current;
     onStopRef.current = null;
-    if (cb) cb(blob);
+    if (cb) cb(blob, { heardVoice: hasVoiceRef.current });
     return blob;
   }, [finalize, setMicState]);
+
+  /** Stop recording and throw the audio away (no callback). Keeps the stream alive. */
+  const cancel = useCallback(() => {
+    if (stateRef.current !== "listening") return;
+    onStopRef.current = null;
+    chunksRef.current = [];
+    pauseGraph();
+    setMicState("idle");
+    setLevel(0);
+  }, [pauseGraph, setMicState]);
+
+  /** Current state, readable straight after `await start()` (before React re-renders). */
+  const getState = useCallback((): MicState => stateRef.current, []);
 
   /** Acquire mic once; subsequent calls just resume the existing graph. */
   const ensureStream = useCallback(async (): Promise<MediaStream> => {
@@ -156,7 +172,7 @@ export function useMicRecorder(opts: Options = {}) {
   }, []);
 
   const start = useCallback(
-    async (onAutoStop?: (blob: Blob | null) => void): Promise<void> => {
+    async (onAutoStop?: (blob: Blob | null, meta: MicStopMeta) => void): Promise<void> => {
       if (stateRef.current === "listening" || stateRef.current === "requesting" || stateRef.current === "encoding") return;
       setError(null);
       setMicState("requesting");
@@ -203,7 +219,7 @@ export function useMicRecorder(opts: Options = {}) {
             setLevel(0);
             const cb = onStopRef.current;
             onStopRef.current = null;
-            if (cb) cb(blob);
+            if (cb) cb(blob, { heardVoice: hasVoiceRef.current });
           }
         };
 
@@ -225,5 +241,5 @@ export function useMicRecorder(opts: Options = {}) {
     [silenceMs, silenceThreshold, noSpeechMs, maxMs, finalize, pauseGraph, ensureStream, ensureContext, setMicState],
   );
 
-  return { state, level, error, reserved, start, stop, release };
+  return { state, level, error, reserved, start, stop, cancel, getState, release };
 }
