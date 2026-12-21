@@ -1,0 +1,333 @@
+// Privacy-safe voice timing for the Companion (issue #108).
+//
+// Records WHEN each stage of a spoken turn happened, as monotonic millisecond
+// timestamps, and derives how long each stage took. Numbers only: no audio, no
+// transcript, no reply text, no address, no user id. Kept in memory for the
+// last 20 turns of this page, shown only in the on-device debug readout
+// (?voiceDebug=1, or a long press on the voice status line), and never sent to
+// the server, to analytics or to GitHub.
+//
+// Pure + dependency-free (no React, no browser globals needed) so plain `node`
+// and `bun test` can load it. The Companion marks stages through the shared
+// `voiceTiming` instance; tests build their own with a fake clock.
+
+export const VOICE_MARKS = [
+  "speech_end", // last voiced audio (auto stop) or the tap that stopped the recording
+  "recorder_stopped", // recorder closed and the WAV is encoded
+  "stt_request_start", // POST /api/stt is about to be sent
+  "stt_response", // /api/stt answered (transcript text is NOT recorded)
+  "ai_request_start", // POST /api/ai is about to be sent
+  "ai_first_token", // first streamed token of the reply arrived
+  "ai_done", // the reply stream finished
+  "tts_first_request", // first TTS request of the reply left the page
+  "tts_first_audio_byte", // first TTS clip fully received (the page waits for the whole clip)
+  "playback_start", // the first reply sound started
+] as const;
+export type VoiceMark = (typeof VOICE_MARKS)[number];
+
+const SOUND_MARKS: ReadonlySet<VoiceMark> = new Set<VoiceMark>([
+  "tts_first_request",
+  "tts_first_audio_byte",
+  "playback_start",
+]);
+
+export type TurnKind = "tap" | "hands_free" | "typed";
+export type EndReason = "silence" | "no_speech" | "max_length" | "manual";
+
+export type VoiceTurn = {
+  /** 1-based number of this turn in the page session. */
+  n: number;
+  kind: TurnKind;
+  /** First spoken turn of the page session (cold caches, cold connections). */
+  firstOfSession: boolean;
+  /** How the recording ended (why the page stopped listening). */
+  endReason: EndReason | null;
+  /** Monotonic ms per mark (first occurrence wins). */
+  marks: Partial<Record<VoiceMark, number>>;
+};
+
+/** One stage = the time between two marks. */
+export const STAGES = [
+  { id: "endpointing", label: "Wait for silence", from: "speech_end", to: "recorder_stopped" },
+  { id: "stt_wait", label: "Speech to text", from: "stt_request_start", to: "stt_response" },
+  { id: "to_ai", label: "Hand-off to AI", from: "stt_response", to: "ai_request_start" },
+  { id: "ai_first_token", label: "AI first word", from: "ai_request_start", to: "ai_first_token" },
+  {
+    id: "to_tts",
+    label: "First sentence to voice",
+    from: "ai_first_token",
+    to: "tts_first_request",
+  },
+  { id: "tts_clip", label: "Voice clip", from: "tts_first_request", to: "tts_first_audio_byte" },
+  { id: "to_sound", label: "Decode + start", from: "tts_first_audio_byte", to: "playback_start" },
+  { id: "ai_total", label: "AI full reply", from: "ai_request_start", to: "ai_done" },
+] as const satisfies readonly { id: string; label: string; from: VoiceMark; to: VoiceMark }[];
+export type StageId = (typeof STAGES)[number]["id"];
+
+/** "Time to first sound": the end of the user's speech to the first reply sound. */
+export const TOTAL_ID = "time_to_first_sound" as const;
+
+/** Stages that add up to the time to first sound (ai_total overlaps the others). */
+export const CHAIN_STAGE_IDS: readonly StageId[] = [
+  "endpointing",
+  "stt_wait",
+  "to_ai",
+  "ai_first_token",
+  "to_tts",
+  "tts_clip",
+  "to_sound",
+];
+
+export type TurnDurations = Partial<Record<StageId | typeof TOTAL_ID, number>>;
+
+const round = (n: number) => Math.round(n);
+
+/** Stage durations in whole ms; a stage is absent when either mark is missing. */
+export function durationsOf(turn: VoiceTurn): TurnDurations {
+  const out: TurnDurations = {};
+  for (const s of STAGES) {
+    const a = turn.marks[s.from];
+    const b = turn.marks[s.to];
+    if (a !== undefined && b !== undefined && b >= a) out[s.id] = round(b - a);
+  }
+  const start = turn.marks.speech_end ?? turn.marks.ai_request_start;
+  const end = turn.marks.playback_start;
+  if (start !== undefined && end !== undefined && end >= start) out[TOTAL_ID] = round(end - start);
+  return out;
+}
+
+/** Linear-interpolated percentile of a list of numbers (p in 0..100). */
+export function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  if (s.length === 1) return s[0];
+  const rank = (Math.min(100, Math.max(0, p)) / 100) * (s.length - 1);
+  const lo = Math.floor(rank);
+  const hi = Math.ceil(rank);
+  return round(s[lo] + (s[hi] - s[lo]) * (rank - lo));
+}
+
+export type StageStats = { n: number; p50: number; p95: number };
+
+/** p50 / p95 per stage (and for the total) over the given turns. */
+export function statsOf(
+  turns: readonly VoiceTurn[],
+): Partial<Record<StageId | typeof TOTAL_ID, StageStats>> {
+  const per: Record<string, number[]> = {};
+  for (const t of turns) {
+    for (const [k, v] of Object.entries(durationsOf(t))) (per[k] ??= []).push(v as number);
+  }
+  const out: Partial<Record<StageId | typeof TOTAL_ID, StageStats>> = {};
+  for (const [k, vs] of Object.entries(per)) {
+    out[k as StageId] = {
+      n: vs.length,
+      p50: percentile(vs, 50) as number,
+      p95: percentile(vs, 95) as number,
+    };
+  }
+  return out;
+}
+
+/** Which chain stage cost the most in this turn (for the one-line summary). */
+export function slowestStage(turn: VoiceTurn): { id: StageId; label: string; ms: number } | null {
+  const d = durationsOf(turn);
+  let best: { id: StageId; label: string; ms: number } | null = null;
+  for (const id of CHAIN_STAGE_IDS) {
+    const ms = d[id];
+    if (ms === undefined) continue;
+    if (!best || ms > best.ms) best = { id, label: STAGES.find((s) => s.id === id)!.label, ms };
+  }
+  return best;
+}
+
+const sec = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/** The one-line "time to first sound" summary shown at the top of the readout. */
+export function summaryLine(turns: readonly VoiceTurn[]): string {
+  const done = turns.filter((t) => durationsOf(t)[TOTAL_ID] !== undefined);
+  if (done.length === 0) return "No completed voice turn yet.";
+  const last = done[done.length - 1];
+  const total = durationsOf(last)[TOTAL_ID] as number;
+  const worst = slowestStage(last);
+  const st = statsOf(done)[TOTAL_ID];
+  const parts = [`Time to first sound: ${sec(total)}`];
+  if (worst) parts.push(`slowest: ${worst.label} ${sec(worst.ms)}`);
+  if (st && st.n > 1) parts.push(`p50 ${sec(st.p50)}, p95 ${sec(st.p95)} over ${st.n} turns`);
+  return parts.join(" · ");
+}
+
+export type TimingStore = {
+  /** Starts a new turn at `at` (the end of the user's speech). Closes any open one. */
+  beginTurn(kind: TurnKind, at?: number): void;
+  /** Records a mark on the open turn (first occurrence wins). Ignored when no turn is open. */
+  mark(name: VoiceMark, at?: number): void;
+  /** Sets facts about the open turn (kind, how the recording ended). */
+  annotate(info: { kind?: TurnKind; endReason?: EndReason }): void;
+  /**
+   * The /api/ai request is leaving. Joins the open spoken turn; starts a typed
+   * turn when none is open (or always, with `fresh`: a message typed by hand).
+   */
+  markAiRequest(at?: number, fresh?: boolean): void;
+  turns(): readonly VoiceTurn[];
+  current(): VoiceTurn | null;
+  clear(): void;
+  subscribe(fn: () => void): () => void;
+  /** Changes on every update (for useSyncExternalStore). */
+  version(): number;
+};
+
+export type TimingOptions = {
+  now?: () => number;
+  capacity?: number;
+  /** A turn with no sound after this long is abandoned. */
+  staleMs?: number;
+};
+
+export function createTimingStore(opts: TimingOptions = {}): TimingStore {
+  const now =
+    opts.now ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now()));
+  const capacity = Math.max(1, opts.capacity ?? 20);
+  const staleMs = opts.staleMs ?? 90_000;
+  const ring: VoiceTurn[] = [];
+  const listeners = new Set<() => void>();
+  let open: VoiceTurn | null = null;
+  // The turn whose first sound already started: it still accepts `ai_done`
+  // (the reply usually keeps streaming while the first sentence is spoken).
+  let closed: VoiceTurn | null = null;
+  let count = 0;
+  let ver = 0;
+
+  const bump = () => {
+    ver++;
+    for (const l of [...listeners]) {
+      try {
+        l();
+      } catch {
+        /* a broken listener must not break voice */
+      }
+    }
+  };
+
+  const openFresh = (): VoiceTurn | null => {
+    if (!open) return null;
+    const t = open.marks.speech_end ?? open.marks.ai_request_start ?? open.marks.stt_request_start;
+    if (t !== undefined && now() - t > staleMs) {
+      open = null;
+      return null;
+    }
+    return open;
+  };
+
+  const startTurn = (kind: TurnKind, anchor: VoiceMark, at: number) => {
+    count += 1;
+    const turn: VoiceTurn = {
+      n: count,
+      kind,
+      firstOfSession: count === 1,
+      endReason: null,
+      marks: { [anchor]: at },
+    };
+    ring.push(turn);
+    while (ring.length > capacity) ring.shift();
+    open = turn;
+    closed = null;
+  };
+
+  return {
+    beginTurn(kind, at) {
+      startTurn(kind, "speech_end", at ?? now());
+      bump();
+    },
+    mark(name, at) {
+      let t = openFresh();
+      if (!t && name === "ai_done" && closed && ring.includes(closed)) t = closed;
+      if (!t) return;
+      if (t.marks[name] !== undefined) return;
+      // Speech that is not the reply to this turn (a greeting, a replay, a canned
+      // line) must not be timed as its answer: sound marks need the reply's first word.
+      if (SOUND_MARKS.has(name) && t.marks.ai_first_token === undefined) return;
+      t.marks[name] = at ?? now();
+      // The turn is complete once the first sound started.
+      if (name === "playback_start") {
+        closed = open;
+        open = null;
+      }
+      bump();
+    },
+    annotate(info) {
+      const t = openFresh();
+      if (!t) return;
+      if (info.kind) t.kind = info.kind;
+      if (info.endReason) t.endReason = info.endReason;
+      bump();
+    },
+    markAiRequest(at, fresh) {
+      const t = fresh ? null : openFresh();
+      if (t) {
+        if (t.marks.ai_request_start === undefined) {
+          t.marks.ai_request_start = at ?? now();
+          bump();
+        }
+        return;
+      }
+      startTurn("typed", "ai_request_start", at ?? now());
+      bump();
+    },
+    turns: () => ring,
+    current: () => openFresh(),
+    clear() {
+      ring.length = 0;
+      open = null;
+      closed = null;
+      count = 0;
+      bump();
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    version: () => ver,
+  };
+}
+
+/** The page-wide store the Companion marks into. */
+export const voiceTiming: TimingStore = createTimingStore();
+
+/** Shorthand used from the recorder, the page and the speech pipeline. */
+export function markVoice(name: VoiceMark, at?: number): void {
+  try {
+    voiceTiming.mark(name, at);
+  } catch {
+    /* timing must never affect voice */
+  }
+}
+
+export type ReadoutRow = {
+  id: StageId | typeof TOTAL_ID;
+  label: string;
+  last: number | null;
+  p50: number | null;
+  p95: number | null;
+  n: number;
+};
+
+/** The rows of the debug readout: last turn, p50 and p95 per stage. */
+export function readoutRows(turns: readonly VoiceTurn[]): ReadoutRow[] {
+  const lastTurn = turns.length ? turns[turns.length - 1] : null;
+  const lastD = lastTurn ? durationsOf(lastTurn) : {};
+  const st = statsOf(turns);
+  const ids: { id: StageId | typeof TOTAL_ID; label: string }[] = [
+    ...STAGES.map((s) => ({ id: s.id as StageId, label: s.label })),
+    { id: TOTAL_ID, label: "Time to first sound" },
+  ];
+  return ids.map(({ id, label }) => ({
+    id,
+    label,
+    last: lastD[id] ?? null,
+    p50: st[id]?.p50 ?? null,
+    p95: st[id]?.p95 ?? null,
+    n: st[id]?.n ?? 0,
+  }));
+}

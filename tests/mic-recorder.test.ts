@@ -58,6 +58,7 @@ class FakeProc {
   connect() {}
   disconnect() {}
 }
+let procs: FakeProc[] = [];
 class FakeCtx {
   sampleRate = 48000;
   destination = {};
@@ -82,7 +83,9 @@ class FakeCtx {
     return { connect() {}, disconnect() {} };
   }
   createScriptProcessor() {
-    return new FakeProc();
+    const p = new FakeProc();
+    procs.push(p);
+    return p;
   }
 }
 
@@ -115,12 +118,12 @@ beforeAll(async () => {
   MIC_START_FAILED_MESSAGE = mod.MIC_START_FAILED_MESSAGE;
 });
 
-function mic() {
+function mic(opts: Record<string, unknown> = {}) {
   slots = [];
   idx = 0;
   const call = () => {
     idx = 0;
-    return useMicRecorder({}) as ReturnType<typeof import("../src/lib/voice/useMicRecorder").useMicRecorder>;
+    return useMicRecorder(opts) as ReturnType<typeof import("../src/lib/voice/useMicRecorder").useMicRecorder>;
   };
   const first = call();
   // hooks are stable closures over refs; state getters via the latest render
@@ -129,6 +132,7 @@ function mic() {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
+  procs = [];
   streams = [];
   gumResolvers = [];
   gumRejecters = [];
@@ -276,5 +280,195 @@ describe("useMicRecorder AudioContext resume", () => {
     expect(api.getState()).toBe("error");
     expect(render().error).toBe(MIC_START_FAILED_MESSAGE);
     expect(MIC_START_FAILED_MESSAGE).toBe("Couldn't start the microphone. Tap to try again.");
+  });
+});
+
+
+// ── auto stop: adaptive quiet window, noise floor, silence trimming, timing marks ──
+// The real hook with a fake clock; blocks are fed by hand (4096 samples at 48 kHz = 85.3 ms).
+// Not a phone test: the thresholds were chosen from the code's own numbers, not measured on an iPhone.
+describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
+  const BLOCK = 4096;
+  const BLOCK_MS = (BLOCK / 48000) * 1000;
+  const COMPANION = { silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true };
+  const wavSeconds = (b: Blob | null) => (b ? (b.size - 44) / 2 / 16000 : 0);
+
+  async function session(opts: Record<string, unknown> = COMPANION) {
+    let t = 1000;
+    const { voiceTiming } = await import("../src/lib/companion/voice-timing");
+    voiceTiming.clear();
+    const { api } = mic({ ...opts, now: () => t });
+    let stopped: { blob: Blob | null; meta: { heardVoice: boolean; reason?: string } } | null = null;
+    await api.start((blob, meta) => {
+      stopped = { blob, meta };
+    });
+    const proc = procs[procs.length - 1];
+    /** Feeds blocks of constant level for `ms`; returns ms fed before the recorder stopped. */
+    const feed = (level: number, ms: number): number => {
+      let fed = 0;
+      while (fed < ms && !stopped) {
+        const data = new Float32Array(BLOCK);
+        // a constant offset has the requested RMS
+        data.fill(level);
+        t += BLOCK_MS;
+        fed += BLOCK_MS;
+        proc.onaudioprocess!({ inputBuffer: { getChannelData: () => data } });
+      }
+      return fed;
+    };
+    return { api, feed, voiceTiming, now: () => t, result: () => stopped };
+  }
+
+  test("a normal utterance ends about 1.5 s after the last word, not 2.2 s", async () => {
+    const s = await session();
+    s.feed(0.002, 300); // room
+    s.feed(0.12, 3000); // speech
+    const waited = s.feed(0.002, 3000);
+    const r = s.result()!;
+    expect(r).not.toBeNull();
+    expect(r.meta.reason).toBe("silence");
+    expect(r.meta.heardVoice).toBe(true);
+    expect(waited).toBeGreaterThan(1450);
+    expect(waited).toBeLessThan(1750);
+  });
+
+  test("a very short utterance waits a little longer (1.8 s) in case the sentence continues", async () => {
+    const s = await session();
+    s.feed(0.12, 600);
+    const waited = s.feed(0.002, 3000);
+    expect(s.result()!.meta.reason).toBe("silence");
+    expect(waited).toBeGreaterThan(1750);
+    expect(waited).toBeLessThan(2050);
+  });
+
+  test("phrases with 1.0 to 1.4 s pauses between them are sent as ONE utterance (no mid-sentence cut-off)", async () => {
+    for (const pause of [1000, 1200, 1400]) {
+      const s = await session();
+      s.feed(0.12, 700); // a short first phrase: the riskiest moment
+      s.feed(0.002, pause);
+      expect(s.result()).toBeNull();
+      s.feed(0.12, 1800);
+      s.feed(0.002, pause);
+      expect(s.result()).toBeNull();
+      s.feed(0.12, 1500);
+      s.feed(0.002, 5000);
+      const r = s.result()!;
+      expect(r.meta.reason).toBe("silence");
+      // the whole sentence is in the upload: 0.7 + 1.0..1.4 + 1.8 + 1.0..1.4 + 1.5 s of audio, silence included
+      expect(wavSeconds(r.blob)).toBeGreaterThan(0.7 + 1.8 + 1.5 + 2 * (pause / 1000) - 0.3);
+    }
+  });
+
+  test("a speaker who pauses mid-sentence gets a longer window, never more than the old 2.2 s", async () => {
+    const s = await session();
+    s.feed(0.12, 1500);
+    s.feed(0.002, 1150); // a 1.15 s pause is NOT the end
+    expect(s.result()).toBeNull();
+    s.feed(0.12, 1500);
+    const waited = s.feed(0.002, 4000);
+    expect(s.result()!.meta.reason).toBe("silence");
+    expect(waited).toBeGreaterThan(1950); // 1.15 s pause * 1.4 + 0.4 s = 2.0 s
+    expect(waited).toBeLessThan(2250);
+    // and the old fixed 2.2 s stays the ceiling
+    const s2 = await session();
+    s2.feed(0.12, 1500);
+    s2.feed(0.002, 1400); // 1.4 s pause * 1.4 + 0.4 s = 2.36 s, capped at 2.2 s
+    expect(s2.result()).toBeNull();
+    s2.feed(0.12, 1500);
+    const w2 = s2.feed(0.002, 5000);
+    expect(w2).toBeGreaterThan(2100);
+    expect(w2).toBeLessThan(2400);
+  });
+
+  test("soft speech (0.014) from the very first block is heard and sent, with the old 1.5 s ending", async () => {
+    const s = await session();
+    s.feed(0.014, 2500); // no quiet lead-in at all
+    const waited = s.feed(0.002, 3000);
+    const r = s.result()!;
+    expect(r.meta.heardVoice).toBe(true);
+    expect(r.meta.reason).toBe("silence");
+    expect(waited).toBeGreaterThan(1450);
+    expect(waited).toBeLessThan(1800);
+    expect(wavSeconds(r.blob)).toBeGreaterThan(2.9); // all 2.5 s of speech + the kept tail
+  });
+
+  test("steady background noise above 0.016 is handled as before: it counts as voice and the 15 s cap ends the recording", async () => {
+    const s = await session();
+    s.feed(0.02, 20_000);
+    const r = s.result()!;
+    expect(r.meta.heardVoice).toBe(true);
+    expect(r.meta.reason).toBe("max_length");
+  });
+
+  test("room noise just under the old level (0.009) does not stop speech from ending the recording", async () => {
+    const s = await session();
+    s.feed(0.009, 800);
+    s.feed(0.05, 2500);
+    const waited = s.feed(0.009, 5000);
+    expect(s.result()!.meta.reason).toBe("silence");
+    expect(waited).toBeLessThan(1800);
+  });
+
+  test("timing is opt-in: a recorder without timing:true never writes to the shared voice timing store", async () => {
+    const { voiceTiming } = await import("../src/lib/companion/voice-timing");
+    voiceTiming.clear();
+    const s = await session({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 }); // like pilot / sleep voice command
+    s.feed(0.12, 2000);
+    s.feed(0.002, 3000);
+    expect(s.result()!.meta.heardVoice).toBe(true);
+    expect(voiceTiming.turns().length).toBe(0);
+    // manual stop too
+    const s2 = await session({ silenceMs: 2200 });
+    s2.feed(0.12, 2000);
+    await s2.api.stop();
+    expect(voiceTiming.turns().length).toBe(0);
+    // with timing:true the same capture is recorded
+    const s3 = await session();
+    s3.feed(0.12, 2000);
+    s3.feed(0.002, 3000);
+    expect(voiceTiming.turns().length).toBe(1);
+  });
+
+  test("the 15 s maximum still ends a recording that never goes quiet", async () => {
+    const s = await session();
+    s.feed(0.12, 20_000);
+    expect(s.result()!.meta.reason).toBe("max_length");
+  });
+
+  test("silence before the first word and after the last is not uploaded", async () => {
+    const s = await session();
+    s.feed(0.002, 3000);
+    s.feed(0.12, 2000);
+    s.feed(0.002, 3000);
+    const r = s.result()!;
+    // untrimmed would be 3 + 2 + ~1.3 = 6.3 s; kept: 0.5 s lead + 2 s speech + 0.5 s tail
+    const sec = wavSeconds(r.blob);
+    expect(sec).toBeGreaterThan(2.9);
+    expect(sec).toBeLessThan(3.3);
+  });
+
+  test("a tap on stop sends what was said, with reason 'manual'", async () => {
+    const s = await session();
+    s.feed(0.12, 2000);
+    s.feed(0.002, 400);
+    const blob = await s.api.stop();
+    const r = s.result()!;
+    expect(blob).not.toBeNull();
+    expect(r.meta.reason).toBe("manual");
+    expect(r.meta.heardVoice).toBe(true);
+  });
+
+  test("timing: speech_end is the last voiced block (not the moment the recorder noticed), then recorder_stopped", async () => {
+    const s = await session();
+    s.feed(0.12, 2000);
+    const lastVoiceAt = s.now();
+    s.feed(0.002, 3000);
+    const turn = s.voiceTiming.turns()[0];
+    expect(turn.kind).toBe("tap");
+    expect(turn.endReason).toBe("silence");
+    expect(turn.marks.speech_end).toBe(lastVoiceAt);
+    const gap = turn.marks.recorder_stopped! - turn.marks.speech_end!;
+    expect(gap).toBeGreaterThan(1450);
+    expect(gap).toBeLessThan(1800);
   });
 });

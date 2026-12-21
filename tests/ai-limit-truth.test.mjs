@@ -707,9 +707,13 @@ test("400 on stream_options then 200 without: the user gets the answer, two call
   assert.equal(spy.calls.length, 2);
   assert.equal(hasOpts(spy.calls[0]), true);
   assert.equal(hasOpts(spy.calls[1]), false);
+  // The retry drops every optional field (stream_options, and the spoken-turn
+  // reasoning_effort hint) and nothing else.
   assert.deepEqual(
-    { ...JSON.parse(spy.calls[1].body), stream_options: undefined },
-    { ...JSON.parse(spy.calls[0].body), stream_options: undefined },
+    JSON.parse(spy.calls[1].body),
+    JSON.parse(
+      JSON.stringify({ ...JSON.parse(spy.calls[0].body), stream_options: undefined, reasoning_effort: undefined }),
+    ),
     "same body otherwise",
   );
   assert.equal(db.aiLog.length, 1);
