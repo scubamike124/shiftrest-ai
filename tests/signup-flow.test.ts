@@ -17,6 +17,11 @@ import {
   scrubCredentialParams,
   shouldPauseAfterSignupConfirm,
 } from "../src/lib/auth/signup-flow.ts";
+import {
+  referrerPolicyFor,
+  shouldBypassAuthCache,
+  stripQuery,
+} from "../src/lib/auth/url-privacy.ts";
 
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
@@ -314,16 +319,56 @@ describe("credentials never stay in, or get copied from, an /auth URL", () => {
     expect(auth).toMatch(/scrubCredentialParams\(window\.location\.search\)/);
     expect(auth).toMatch(/window\.history\.replaceState\(/);
   });
-  test("auth pages send no Referer, the service worker never caches /auth?query, CSP reports drop queries", () => {
-    const start = read("src/start.ts");
-    expect(start).toMatch(
-      /p === "\/auth" \|\| p\.startsWith\("\/auth\/"\) \|\| p === "\/reset-password"/,
+  test("auth pages send no Referer (case-insensitive, trailing slash, not look-alikes)", () => {
+    for (const p of [
+      "/auth",
+      "/auth/",
+      "/auth/callback",
+      "/AUTH",
+      "/Auth/Callback",
+      "/reset-password",
+      "/reset-password/",
+      "/RESET-PASSWORD",
+    ]) {
+      expect(referrerPolicyFor(p)).toBe("no-referrer");
+    }
+    for (const p of [
+      "/",
+      "/authentic",
+      "/authors",
+      "/dashboard",
+      "/reset-passwords",
+      "/api/auth",
+    ]) {
+      expect(referrerPolicyFor(p)).toBe("strict-origin-when-cross-origin");
+    }
+  });
+  test("service worker bypasses /auth only when the query carries email or password", () => {
+    expect(shouldBypassAuthCache("/auth", "?email=a%40example.test&password=not-real")).toBe(true);
+    expect(shouldBypassAuthCache("/AUTH", "?Password=not-real")).toBe(true);
+    expect(shouldBypassAuthCache("/auth", "?email=a%40example.test")).toBe(true);
+    expect(shouldBypassAuthCache("/auth/callback", "?token_hash=x")).toBe(true);
+    expect(shouldBypassAuthCache("/auth/", "")).toBe(true);
+    expect(shouldBypassAuthCache("/auth", "")).toBe(false);
+    expect(shouldBypassAuthCache("/auth", "?mode=signup")).toBe(false);
+    expect(shouldBypassAuthCache("/authentic", "?password=x")).toBe(false);
+    expect(shouldBypassAuthCache("/dashboard", "?email=x")).toBe(false);
+  });
+  test("stripQuery keeps origin and path only", () => {
+    expect(
+      stripQuery("https://restpilotai.com/auth?email=a%40example.test&password=not-real"),
+    ).toBe("https://restpilotai.com/auth");
+    expect(stripQuery("https://restpilotai.com/auth/callback?token_hash=x#frag")).toBe(
+      "https://restpilotai.com/auth/callback",
     );
-    expect(start).toMatch(/referrerPolicy = "no-referrer"/);
-    expect(read("public/sw-src.ts")).toMatch(/url\.pathname === "\/auth" && url\.search !== ""/);
+    expect(stripQuery("inline")).toBe("inline");
+    expect(stripQuery(undefined)).toBe("undefined");
+  });
+  test("the wiring uses the shared helpers", () => {
+    expect(read("src/start.ts")).toMatch(/referrerPolicyFor\(p\)/);
+    expect(read("public/sw-src.ts")).toMatch(/shouldBypassAuthCache\(url\.pathname, url\.search\)/);
     const csp = read("src/routes/api/public/csp-report.ts");
     expect(csp).toMatch(/stripQuery\(legacy\["document-uri"\]\)/);
     expect(csp).toMatch(/stripQuery\(first\.body\.documentURL\)/);
-    expect(csp).not.toMatch(/on=\$\{legacy\["document-uri"\]\}/);
   });
 });

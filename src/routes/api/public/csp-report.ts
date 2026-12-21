@@ -12,6 +12,7 @@
 // because bogus POSTs cost only a console line.
 
 import { createFileRoute } from "@tanstack/react-router";
+import { stripQuery } from "@/lib/auth/url-privacy";
 
 interface LegacyReport {
   "csp-report"?: {
@@ -33,12 +34,6 @@ interface ReportsApiEntry {
     sourceFile?: string;
     lineNumber?: number;
   };
-}
-
-// Report URLs can carry secrets in their query string (token_hash, credentials from a native
-// form GET). Log origin + path only.
-function stripQuery(u: unknown): string {
-  return typeof u === "string" ? (u.split(/[?#]/)[0] ?? "") : String(u);
 }
 
 export const Route = createFileRoute("/api/public/csp-report")({
