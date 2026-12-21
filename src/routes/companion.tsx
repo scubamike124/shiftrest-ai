@@ -1333,8 +1333,11 @@ function CompanionPage() {
             break;
           }
           try {
-            const evt = JSON.parse(json) as { choices?: { delta?: { content?: string } }[] };
-            const delta = evt.choices?.[0]?.delta?.content;
+            const evt = JSON.parse(json) as {
+              choices?: { delta?: { content?: string }; finish_reason?: string | null }[];
+            };
+            const choice = evt.choices?.[0];
+            const delta = choice?.delta?.content;
             if (delta) {
               if (!assistant) {
                 emitDebug("ai-first-token");
@@ -1342,8 +1345,12 @@ function CompanionPage() {
               }
               assistant += delta;
               setMessages([...baseMessages, { role: "assistant", content: assistant }]);
-              speakChunks(chunker.push(delta));
             }
+            // A one-sentence response has no next sentence to trigger playback.
+            // Start synthesis at the model's stop frame, even if usage or [DONE]
+            // is delayed. Keep reading for accounting. A second flush is empty.
+            const final = choice?.finish_reason === "stop";
+            if (delta || final) speakChunks(chunker.push(delta ?? "", final));
           } catch {
             /* noop */
           }

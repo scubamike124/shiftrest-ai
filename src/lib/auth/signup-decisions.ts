@@ -30,6 +30,11 @@ export function resendDelayAfterResend(cooldownS: number): number {
   return cooldownS;
 }
 
+/** iOS may suspend timers while Mail is open. Count elapsed time, never timer callbacks. */
+export function resendSecondsLeft(deadlineMs: number, nowMs = Date.now()): number {
+  return Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+}
+
 export const RESEND_SENT_NOTICE =
   "If an account exists for that address, a new email is on the way. Check your inbox and spam folder.";
 

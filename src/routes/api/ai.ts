@@ -384,6 +384,15 @@ export const Route = createFileRoute("/api/ai")({
           if (limited) return limited;
         }
 
+        // Overlap the spoken coach's read-only profile lookup with the budget
+        // RPC after consent and rate limiting. Handle rejection immediately
+        // even if the budget gate returns early. No prompts or providers yet.
+        const voiceProfile =
+          body.intent === "coach" && body.surface === "voice"
+            ? loadAssistantProfile(admin, userId)
+            : null;
+        void voiceProfile?.catch(() => {});
+
         // Budget gate
         const budgetRefusal = await requireAIBudget(userId, admin);
         if (budgetRefusal) return budgetRefusal;
@@ -394,9 +403,8 @@ export const Route = createFileRoute("/api/ai")({
               return jsonError(400, "messages required");
             }
 
-            const profile = userId
-              ? await loadAssistantProfile(admin, userId)
-              : DEFAULT_ASSISTANT_PROFILE;
+            // Await the original promise so a failed lookup still fails the turn.
+            const profile = await (voiceProfile ?? loadAssistantProfile(admin, userId));
             const timeDirective = buildTimeDirective({
               localTime: body.localTime,
               timezone: body.timezone,

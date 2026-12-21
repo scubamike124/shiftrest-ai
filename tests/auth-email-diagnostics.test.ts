@@ -1,6 +1,9 @@
 // Sign-up email diagnostics: redacted structured logs and the bounded client wait.
 // Offline: bun test tests/auth-email-diagnostics.test.ts
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { render } from "@react-email/components";
+import { SignupEmail } from "../src/lib/email-templates/signup";
 import { readFileSync } from "node:fs";
 import {
   AUTH_EMAIL_REASONS,
@@ -321,4 +324,38 @@ describe("bounded sign-up wait", () => {
       branch.indexOf("goToVerify(f.message)"),
     );
   });
+});
+
+describe("sign-up message", () => {
+  const confirmationUrl = "https://example.org/auth/callback";
+  const message = (token?: string) => createElement(SignupEmail, {
+    siteName: "RestPilot AI",
+    siteUrl: "https://example.org",
+    recipient: ADDRESS,
+    confirmationUrl,
+    token,
+  });
+
+  for (const plainText of [false, true]) {
+    test(`code precedes the only link and preserves leading zeros (plainText=${plainText})`, async () => {
+      const code = "0" + CODE.slice(1);
+      const longer = code + "00";
+      expect(await render(message(longer), { plainText })).toContain(longer);
+      const body = await render(message(code), { plainText });
+      expect(body).toContain(code);
+      expect(body).toContain(confirmationUrl);
+      expect(body.indexOf(code)).toBeLessThan(body.indexOf(confirmationUrl));
+      expect(body).not.toContain(ADDRESS);
+      expect(body).not.toContain("mailto:");
+      if (!plainText) expect(body.match(/<a\s/g)).toHaveLength(1);
+    });
+    test(`link-only fallback for absent or unusable codes (plainText=${plainText})`, async () => {
+      for (const token of [undefined, LONG_TOKEN, "12345", "12345x"]) {
+        const body = await render(message(token), { plainText });
+        expect(body).toContain(confirmationUrl);
+        expect(body).not.toContain("Enter this code");
+        if (token) expect(body).not.toContain(token);
+      }
+    });
+  }
 });

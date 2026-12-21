@@ -9,42 +9,41 @@ code, header or log is recorded here or may be added to GitHub: write "redacted"
   `support@restpilotai.com`, sent through the Lovable email API (`@lovable.dev/email-js`) from the
   queue dispatcher. The links in the message point at `https://restpilotai.com/auth/callback`
   (same registrable domain as the From domain).
-- Message content (verified by rendering the template): multipart (HTML + plain text, both carry
-  the code), no images or tracking pixel, three links (site, confirm button, a `mailto:` of the
-  recipient), generic subject "Confirm your email", code placed below the button.
-- The provider API accepts no custom headers (`EmailSendRequest` has `purpose`, `unsubscribe_token`,
-  `reply_to`, `label`, no `headers`), so `List-Unsubscribe`/`Auto-Submitted` cannot be set from code
-  and are not expected on transactional authentication mail anyway.
-- SPF, DKIM, DMARC, NS delegation and reputation are DNS/provider state. They were NOT readable
-  from the investigation sandbox (DNS-over-HTTPS and resolvers blocked), so nothing about them is
-  verified. Do not guess record values: Lovable Cloud shows the exact records for the domain.
+- The sign-up subject is "Verify your email for RestPilot AI". Both HTML and plain text put the
+  usable code before the single confirmation link. Neither contains the recipient address. A
+  link-only message still works when the provider supplies no usable code.
+- The sign-up hook uses transactional mail with no marketing or tracking content in the template.
+  Provider-side link rewriting and tracking must be checked on a received message.
 
-## Likely causes, most to least likely (inferred, not measured)
+## Public DNS checked on 2026-12-21
 
-1. Brand-new sending subdomain with no reputation (`notify.restpilotai.com`, first volume) on a
-   shared provider IP pool. Apple/iCloud and Gmail put unknown senders in Junk at first.
-2. Authentication/alignment not fully in place or not yet propagated: SPF and DKIM must pass for
-   the `notify.` From domain, and a DMARC record should exist (see Google's sender guidelines,
-   https://support.google.com/mail/answer/81126).
-3. Content patterns: generic subject, a link-first body with the code last, a `mailto:` link of the
-   recipient. Minor next to 1 and 2.
-4. Recipient-side: first-ever message from this sender to this address; no "Not Junk" signal yet.
+Google Public DNS returned the following records. These describe configuration only. They do
+not establish the identity that signed a particular message or its inbox placement.
 
-## Fixable in code (not done in this PR: no evidence yet, and AGENTS.md says not to change working
-## code without a measurable benefit; do after the controlled test below)
+| Name | Type | Result |
+| --- | --- | --- |
+| `restpilotai.com` | NS | ns41 and ns42.domaincontrol.com |
+| `notify.restpilotai.com` | NS | ns3 and ns4.lovable.cloud |
+| `notify.restpilotai.com` | TXT | `v=spf1 include:mailgun.org ~all` |
+| `notify.restpilotai.com` | MX | mxa.eu.mailgun.org and mxb.eu.mailgun.org |
+| `_dmarc.notify.restpilotai.com` | TXT | NXDOMAIN, so the parent policy applies |
+| `_dmarc.restpilotai.com` | TXT | `p=quarantine`, relaxed SPF and DKIM alignment |
 
-- Subject "Your RestPilot AI verification code" for sign-up; code first, button second.
-- Drop the recipient `mailto:` link from `src/lib/email-templates/signup.tsx`.
+Keep the existing DMARC policy. Do not add a duplicate SPF record. Mail that fails both aligned
+SPF and aligned DKIM can be quarantined. A message that passes DMARC may still land in Junk.
+Sender reputation, DKIM selector and actual authentication results remain unknown.
 
-## Owner-only (dashboards), in this order
+## Provider checks
 
-1. Lovable Cloud -> Emails: confirm `notify.restpilotai.com` shows **Verified** and that every DNS
-   record it lists exists at the DNS host for `restpilotai.com` exactly as shown (this is where
-   the SPF/DKIM/NS values come from; do not edit them by hand).
-2. At the DNS host: add a DMARC TXT record at `_dmarc.restpilotai.com` (start with `p=none` and a
-   reporting address you control) if none exists; keep policy `none` until reports show alignment.
-3. Send a message, open the Junk copy once, tap **Not Junk** / move to Inbox (trains the iPhone).
-4. Optional: Google Postmaster Tools / Microsoft SNDS for `notify.restpilotai.com` reputation.
+1. In Lovable Cloud Emails, check that the sending domain shows **Verified**. Compare the listed
+   records with the delegated zone. Verify the DKIM public key using the actual selector and signing
+   domain shown there or on the received message.
+2. Privately inspect the receiving provider’s authentication summary, including whether the SPF
+   envelope domain or the DKIM signing domain aligns with the From domain. If neither aligns,
+   correct the provider configuration before retesting. Leave the quarantine policy in place.
+3. If authentication passes and mail still lands in Junk, check provider reputation, bounces,
+   suppressions and any tracking redirects. Record placement before marking the message as
+   **Not Junk**. See [Google sender guidelines](https://support.google.com/mail/answer/81126).
 
 ## Controlled inbox-vs-Junk test (owner's own inbox only)
 

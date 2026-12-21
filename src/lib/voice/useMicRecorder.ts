@@ -302,6 +302,8 @@ export function useMicRecorder(opts: Options = {}) {
         onStopRef.current = onAutoStop ?? null;
 
         proc.onaudioprocess = (e) => {
+          // An already queued callback may arrive after stop or a new turn.
+          if (procRef.current !== proc) return;
           const data = e.inputBuffer.getChannelData(0);
           const copy = new Float32Array(data.length);
           copy.set(data);
@@ -313,7 +315,7 @@ export function useMicRecorder(opts: Options = {}) {
           setLevel(rms);
 
           const now = nowFn();
-          const r = ep.push(rms, now);
+          const r = ep.push(rms, now, (copy.length / ctx.sampleRate) * 1000);
           voicedRef.current.push(r.voiced);
           hasVoiceRef.current = ep.hasVoice;
           if (r.end) {

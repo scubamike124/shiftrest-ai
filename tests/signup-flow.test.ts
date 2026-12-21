@@ -1,5 +1,6 @@
 // Sign-up regression tests (run with `bun test tests/signup-flow.test.ts`; offline, no new deps).
 // Covers the logic behind "a new customer could not create an account in the iPhone app".
+import { resendSecondsLeft } from "../src/lib/auth/signup-decisions";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
@@ -231,6 +232,16 @@ describe("the /auth page keeps the fixes wired in", () => {
     expect(auth).toMatch(/onClick=\{\(\) => handleOAuth\("apple"\)\}/);
     expect(auth).toMatch(/Continue with Google/);
   });
+  test("returning from Mail catches up without unlocking Resend a fraction early", () => {
+    const start = 100_000;
+    const deadline = start + RESEND_COOLDOWN_S * 1000;
+    expect(resendSecondsLeft(deadline, start)).toBe(RESEND_COOLDOWN_S);
+    expect(resendSecondsLeft(deadline, deadline - 12_250)).toBe(13);
+    expect(resendSecondsLeft(deadline, deadline - 1)).toBe(1);
+    expect(resendSecondsLeft(deadline, deadline)).toBe(0);
+    expect(resendSecondsLeft(deadline, deadline + 5_000)).toBe(0);
+  });
+
   test("resend cooldown respects Supabase's 60 s email rate limit and starts right after sign-up", () => {
     expect(RESEND_COOLDOWN_S).toBeGreaterThanOrEqual(60);
     // the countdown starts as soon as the sign-up email is sent...

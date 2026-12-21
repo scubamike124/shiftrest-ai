@@ -153,6 +153,17 @@ const REPLY = [
 ].join(" ");
 
 // ── 1. chunking ────────────────────────────────────────────────────
+test("a final model frame releases a short reply before usage and DONE, exactly once", () => {
+  for (const lastDelta of ["", " tonight."]) {
+    const c = new StreamingChunker();
+    assert.deepEqual(c.push("Get some rest"), []);
+    assert.deepEqual(c.push(lastDelta, true), [
+      { text: "Get some rest" + lastDelta, pauseAfterMs: 0 },
+    ]);
+    assert.deepEqual(c.flush(), []);
+  }
+});
+
 test("chunker: first chunk is the first sentence, small, and later chunks are one sentence each", () => {
   const chunks = planChunks(REPLY);
   assert.equal(
