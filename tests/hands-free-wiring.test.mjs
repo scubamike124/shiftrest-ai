@@ -22,7 +22,7 @@ test("first start is a tap; restarts are programmatic and never during speech", 
 
 test("stop conditions are wired: crisis, hidden, unmount, user tap, errors, muted", () => {
   assert.match(page, /if \(crisisCard\) loopRef\.current\?\.stop\("crisis"\)/);
-  assert.match(page, /loop\.stop\("hidden"\)/);
+  assert.match(page, /stopAndDiscard\(loop, micApiRef\.current, "hidden"\)/);
   assert.match(page, /loop\.stop\("unmount"\)/);
   assert.match(page, /loop\.stop\("user"\)/);
   assert.match(page, /status === "failed"[\s\S]*?loop\.stop\("error"\)/);
@@ -69,4 +69,18 @@ test("the recorder resumes any non-running context and aborts cancelled starts",
   assert.match(mic, /audio_context_not_running/);
   assert.match(mic, /stateRef\.current !== "listening" && stateRef\.current !== "requesting"/);
   assert.match(mic, /gen !== genRef\.current/);
+});
+
+test("hidden app, Stop and stale transcripts (review round 3)", () => {
+  // nothing is recorded or uploaded in the background, hands-free or not
+  assert.match(page, /stopAndDiscard\(loop, micApiRef\.current, "hidden"\)/);
+  assert.equal((page.match(/stopAndDiscard\(loop, micApiRef\.current, "hidden"\)/g) ?? []).length, 2);
+  // Stop drops a transcript still in flight
+  assert.match(page, /function handleStop\(\) \{[\s\S]*?pttGenRef\.current \+= 1;[\s\S]*?setTranscribing\(false\)/);
+  // every await in transcribeAndSend re-checks the generation before touching the loop or toasts
+  const body = page.slice(page.indexOf("async function transcribeAndSend"), page.indexOf("async function handlePushToTalk"));
+  assert.ok((body.match(/if \(stale\(\)\) return/g) ?? []).length >= 5);
+  assert.match(body, /\} catch \{\s*if \(stale\(\)\) return;/);
+  assert.match(body, /if \(!stale\(\)\) setTranscribing\(false\)/);
+  assert.match(mic, /setError\(MIC_START_FAILED_MESSAGE\)/);
 });

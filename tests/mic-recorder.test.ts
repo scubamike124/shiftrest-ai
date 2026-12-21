@@ -45,9 +45,14 @@ class FakeStream {
 }
 let streams: FakeStream[] = [];
 let gumResolvers: Array<() => void> = [];
+let gumRejecters: Array<(e: unknown) => void> = [];
+let gumCalls = 0;
+let resumeResolvers: Array<() => void> = [];
+let navUA = "iPhone Safari";
+let permState: string | null = null;
 let gumInstant = true;
 let ctxState = "running";
-let resumeBehaviour: "ok" | "hang" | "stay" = "ok";
+let resumeBehaviour: "ok" | "hang" | "stay" | "manual" = "ok";
 class FakeProc {
   onaudioprocess: ((e: unknown) => void) | null = null;
   connect() {}
@@ -61,6 +66,14 @@ class FakeCtx {
   }
   resume() {
     if (resumeBehaviour === "hang") return new Promise<void>(() => {});
+    if (resumeBehaviour === "manual") {
+      return new Promise<void>((res) =>
+        resumeResolvers.push(() => {
+          ctxState = "running";
+          res();
+        }),
+      );
+    }
     if (resumeBehaviour === "ok") ctxState = "running";
     return Promise.resolve();
   }
@@ -78,18 +91,24 @@ let RESUME_TIMEOUT_MS: number;
 let MIC_START_FAILED_MESSAGE: string;
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).window = { AudioContext: FakeCtx };
-  (globalThis as Record<string, unknown>).navigator = {
-    userAgent: "iPhone Safari",
+  const nav: Record<string, unknown> = {
     mediaDevices: {
       getUserMedia: () =>
-        new Promise<FakeStream>((res) => {
+        new Promise<FakeStream>((res, rej) => {
+          gumCalls++;
           const s = new FakeStream();
           streams.push(s);
           if (gumInstant) res(s);
-          else gumResolvers.push(() => res(s));
+          else {
+            gumResolvers.push(() => res(s));
+            gumRejecters.push(rej);
+          }
         }),
     },
+    permissions: { query: async () => ({ state: permState ?? "prompt" }) },
   };
+  Object.defineProperty(nav, "userAgent", { get: () => navUA });
+  (globalThis as Record<string, unknown>).navigator = nav;
   const mod = await import("../src/lib/voice/useMicRecorder");
   useMicRecorder = mod.useMicRecorder;
   RESUME_TIMEOUT_MS = mod.RESUME_TIMEOUT_MS;
@@ -112,6 +131,11 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => {
   streams = [];
   gumResolvers = [];
+  gumRejecters = [];
+  gumCalls = 0;
+  resumeResolvers = [];
+  navUA = "iPhone Safari";
+  permState = null;
   gumInstant = true;
   ctxState = "running";
   resumeBehaviour = "ok";
@@ -154,7 +178,68 @@ describe("useMicRecorder start/cancel tokens", () => {
     gumResolvers.shift()!();
     await p;
     expect(streams[0].tracks[0].readyState).toBe("ended");
-    expect(api.getState()).not.toBe("listening");
+    expect(api.getState()).toBe("idle"); // not stuck in "requesting"
+  });
+
+  test("release() during requesting, then a fresh start works", async () => {
+    gumInstant = false;
+    const { api } = mic();
+    const a = api.start(() => {});
+    api.release();
+    expect(api.getState()).toBe("idle");
+    gumResolvers.shift()!();
+    await a;
+    gumInstant = true;
+    await api.start(() => {});
+    expect(api.getState()).toBe("listening");
+    expect(streams[streams.length - 1].tracks[0].readyState).toBe("live");
+  });
+
+  test("a getUserMedia rejection is shared by two concurrent starts, and a retry asks again", async () => {
+    gumInstant = false;
+    const { api } = mic();
+    const a = api.start(() => {});
+    api.cancel();
+    const b = api.start(() => {});
+    expect(gumCalls).toBe(1); // one shared request
+    gumRejecters.shift()!(new DOMException("denied", "NotAllowedError"));
+    await a;
+    await b;
+    expect(api.getState()).toBe("denied");
+    // retry after the rejection: the shared promise was cleared, so it asks again and works
+    gumInstant = true;
+    await api.start(() => {});
+    expect(gumCalls).toBe(2);
+    expect(api.getState()).toBe("listening");
+  });
+
+  test("a stale start that resumes AFTER a newer one is already listening leaves its graph alone", async () => {
+    const { api } = mic();
+    await api.start(() => {});
+    api.cancel();
+    ctxState = "suspended";
+    resumeBehaviour = "manual";
+    const a = api.start(() => {}); // waits for resume
+    await tick();
+    api.cancel();
+    const b = api.start(() => {}); // newer start waits for the same resume
+    await tick();
+    resumeResolvers.splice(0).forEach((r) => r());
+    await a;
+    await b;
+    expect(api.getState()).toBe("listening");
+    expect(streams[0].tracks[0].enabled).toBe(true);
+  });
+
+  test("the permission pre-check lands in 'denied' with a friendly message, never a raw code", async () => {
+    navUA = "Mozilla/5.0 (X11; Linux) Chrome/120 Safari/537";
+    permState = "denied";
+    const { api, render } = mic();
+    await api.start(() => {});
+    expect(api.getState()).toBe("denied");
+    const err = render().error;
+    expect(err).toBe("Microphone permission denied.");
+    expect(err).not.toMatch(/mic_permission_denied|audio_context|mic_released/);
   });
 });
 

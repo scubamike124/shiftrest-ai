@@ -81,12 +81,20 @@ export function useMicRecorder(opts: Options = {}) {
     epochRef.current += 1;
     inflightStreamRef.current = null;
     pauseGraph();
+    // An in-flight start() will find its token stale and give up, so the state it
+    // left behind must be reset here or every later start() returns early.
+    if (stateRef.current === "requesting" || stateRef.current === "listening") {
+      onStopRef.current = null;
+      chunksRef.current = [];
+      setMicState("idle");
+      setLevel(0);
+    }
     try { streamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* noop */ }
     try { ctxRef.current?.close(); } catch { /* noop */ }
     streamRef.current = null;
     ctxRef.current = null;
     setReserved(false);
-  }, [pauseGraph]);
+  }, [pauseGraph, setMicState]);
 
   useEffect(() => () => release(), [release]);
 
@@ -288,16 +296,18 @@ export function useMicRecorder(opts: Options = {}) {
         if (gen !== genRef.current) return abandon(); // cancelled: cancel() already reset the state
         const name = e instanceof DOMException ? e.name : "";
         pauseGraph();
-        if (name === "NotAllowedError" || name === "SecurityError") {
+        if (
+          name === "NotAllowedError" ||
+          name === "SecurityError" ||
+          (e instanceof Error && e.message === "mic_permission_denied")
+        ) {
           setMicState("denied");
           setError("Microphone permission denied.");
         } else {
           setMicState("error");
-          setError(
-            e instanceof Error && e.message !== "audio_context_not_running"
-              ? e.message
-              : MIC_START_FAILED_MESSAGE,
-          );
+          // Always a friendly sentence: raw codes ("audio_context_not_running", "mic_released")
+          // and browser error strings are never shown to the user.
+          setError(MIC_START_FAILED_MESSAGE);
         }
       }
     },

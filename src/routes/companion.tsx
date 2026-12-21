@@ -720,9 +720,10 @@ function CompanionPage() {
       }
     };
     const onHidden = () => {
-      if (document.visibilityState === "hidden") loop.stop("hidden");
+      // Also closes a plain tap-to-talk capture: nothing is recorded or uploaded in the background.
+      if (document.visibilityState === "hidden") stopAndDiscard(loop, micApiRef.current, "hidden");
     };
-    const onPageHide = () => loop.stop("hidden");
+    const onPageHide = () => stopAndDiscard(loop, micApiRef.current, "hidden");
     window.addEventListener("companion:turn-ended", finished);
     window.addEventListener("companion:voice-status", onStatus);
     document.addEventListener("visibilitychange", onHidden);
@@ -778,19 +779,24 @@ function CompanionPage() {
       return;
     }
     setTranscribing(true);
+    // A call that outlived a reset / Stop / unmount must not touch the loop, toasts or state.
+    const stale = () => gen !== pttGenRef.current;
     try {
       const form = new FormData();
       form.append("file", blob, "voice.wav");
       form.append("language", "en");
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
+      if (stale()) return;
       const res = await aiFetch("/api/stt", {
         method: "POST",
         body: form,
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
+      if (stale()) return;
       if (!res.ok) {
         const refusal = await readAIRefusal(res);
+        if (stale()) return;
         if (refusal) {
           toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
         } else {
@@ -800,12 +806,12 @@ function CompanionPage() {
         return;
       }
       const { text } = (await res.json()) as { text?: string };
+      if (stale()) return; // page left or conversation reset
       const heard = (text ?? "").trim();
       if (classifyCapture(true, heard) === "silence") {
         silence();
         return;
       }
-      if (gen !== pttGenRef.current) return; // page left or conversation reset
       if (sendingRef.current) {
         // A reply is still streaming: never drop what the user said.
         setInput(heard);
@@ -822,10 +828,12 @@ function CompanionPage() {
       await handleSendRef.current(undefined, heard);
       if (counted && loop.active) loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current);
     } catch {
+      if (stale()) return;
       toast.error("I couldn't understand that. You can type your message instead.");
       failed();
     } finally {
-      setTranscribing(false);
+      // A stale call must not flip the flag of a newer transcription (reset/Stop already cleared it).
+      if (!stale()) setTranscribing(false);
     }
   }
   async function handlePushToTalk() {
@@ -1314,6 +1322,8 @@ function CompanionPage() {
 
   function handleStop() {
     if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
+    pttGenRef.current += 1; // a transcript still in flight is dropped, not sent and spoken
+    setTranscribing(false);
     abortRef.current?.abort();
     stopSpeaking();
     setSending(false);
