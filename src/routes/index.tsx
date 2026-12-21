@@ -36,7 +36,7 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Meet RestPilot — the AI sleep companion you can see, tap, and talk to. Calming sounds, wind-down guidance, and a personal assistant built for shift life.",
+          "Meet Aura — the AI sleep companion you can see, tap, and talk to. Calming sounds, wind-down guidance, and a personal assistant built for shift life.",
       },
       {
         property: "og:title",
@@ -45,7 +45,7 @@ export const Route = createFileRoute("/")({
       {
         property: "og:description",
         content:
-          "Tap your companion after work. Ask for calming sounds, start a wind-down routine, or let RestPilot wake you at the right time.",
+          "Tap your companion after work. Ask for calming sounds, start a wind-down routine, or let Aura wake you at the right time.",
       },
       { property: "og:url", content: "https://restpilotai.com/" },
       {
@@ -96,7 +96,7 @@ function Landing() {
       cancelled = true;
     };
   }, []);
-  const ctaHref = signedIn ? "/companion" : "/auth";
+  const ctaHref = signedIn ? "/dashboard" : "/auth";
 
   return (
     <div
@@ -153,7 +153,7 @@ function Hero({ ctaHref }: { ctaHref: string }) {
           <div>
             <span className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-secondary/40 px-3 py-1 text-xs font-medium text-indigo-glow backdrop-blur-sm">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-glow" />
-              Your AI sleep companion
+              Aura · the AI companion you can see, tap & talk to
             </span>
             <h1
               className="mt-6 text-4xl leading-[1.05] tracking-tight sm:text-6xl lg:text-7xl"
@@ -193,15 +193,16 @@ function Hero({ ctaHref }: { ctaHref: string }) {
                 </Link>
               </WebOnly>
               <Link
-                to={ctaHref}
+                to="/companion"
+                search={{ intro: 1, greet: 1 }}
                 className="inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-6 py-3.5 text-sm font-semibold text-foreground backdrop-blur-sm transition hover:bg-card"
               >
                 <Mic className="h-4 w-4 text-indigo-glow" />
-                Talk to RestPilot
+                Meet your Companion
               </Link>
             </div>
 
-            {/* Capability chips — what RestPilot actually does */}
+            {/* Capability chips — what Aura actually does */}
             <div className="mt-7 flex flex-wrap gap-2">
               <CapChip icon={Mic} label="Tap to talk" />
               <CapChip icon={Waves} label="Sleep sounds" />
@@ -238,11 +239,17 @@ function CapChip({ icon: Icon, label }: { icon: typeof Shield; label: string }) 
 }
 
 function HeroStack({ ctaHref }: { ctaHref: string }) {
+  // Avatar always opens the live Companion experience. If the user isn't
+  // signed in yet, the /auth route will round-trip them back to /companion
+  // via ?return= so the tap never lands on a dead end.
+  const avatarTarget = ctaHref === "/dashboard" ? "/companion" : "/auth";
+  const avatarSearch = ctaHref === "/dashboard" ? { greet: 1 } : { return: "/companion?greet=1" };
   return (
     <div className="relative w-full lg:aspect-[5/6]">
       {/* Primary: Companion glass card */}
       <Link
-        to={ctaHref}
+        to={avatarTarget}
+        search={avatarSearch as never}
         aria-label="Open your AI Companion"
         className="group relative flex aspect-[5/6] w-full flex-col items-center justify-between rounded-[36px] border border-white/10 bg-card/60 p-6 text-center shadow-[var(--shadow-card)] backdrop-blur-xl transition hover:border-primary/40 sm:p-8 lg:absolute lg:inset-0 lg:aspect-auto"
         style={{
@@ -255,10 +262,10 @@ function HeroStack({ ctaHref }: { ctaHref: string }) {
 
         <div className="flex flex-col items-center pt-2">
           <p className="text-[10px] font-semibold uppercase tracking-[0.3em] text-indigo-glow">
-            Tap to talk
+            Live · Tap to talk to Aura
           </p>
           <p className="mt-2 text-3xl sm:text-4xl" style={{ fontFamily: "var(--font-display)" }}>
-            Meet RestPilot.
+            Meet Aura.
           </p>
           <p className="mt-1.5 max-w-[18rem] text-xs italic text-muted-foreground">
             "Hey — rough shift? Let's wind down."
@@ -1310,7 +1317,7 @@ function CompanionShowcaseSection({ ctaHref }: { ctaHref: string }) {
             <em className="not-italic text-indigo-glow">Always one tap away.</em>
           </h2>
           <p className="mt-5 text-base leading-relaxed text-muted-foreground">
-            Open RestPilot and tap to talk, or type a message. Get help with sleep,
+            Aura lives in the corner of every screen. Tap to talk — by voice or text — for sleep,
             sounds, alarms, recovery, and nightly check-ins built around your real shifts.
           </p>
         </div>
@@ -1338,11 +1345,12 @@ function CompanionShowcaseSection({ ctaHref }: { ctaHref: string }) {
               Voice or text. Streaming, premium, and tuned to how you actually sleep.
             </p>
             <Link
-              to={ctaHref}
+              to="/companion"
+              search={{ intro: 1, greet: 1 }}
               className="mt-6 inline-flex items-center gap-2 rounded-full border border-primary/40 bg-background/60 px-5 py-2.5 text-sm font-semibold text-foreground backdrop-blur-md transition hover:bg-background/80"
             >
               <Mic className="h-4 w-4 text-indigo-glow" />
-              Talk to RestPilot
+              Meet your Companion
             </Link>
           </div>
 

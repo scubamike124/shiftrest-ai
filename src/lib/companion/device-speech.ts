@@ -19,7 +19,6 @@ export type DeviceSpeechResult =
 export type DeviceSpeechOptions = {
   /** BCP-47 language, e.g. "en-US". Defaults to the document/browser language. */
   lang?: string;
-  localVoice?: SpeechSynthesisVoice;
   /** 1 = normal. The Companion's sleep mode asks for a slower voice. */
   rate?: number;
   volume?: number;
@@ -95,7 +94,7 @@ export function speakOnDevice(
     const lang = opts.lang ?? (typeof navigator !== "undefined" && navigator.language) ?? "en-US";
     u.lang = lang || "en-US";
     try {
-      const v = opts.localVoice ?? pickDeviceVoice(synth.getVoices?.() ?? [], u.lang);
+      const v = pickDeviceVoice(synth.getVoices?.() ?? [], u.lang);
       if (v) u.voice = v;
     } catch {
       /* default voice */
@@ -117,7 +116,6 @@ export function speakOnDevice(
     const startTimer = setTimeout(
       () => {
         if (!started) {
-          if (activeUtterance !== u) return finish("spoken");
           try {
             synth.cancel();
           } catch {
@@ -131,7 +129,6 @@ export function speakOnDevice(
     // Hard ceiling so a lost `end` event can never wedge the speech queue.
     const endTimer = setTimeout(
       () => {
-        if (activeUtterance !== u) return finish("spoken");
         // The OS never reported the end: stop the utterance so it cannot talk over the next one.
         try {
           synth.cancel();
@@ -144,7 +141,6 @@ export function speakOnDevice(
     );
 
     u.onstart = () => {
-      if (settled || activeUtterance !== u) return;
       started = true;
       deviceHasStarted = true;
       clearTimeout(startTimer);

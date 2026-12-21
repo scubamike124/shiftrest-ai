@@ -12,13 +12,18 @@ test("onboarding waits for a real prefs fetch before opening", () => {
   assert.match(src, /const open = [^;]*isSuccess[^;]*isFetched[^;]*!prefs\.onboarded/);
 });
 
-test("one labelled screen keeps the name optional and never advances on a keystroke", () => {
+test("onboarding is a labelled modal dialog with Back and Enter-to-continue", () => {
   assert.match(src, /DialogPrimitive\.Content/);
   assert.match(src, /DialogPrimitive\.Title/);
   assert.match(src, /onEscapeKeyDown=\{\(e\) => e\.preventDefault\(\)\}/);
-  assert.doesNotMatch(src, /INTRO_SLIDES|onKeyDown|autoFocus|sessionStorage/);
-  assert.match(src, /First name \(optional\)/);
-  assert.match(src, /if \(trimmedName && trimmedName !== prefs.preferredName\)/);
+  assert.match(src, />\s*Back\s*</);
+  assert.match(src, /e\.key === "Enter"/);
+  assert.match(src, /aria-label="Your first name"/);
+});
+
+test("onboarding step resume is storage-safe", () => {
+  assert.match(src, /try \{[\s\S]*sessionStorage\.getItem\(stepKey\(uid\)\)/);
+  assert.match(src, /try \{[\s\S]*sessionStorage\.setItem\(stepKey\(uid\)/);
 });
 
 test("paywall plan cards expose their selected state", () => {
@@ -31,7 +36,7 @@ test("paywall plan cards expose their selected state", () => {
 
 const finishBody = (() => {
   const start = src.indexOf("async function finish()");
-  const end = src.indexOf("<DialogPrimitive.Root");
+  const end = src.indexOf("async function advance()");
   assert.ok(start > 0 && end > start, "finish() not found");
   return src.slice(start, end);
 })();
@@ -50,9 +55,20 @@ test("finish() refuses unless every acknowledgement is ticked", () => {
 });
 
 test("the consent CTA is disabled until every acknowledgement is ticked", () => {
-  assert.match(src, /disabled=\{busy \|\| !allAcked\}/);
-  assert.match(src, /onClick=\{finish\}/);
-  assert.equal((src.match(/\bfinish\b/g) ?? []).length, 3); // declaration, error log, button
+  assert.match(
+    src,
+    /disabled=\{busy \|\| \(isConsentStep && !allAcked\) \|\| \(isNameStep && !nameOk\)\}/,
+  );
+});
+
+test("the only route to finish() is the consent step, so Enter cannot skip consent", () => {
+  const advance = src.slice(src.indexOf("async function advance()"), src.indexOf("return (\n    <DialogPrimitive.Root"));
+  const calls = advance.match(/await finish\(\)/g) ?? [];
+  assert.equal(calls.length, 1);
+  assert.match(advance, /if \(isConsentStep\) \{\s*await finish\(\);\s*return;\s*\}/);
+  // Enter handling lives only on the name input and ignores IME composition
+  assert.equal((src.match(/e\.key === "Enter"/g) ?? []).length, 1);
+  assert.match(src, /e\.key === "Enter" && !e\.nativeEvent\.isComposing/);
 });
 
 test("acceptance is recorded first with the onboarding payload, then onboarding is marked", () => {
@@ -77,9 +93,11 @@ test("the dialog body scrolls and the CTA stays reachable on short phones", () =
   assert.match(src, /max-h-\[100dvh\]/);
   assert.match(src, /min-h-0 flex-1 overflow-y-auto/);
   assert.match(src, /flex shrink-0 flex-col gap-4 px-6 pb-\[calc\(env\(safe-area-inset-bottom\)\+1\.5rem\)\]/);
-  assert.match(src.slice(src.indexOf("flex shrink-0 flex-col gap-4")), /onClick=\{finish\}/);
+  // Back must not sit in the footer above the CTA (it pushed the CTA off 375x667)
+  const footer = src.slice(src.indexOf("flex shrink-0 flex-col gap-4"));
+  assert.doesNotMatch(footer.slice(0, footer.indexOf("onClick={advance}")), /Back/);
 });
 
-test("changing account resets acknowledgements", () => {
-  assert.match(src, /setDismissed\(false\);\s*setAcks\(\{\}\);[\s\S]*?\[uid\]/);
+test("step resume is namespaced per user", () => {
+  assert.match(src, /const stepKey = \(uid: string \| null \| undefined\) => `\$\{STEP_KEY\}:\$\{uid \?\? "anon"\}`;/);
 });

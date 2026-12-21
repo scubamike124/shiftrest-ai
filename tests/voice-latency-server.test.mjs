@@ -481,6 +481,7 @@ test("microphone fast model stays streamed and accounted for, with typed and exp
     const body = bodyOf(spy.calls[0]);
     assert.equal(body.model, fast ? "google/gemini-3.1-flash-lite" : "google/gemini-3-flash-preview");
     assert.equal(body.stream,true);
+    assert.equal(body.messages[0].content.includes("For spoken delivery"), fast);
     assert.equal(db.aiLog[0].model, body.model);
     assert.match(response.headers.get("server-timing"), /^prepare;dur=\d+, upstream;dur=\d+$/);
   }

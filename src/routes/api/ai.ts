@@ -440,9 +440,14 @@ export const Route = createFileRoute("/api/ai")({
             const model = isVoice && body.microphone === true && !body.expand
               ? FAST_MODEL : DEFAULT_CHAT_MODEL;
             const prepared = Date.now();
+            // A short complete first sentence can be synthesized during the
+            // remainder of the stream without fragmenting speech mid-phrase.
+            const spokenLead = isVoice && body.microphone === true && !body.expand
+              ? "\nFor spoken delivery, when safe, start with a useful complete sentence of 5 to 10 words. Skip filler."
+              : "";
             const upstream = await chatStream({
               model,
-              messages: [{ role: "system", content: systemWithTime }, ...trimmed],
+              messages: [{ role: "system", content: systemWithTime + spokenLead }, ...trimmed],
               maxTokens: isVoice && !body.expand ? 180 : undefined,
               // A spoken short answer should not wait for a long hidden deliberation.
               reasoningEffort: isVoice && !body.expand ? "low" : undefined,

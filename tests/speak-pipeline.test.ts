@@ -686,39 +686,16 @@ describe("speak.ts pipeline wiring", () => {
   });
 });
 
-describe("local microphone replies", () => {
-  function installed() {
-    window.speechSynthesis.getVoices = () => [
-      { lang: "en-US", name: "Local", voiceURI: "local", localService: true, default: true },
-    ];
-  }
-  test("installed English voice starts in order with no provider request", async () => {
-    installed();
-    await speak(REPLY, {localLanguage:"en-US"});
-    expect(deviceSpoken.length).toBe(3);
-    expect(deviceSpoken[1].start).toBeGreaterThanOrEqual(deviceSpoken[0].end);
-    expect(calls).toHaveLength(0);
-    expect(events.some(e => e.type === "companion:voice-degraded")).toBe(false);
-  });
-  test("no matching local voice keeps the configured cloud path", async () => {
-    installed();
-    await speak("The available language does not match.", {localLanguage:"es-MX"});
-    expect(calls).toHaveLength(1);
+test("an installed WebKit voice cannot bypass the configured audio provider", async () => {
+  const original = window.speechSynthesis.getVoices;
+  window.speechSynthesis.getVoices = () => [
+    { lang: "en-US", name: "Local", voiceURI: "local", localService: true, default: true },
+  ];
+  try {
+    await speak("A microphone reply should use the selected audio provider.");
+    expect(calls.map(c => c.url)).toEqual(["/api/tts"]);
     expect(deviceSpoken).toHaveLength(0);
-  });
-  test("stopping during local speech cannot launch a fallback", async () => {
-    installed();
-    speakQueued(B1, {localLanguage:"en-US"});
-    await sleep(30);
-    stopSpeaking();
-    await sleep(50);
-    expect(calls).toHaveLength(0);
-  });
-  test("an OS rejection before playback uses one normal request", async () => {
-    installed();
-    window.speechSynthesis.speak = () => { throw new Error("unavailable"); };
-    await speak("Test a refused device voice.", {localLanguage:"en-US"});
-    expect(calls).toHaveLength(1);
-    expect(htmlPlays.length).toBe(1);
-  });
+  } finally {
+    window.speechSynthesis.getVoices = original;
+  }
 });
