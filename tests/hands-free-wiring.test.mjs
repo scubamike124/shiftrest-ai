@@ -45,3 +45,22 @@ test("the server kill switch is untouched", () => {
   const fn = readFileSync("src/lib/realtime/openai.functions.ts", "utf8");
   assert.match(fn, /process\.env\.REALTIME_VOICE_ENABLED !== "1"/);
 });
+
+test("hot-mic guards are wired into the page", () => {
+  assert.match(page, /listen: \(\) =>\s*openCapture\(/);
+  assert.match(page, /d\?\.status === "started"[\s\S]*?onSpeechStartedWhileOpen\(loop, micApiRef\.current\)/);
+  assert.equal((page.match(/stopAndDiscard\(loopRef\.current, micApiRef\.current\)/g) ?? []).length, 3);
+  assert.match(page, /micApiRef\.current\.cancel\(\); \/\/ also aborts a mic that is still opening/);
+  assert.match(page, /loop\.markListening\(\)/);
+  // a reply that never reached the AI (no session) is not a good reply
+  assert.match(page, /replyFailedRef\.current = true;\s*track\(\{ event: "voice_turn_failed", stage: "auth" \}\)/);
+  // only chunks that were really queued can hold the loop waiting for "turn ended"
+  assert.match(page, /if \(\s*speakQueued\([\s\S]*?\)\s*\) \{\s*speechOutstandingRef\.current = true;/);
+});
+
+test("the recorder resumes any non-running context and aborts cancelled starts", () => {
+  assert.match(mic, /\(c\.state as string\) !== "running"\) await c\.resume\(\)/);
+  assert.match(mic, /audio_context_not_running/);
+  assert.match(mic, /stateRef\.current !== "listening" && stateRef\.current !== "requesting"/);
+  assert.match(mic, /gen !== genRef\.current/);
+});

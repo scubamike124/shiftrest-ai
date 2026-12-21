@@ -1023,23 +1023,36 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<void
   await q.whenDrained();
 }
 
-/** Appends `text` to the current turn (starting one if needed); chunks play back to back. */
-export function speakQueued(text: string, opts: SpeakOptions = {}): void {
-  if (typeof window === "undefined") return;
+/**
+ * Appends `text` to the current turn (starting one if needed); chunks play back to back.
+ * Returns true if something speakable was enqueued, so callers know whether a
+ * "turn ended" event will follow. False when voice is off / quiet, or when the
+ * text normalizes to nothing (emoji only, a bare link…): nothing will play or drain.
+ */
+export function speakQueued(text: string, opts: SpeakOptions = {}): boolean {
+  if (typeof window === "undefined") return false;
   const t = text?.trim();
-  if (!t) return;
+  if (!t) return false;
   const prefs = loadLocalPrefs();
   if (!prefs.voiceRepliesEnabled) {
     emitStatus("skipped", "disabled");
-    return;
+    return false;
   }
   if (inQuietHours(prefs.quietHours) || isQuietModeOn()) {
     emitStatus("skipped", "quiet_hours");
-    return;
+    return false;
   }
+  let created = false;
   if (!activeQueue || activeQueue.isStopped) {
     turnId = turnId || 1;
     activeQueue = createQueue();
+    created = true;
   }
-  enqueueText(activeQueue, t, opts);
+  const q = activeQueue;
+  const before = q.chunks.length;
+  enqueueText(q, t, opts);
+  if (q.chunks.length > before) return true;
+  // Nothing survived normalization: drop a queue we just opened so it cannot linger.
+  if (created && q.chunks.length === 0) activeQueue = null;
+  return false;
 }

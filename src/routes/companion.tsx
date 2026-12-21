@@ -31,6 +31,9 @@ import {
   HandsFreeLoop,
   classifyCapture,
   evaluateGate,
+  onSpeechStartedWhileOpen,
+  openCapture,
+  stopAndDiscard,
   stopMessage,
 } from "@/lib/companion/hands-free-loop";
 import { isQuietModeOn } from "@/lib/quiet-mode";
@@ -657,11 +660,11 @@ function CompanionPage() {
           transcribing: transcribingRef.current,
           micBusy: ["requesting", "listening", "encoding"].includes(micApiRef.current.getState()),
         }),
-      listen: async () => {
-        const api = micApiRef.current;
-        await api.start((blob, meta) => handleCaptureRef.current(blob, meta));
-        return api.getState() === "listening";
-      },
+      // If the loop stops while the recorder is still opening, openCapture closes it again.
+      listen: () =>
+        openCapture(loopRef.current!, micApiRef.current, (blob, meta) =>
+          handleCaptureRef.current(blob, meta),
+        ),
       onStop: (reason) => {
         setHandsFreeActive(false);
         // A tap on the mic finishes (and sends) the open capture; every other
@@ -692,7 +695,10 @@ function CompanionPage() {
     };
     const onStatus = (e: Event) => {
       const d = (e as CustomEvent<{ status: string; reason?: string }>).detail;
-      if (d?.status === "failed") {
+      if (d?.status === "started") {
+        // Other speech (greeting, narration, replay) must never be recorded as the user.
+        onSpeechStartedWhileOpen(loop, micApiRef.current);
+      } else if (d?.status === "failed") {
         // Reply audio could not be played: do not keep a hot mic open around silence.
         if (loop.active) loop.stop("error");
       } else if (d?.status === "skipped") {
@@ -725,7 +731,9 @@ function CompanionPage() {
   }, [crisisCard]);
   // Turning the toggle off ends a running session.
   useEffect(() => {
-    if (!localPrefs.handsFreeEnabled) loopRef.current?.stop("user");
+    if (!localPrefs.handsFreeEnabled && loopRef.current) {
+      stopAndDiscard(loopRef.current, micApiRef.current);
+    }
   }, [localPrefs.handsFreeEnabled]);
 
   /** A capture ended (silence cut-off, max length, or the user tapped stop). */
@@ -816,6 +824,7 @@ function CompanionPage() {
       if (micApiRef.current.getState() === "listening") {
         await micStop();
       } else {
+        micApiRef.current.cancel(); // also aborts a mic that is still opening
         try {
           stopSpeaking();
         } catch {
@@ -858,8 +867,11 @@ function CompanionPage() {
       setHandsFreeActive(true);
     }
     await micStart((blob, meta) => handleCaptureRef.current(blob, meta));
-    // The mic would not open (blocked or failed): the banner explains, no loop.
-    if (handsFree && loop?.active && micGetState() !== "listening") loop.stop("user");
+    if (handsFree && loop?.active) {
+      // The mic would not open (blocked or failed): the banner explains, no loop.
+      if (micGetState() !== "listening") loop.stop("user");
+      else loop.markListening();
+    }
   }
 
   async function handleMicTap() {
@@ -1150,6 +1162,7 @@ function CompanionPage() {
               "I need your signed-in session before I can reach the AI backend. Please sign in again, then try once more.",
           },
         ]);
+        replyFailedRef.current = true;
         track({ event: "voice_turn_failed", stage: "auth" });
         return;
       }
@@ -1210,13 +1223,17 @@ function CompanionPage() {
         for (const c of chunks) {
           const segment = bulletsToProse(c.text).trim();
           if (segment) {
-            speechOutstandingRef.current = true;
-            speakQueued(segment, {
-              voice: prefs?.voiceId ?? null,
-              source: "assistant_reply",
-              preChunked: true,
-              pauseAfterMs: c.pauseAfterMs,
-            });
+            // Only a chunk that was really queued will ever report "turn ended".
+            if (
+              speakQueued(segment, {
+                voice: prefs?.voiceId ?? null,
+                source: "assistant_reply",
+                preChunked: true,
+                pauseAfterMs: c.pauseAfterMs,
+              })
+            ) {
+              speechOutstandingRef.current = true;
+            }
           }
         }
       };
@@ -1280,14 +1297,14 @@ function CompanionPage() {
   }
 
   function handleStop() {
-    loopRef.current?.stop("user");
+    if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
     abortRef.current?.abort();
     stopSpeaking();
     setSending(false);
   }
 
   function handleHardReset() {
-    loopRef.current?.stop("user");
+    if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
     pttGenRef.current += 1;
     abortRef.current?.abort();
     stopSpeaking();

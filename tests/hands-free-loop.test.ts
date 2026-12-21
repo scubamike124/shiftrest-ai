@@ -6,13 +6,18 @@
 import { describe, expect, test } from "bun:test";
 import {
   HANDS_FREE_MAX_GATE_WAIT_MS,
+  HANDS_FREE_MAX_LISTEN_MS,
   HANDS_FREE_MAX_REPLY_WAIT_MS,
   HANDS_FREE_MAX_TURNS,
   HANDS_FREE_SETTLE_MS,
   HandsFreeLoop,
   classifyCapture,
   evaluateGate,
+  onSpeechStartedWhileOpen,
+  openCapture,
+  stopAndDiscard,
   stopMessage,
+  type RecorderLike,
   type GateSnapshot,
   type HandsFreeStopReason,
 } from "../src/lib/companion/hands-free-loop";
@@ -293,5 +298,171 @@ describe("HandsFreeLoop", () => {
     await r.advance(10_000);
     expect(r.log.listens).toBe(0);
     expect(r.loop.phase).toBe("listening");
+  });
+});
+
+// A recorder with the same open/cancel semantics as useMicRecorder: start() is async
+// ("requesting"), cancel() during that window aborts it (generation token).
+function fakeRecorder(openMs = 0) {
+  let state = "idle";
+  let gen = 0;
+  const rec = {
+    opened: 0,
+    cancels: 0,
+    onStop: null as null | ((b: Blob | null, m: { heardVoice: boolean }) => void),
+    openDelay: openMs,
+    state: () => state,
+    release: null as null | (() => void),
+  };
+  const api: RecorderLike = {
+    async start(onStop) {
+      if (state !== "idle") return;
+      state = "requesting";
+      const mine = ++gen;
+      await new Promise<void>((res) => (rec.release = res));
+      if (mine !== gen) return; // cancelled while opening
+      rec.opened++;
+      rec.onStop = onStop;
+      state = "listening";
+    },
+    cancel() {
+      if (state !== "listening" && state !== "requesting") return;
+      rec.cancels++;
+      gen++;
+      rec.onStop = null;
+      state = "idle";
+    },
+    getState: () => state,
+  };
+  return { api, rec };
+}
+
+describe("listen watchdog and stale results", () => {
+  test("a capture that never ends (dead audio graph) stops the loop with an error", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.markListening();
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS - 1);
+    expect(r.log.stops).toEqual([]);
+    await r.advance(1);
+    expect(r.log.stops).toEqual(["error"]);
+  });
+
+  test("the watchdog is also armed after a programmatic reopen, and cleared when the capture ends", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS - 100);
+    r.loop.captureEnded("speech"); // ended in time
+    r.loop.replyDone(true);
+    await r.advance(HANDS_FREE_MAX_LISTEN_MS);
+    expect(r.log.stops).toEqual([]);
+  });
+
+  test("a late listen() result from an earlier session cannot stop a restarted one", async () => {
+    const r = rig();
+    let resolveOld!: (ok: boolean) => void;
+    r.setListen(() => new Promise<boolean>((res) => (resolveOld = res)));
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS); // listen() pending
+    r.loop.stop("user");
+    r.loop.start(); // new session
+    resolveOld(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(r.log.stops).toEqual(["user"]);
+    expect(r.loop.active).toBe(true);
+  });
+
+  test("captureInterrupted goes back to waiting without counting silence", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureInterrupted();
+    expect(r.loop.silentStreak).toBe(0);
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1);
+  });
+});
+
+describe("recorder glue (fake recorder)", () => {
+  test("item 1: loop stopped while the mic is still opening -> mic is closed, nothing is sent", async () => {
+    const { api, rec } = fakeRecorder();
+    const loop = { active: true };
+    const sent: unknown[] = [];
+    const p = openCapture(loop, api, (b) => sent.push(b));
+    expect(api.getState()).toBe("requesting");
+    loop.active = false; // the loop was stopped (e.g. hidden) during start()
+    rec.release!();
+    expect(await p).toBe(false);
+    expect(api.getState()).toBe("idle");
+    expect(rec.onStop).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  test("item 1: cancel() during 'requesting' aborts the start itself", async () => {
+    const { api, rec } = fakeRecorder();
+    const p = api.start(() => {});
+    api.cancel();
+    rec.release!();
+    await p;
+    expect(api.getState()).toBe("idle");
+    expect(rec.opened).toBe(0);
+  });
+
+  test("openCapture on a live loop reports listening", async () => {
+    const { api, rec } = fakeRecorder();
+    const p = openCapture({ active: true }, api, () => {});
+    rec.release!();
+    expect(await p).toBe(true);
+  });
+
+  test("item 3: other speech starting while the mic is open discards the capture and re-waits", async () => {
+    const r = rig();
+    const { api, rec } = fakeRecorder();
+    r.loop.start();
+    const p = api.start(() => {});
+    rec.release!();
+    await p;
+    expect(api.getState()).toBe("listening");
+    expect(onSpeechStartedWhileOpen(r.loop, api)).toBe(true);
+    expect(api.getState()).toBe("idle");
+    expect(r.loop.active).toBe(true);
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.listens).toBe(1); // reopened after the quiet moment, not counted as silence
+    expect(r.loop.silentStreak).toBe(0);
+  });
+
+  test("item 3: in tap mode (no loop) the capture is cancelled too; an idle mic is left alone", async () => {
+    const { api, rec } = fakeRecorder();
+    const none = { active: false, captureInterrupted: () => {} };
+    expect(onSpeechStartedWhileOpen(none, api)).toBe(false);
+    const p = api.start(() => {});
+    rec.release!();
+    await p;
+    expect(onSpeechStartedWhileOpen(none, api)).toBe(true);
+    expect(api.getState()).toBe("idle");
+  });
+
+  test("item 4: Stop / hard reset / toggle off end the session AND close the mic (audio is never sent)", async () => {
+    const r = rig();
+    const { api, rec } = fakeRecorder();
+    r.loop.start();
+    const p = api.start(() => {});
+    rec.release!();
+    await p;
+    stopAndDiscard(r.loop, api);
+    expect(r.log.stops).toEqual(["user"]);
+    expect(api.getState()).toBe("idle");
+    expect(rec.onStop).toBeNull();
+    // no session -> nothing to discard (a plain tap-to-talk capture is not touched)
+    const b = fakeRecorder();
+    const q = b.api.start(() => {});
+    b.rec.release!();
+    await q;
+    stopAndDiscard(r.loop, b.api);
+    expect(b.api.getState()).toBe("listening");
   });
 });

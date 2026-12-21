@@ -28,6 +28,12 @@ export const HANDS_FREE_POLL_MS = 250;
 export const HANDS_FREE_MAX_GATE_WAIT_MS = 30_000;
 /** Longest the loop waits for a reply (or its audio) before it stops. */
 export const HANDS_FREE_MAX_REPLY_WAIT_MS = 90_000;
+/**
+ * Longest a capture may stay open: the recorder's own cut-off (maxMs 15 s) plus
+ * 5 s. A capture still open after that means the audio graph is dead (iOS
+ * interruption), so the loop stops and closes the mic instead of sitting on it.
+ */
+export const HANDS_FREE_MAX_LISTEN_MS = 20_000;
 
 export type HandsFreeStopReason =
   | "user" // tapped the mic or the toggle
@@ -129,6 +135,9 @@ export class HandsFreeLoop {
   private _lastStop: HandsFreeStopReason | null = null;
   private timer: unknown = null;
   private guardTimer: unknown = null;
+  private listenTimer: unknown = null;
+  /** Bumped by start(): async results from an earlier session are ignored. */
+  private session = 0;
   private gateWaitStart = 0;
   private opening = false;
 
@@ -159,7 +168,23 @@ export class HandsFreeLoop {
     this._silentStreak = 0;
     this._lastStop = null;
     this.opening = false;
+    this.session += 1;
     this._phase = "listening";
+  }
+
+  /** The recorder is confirmed open: from now on a capture may not outlive the watchdog. */
+  markListening(): void {
+    if (this._phase === "listening") this.armListenWatchdog();
+  }
+
+  /**
+   * Other audio started while the mic was open (greeting, narration, replay):
+   * the capture was thrown away, so go back to waiting for a quiet moment.
+   * Not counted as silence.
+   */
+  captureInterrupted(): void {
+    if (this._phase !== "listening") return;
+    this.scheduleReopen();
   }
 
   /** End the session. Idempotent; `onStop` runs once. */
@@ -168,6 +193,7 @@ export class HandsFreeLoop {
     this._phase = "off";
     this._lastStop = reason;
     this.opening = false;
+    this.session += 1;
     this.clearTimers();
     this.deps.onStop(reason);
   }
@@ -175,6 +201,7 @@ export class HandsFreeLoop {
   /** The current capture ended (auto-silence cut-off, max length, or the user finishing it). */
   captureEnded(outcome: CaptureOutcome): void {
     if (this._phase !== "listening") return;
+    this.clearListenWatchdog();
     if (outcome === "error") return this.stop("error");
     if (outcome === "silence") {
       this._silentStreak += 1;
@@ -235,6 +262,7 @@ export class HandsFreeLoop {
     if (this.opening) return;
     this.opening = true;
     this._phase = "listening";
+    const sid = this.session;
     let p: Promise<boolean>;
     try {
       p = this.deps.listen();
@@ -242,16 +270,33 @@ export class HandsFreeLoop {
       this.opening = false;
       return this.stop("error");
     }
+    // A result that arrives after the session ended (or a new one began) is stale.
     p.then(
       (ok) => {
+        if (sid !== this.session) return;
         this.opening = false;
         if (!ok) this.stop("error");
+        else this.markListening();
       },
       () => {
+        if (sid !== this.session) return;
         this.opening = false;
         this.stop("error");
       },
     );
+  }
+
+  private armListenWatchdog(): void {
+    this.clearListenWatchdog();
+    this.listenTimer = this.deps.timers.set(() => {
+      this.listenTimer = null;
+      if (this._phase === "listening") this.stop("error");
+    }, HANDS_FREE_MAX_LISTEN_MS);
+  }
+
+  private clearListenWatchdog(): void {
+    if (this.listenTimer !== null) this.deps.timers.clear(this.listenTimer);
+    this.listenTimer = null;
   }
 
   private armGuard(): void {
@@ -271,5 +316,59 @@ export class HandsFreeLoop {
     if (this.timer !== null) this.deps.timers.clear(this.timer);
     this.timer = null;
     this.clearGuard();
+    this.clearListenWatchdog();
   }
+}
+
+// ── Recorder glue (pure: the page passes the real recorder, tests a fake) ─────
+
+export type RecorderLike = {
+  start(onStop: (blob: Blob | null, meta: { heardVoice: boolean }) => void): Promise<void>;
+  /** Stops recording OR aborts a start that is still opening; discards the audio. */
+  cancel(): void;
+  getState(): string;
+};
+
+/**
+ * Programmatic reopen. If the loop was stopped while the recorder was still
+ * opening, the mic is closed again and nothing is captured.
+ */
+export async function openCapture(
+  loop: { active: boolean },
+  rec: RecorderLike,
+  onStop: (blob: Blob | null, meta: { heardVoice: boolean }) => void,
+): Promise<boolean> {
+  await rec.start(onStop);
+  if (!loop.active) {
+    rec.cancel();
+    return false;
+  }
+  return rec.getState() === "listening";
+}
+
+/** Stop a running session and throw away anything the mic has (hard reset, Stop, toggle off). */
+export function stopAndDiscard(
+  loop: { active: boolean; stop(reason: HandsFreeStopReason): void },
+  rec: Pick<RecorderLike, "cancel">,
+  reason: HandsFreeStopReason = "user",
+): void {
+  if (!loop.active) return;
+  loop.stop(reason);
+  rec.cancel();
+}
+
+/**
+ * Other speech began while the mic is open (first-gesture greeting, action
+ * narration, replay): never record the assistant as the user. Returns true if a
+ * capture was discarded. In a session the loop goes back to waiting.
+ */
+export function onSpeechStartedWhileOpen(
+  loop: { active: boolean; captureInterrupted(): void },
+  rec: Pick<RecorderLike, "cancel" | "getState">,
+): boolean {
+  const st = rec.getState();
+  if (st !== "listening" && st !== "requesting") return false;
+  rec.cancel();
+  if (loop.active) loop.captureInterrupted();
+  return true;
 }
