@@ -32,3 +32,20 @@ export function resendDelayAfterResend(cooldownS: number): number {
 
 export const RESEND_SENT_NOTICE =
   "If an account exists for that address, a new email is on the way. Check your inbox and spam folder.";
+
+/**
+ * Lets a slow async request report back only while the screen it was started from is still the
+ * one showing. `begin()` starts a request and supersedes any earlier one; `invalidate()` (call it
+ * when the customer switches mode or screen) supersedes the request in flight; a late response
+ * checks `isCurrent(id)` and is ignored when it is not.
+ */
+export function createRequestGate() {
+  let latest = 0;
+  return {
+    begin: () => ++latest,
+    invalidate: () => {
+      latest += 1;
+    },
+    isCurrent: (id: number) => id === latest,
+  };
+}

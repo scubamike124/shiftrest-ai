@@ -12,6 +12,7 @@ import {
   recoveryEntry,
 } from "@/lib/native/app-return";
 import { flushPendingAcceptance } from "@/lib/legal/pending-acceptance";
+import { SpamNote } from "@/components/auth/SpamNote";
 import { linkErrorAction, shouldPauseAfterSignupConfirm } from "@/lib/auth/signup-flow";
 
 type VerifyType = "signup" | "invite" | "magiclink" | "recovery" | "email_change" | "email";
@@ -52,6 +53,8 @@ function AuthCallbackPage() {
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
   // Which kind of link failed, so the error screen offers the matching "send a new one" action.
   const [linkType, setLinkType] = useState<string | null>(null);
+  // Set once a replacement email was requested from the error screen: the Spam/Junk note shows.
+  const [newEmailRequested, setNewEmailRequested] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -318,12 +321,14 @@ function AuthCallbackPage() {
                       options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
                     });
                 if (error) toast.error(error.message);
-                else
+                else {
+                  setNewEmailRequested(true);
                   toast.success(
                     recovery
                       ? "If that email exists, a new reset link is on the way."
                       : "New link sent — check your inbox.",
                   );
+                }
               }}
               className="h-11 rounded-2xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)]"
             >
@@ -331,6 +336,11 @@ function AuthCallbackPage() {
                 ? "Send a new reset link"
                 : "Resend verification email"}
             </button>
+          ) : null}
+          {newEmailRequested ? (
+            <div className="max-w-sm text-left">
+              <SpamNote />
+            </div>
           ) : null}
           <a href="/auth" className="text-sm text-muted-foreground underline underline-offset-4">
             Back to sign in
