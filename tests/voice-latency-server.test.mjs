@@ -353,6 +353,33 @@ test("a refused request stops the chain: no later gate, no provider", async () =
   }
 });
 
+test("the voice profile overlaps the budget check only after consent and rate limiting", async () => {
+  for (const opts of [{}, { consent: null }, { rateCount: 999 }, { budgetOk: false }]) {
+    const { db, ev } = tracedDb(opts);
+    const spy = provider();
+    const stubs = {
+      "@/lib/ai/context.server": {
+        loadAssistantProfile: async () => {
+          ev.push({ name: "profile", phase: "start", at: performance.now() });
+          return { language: "en-US", memoryEnabled: false };
+        },
+        buildSystemPrompt: async () => "system",
+      },
+    };
+    const res = await loadRoute("ai", { db, spy, stubs }).post({ request: jsonRequest(coachBody()) });
+    await drain(res);
+    const starts = ev.filter((e) => e.name === "profile");
+    if (opts.consent === null || opts.rateCount) {
+      assert.equal(starts.length, 0);
+    } else {
+      assert.equal(starts.length, 1);
+      assert.ok(starts[0].at >= first(ev, "rate_limit_hit", "end").at);
+      assert.ok(starts[0].at < first(ev, "has_ai_budget", "end").at);
+    }
+    assert.equal(spy.calls.length, Object.keys(opts).length ? 0 : 1);
+  }
+});
+
 test("/api/tts: a request refused for consent performs NO voice settings read", async () => {
   const { db, ev } = tracedDb({ consent: null });
   const res = await loadRoute("tts", { db, spy: provider() }).post({ request: ttsRequest() });

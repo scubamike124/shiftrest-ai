@@ -70,6 +70,7 @@ export class Endpointer {
   private readonly c: EndpointConfig;
   private readonly startedAt: number;
   private prevAt: number;
+  private quietMs = 0;
   private floor = -1;
   private seedMax = 0;
   private seedMin = Infinity;
@@ -116,10 +117,12 @@ export class Endpointer {
     return this.floor < 0 ? null : this.floor;
   }
 
-  /** Feed one audio block: its RMS level and the time it arrived. */
-  push(rms: number, now: number): FrameResult {
+  /** Audio duration drives speech detection. Wall time still bounds mic lifetime. */
+  push(rms: number, now: number, blockMs?: number): FrameResult {
     const c = this.c;
-    const dt = Math.max(0, Math.min(250, now - this.prevAt));
+    // A busy WebView can stall callbacks and then deliver several together.
+    // The stall is not recorded silence and must not end a sentence.
+    const dt = blockMs ?? Math.max(0, Math.min(250, now - this.prevAt));
     this.prevAt = now;
 
     // Noise floor. Seeded from the first 3 blocks ONLY if all three are below the
@@ -145,18 +148,20 @@ export class Endpointer {
     const voiced = rms > level;
     if (voiced) {
       if (this.hasVoice) {
-        const gap = now - this.lastVoiceAt;
+        const gap = this.quietMs + dt;
         if (gap >= PAUSE_MIN_MS) this.longestPauseMs = Math.max(this.longestPauseMs, gap);
       }
       this.hasVoice = true;
       this.lastVoiceAt = now;
       this.voicedMs += dt;
+      this.quietMs = 0;
+    } else {
+      this.quietMs += dt;
     }
 
     const elapsed = now - this.startedAt;
-    const sinceVoice = now - this.lastVoiceAt;
     let end: EndReason | null = null;
-    if (this.hasVoice && elapsed > c.minElapsedMs && sinceVoice > this.windowMs()) end = "silence";
+    if (this.hasVoice && elapsed > c.minElapsedMs && this.quietMs > this.windowMs()) end = "silence";
     else if (!this.hasVoice && elapsed > c.noSpeechMs) end = "no_speech";
     else if (elapsed > c.maxMs) end = "max_length";
     return { voiced, end };

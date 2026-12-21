@@ -316,8 +316,21 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
       }
       return fed;
     };
-    return { api, feed, voiceTiming, now: () => t, result: () => stopped };
+    return { api, feed, voiceTiming, now: () => t, stall: (ms: number) => { t += ms; }, result: () => stopped };
   }
+
+  test("a stalled WebView callback is not silence and cannot cut off the next phrase", async () => {
+    const s = await session();
+    s.feed(0.12, 2100);
+    s.stall(1900);
+    s.feed(0.002, 120);
+    expect(s.result()).toBeNull();
+    s.feed(0.12, 1100);
+    const waited = s.feed(0.002, 2600);
+    expect(s.result()!.meta.reason).toBe("silence");
+    expect(waited).toBeLessThan(1750);
+    expect(wavSeconds(s.result()!.blob)).toBeGreaterThan(3.2);
+  });
 
   test("a normal utterance ends about 1.5 s after the last word, not 2.2 s", async () => {
     const s = await session();

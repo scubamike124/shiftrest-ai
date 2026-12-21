@@ -25,6 +25,7 @@ import {
   RESEND_SENT_NOTICE,
   resendDelayAfterResend,
   resendDelayAfterTimeout,
+  resendSecondsLeft,
 } from "@/lib/auth/signup-decisions";
 import { flushPendingAcceptance, rememberAcceptanceAtSignup } from "@/lib/legal/pending-acceptance";
 import {
@@ -121,7 +122,12 @@ function AuthPage() {
   // screen, which the iOS keyboard covers while the customer is still in the form.
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [resendIn, setResendIn] = useState(0);
+  const [resendIn, setRemaining] = useState(0);
+  const resendDeadline = useRef(0);
+  function setResendIn(seconds: number) {
+    resendDeadline.current = Date.now() + seconds * 1000;
+    setRemaining(seconds);
+  }
   // True once a password-reset email was requested from this screen (the Spam/Junk note shows).
   const [resetRequested, setResetRequested] = useState(false);
   // A password-reset request still in flight when the customer switches mode must not report back
@@ -167,11 +173,19 @@ function AuthPage() {
     });
   }, [navigate, returnTo]);
 
+  const coolingDown = resendIn > 0;
   useEffect(() => {
-    if (resendIn <= 0) return;
-    const t = window.setTimeout(() => setResendIn((n) => n - 1), 1000);
-    return () => window.clearTimeout(t);
-  }, [resendIn]);
+    if (!coolingDown) return;
+    const refresh = () => setRemaining(resendSecondsLeft(resendDeadline.current));
+    const timer = window.setInterval(refresh, 1000);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [coolingDown]);
 
   function switchMode(next: AuthMode) {
     setMode(next);

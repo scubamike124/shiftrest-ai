@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { isValidOtp } from '../auth/signup-flow'
 
 import {
   Body,
@@ -7,7 +8,6 @@ import {
   Head,
   Heading,
   Html,
-  Link,
   Preview,
   Text,
 } from '@react-email/components'
@@ -23,49 +23,40 @@ interface SignupEmailProps {
 
 export const SignupEmail = ({
   siteName,
-  siteUrl,
-  recipient,
   confirmationUrl,
-  token,
-}: SignupEmailProps) => (
-  <Html lang="en" dir="ltr">
-    <Head />
-    <Preview>Confirm your email for {siteName}</Preview>
-    <Body style={main}>
-      <Container style={container}>
-        <Heading style={h1}>Confirm your email</Heading>
-        <Text style={text}>
-          Thanks for signing up for{' '}
-          <Link href={siteUrl} style={link}>
-            <strong>{siteName}</strong>
-          </Link>
-          !
-        </Text>
-        <Text style={text}>
-          Please confirm your email address (
-          <Link href={`mailto:${recipient}`} style={link}>
-            {recipient}
-          </Link>
-          ) by clicking the button below:
-        </Text>
-        <Button style={button} href={confirmationUrl}>
-          Verify Email
-        </Button>
-        {token ? (
-          <>
-            <Text style={text}>
-              Signing up in the RestPilot iPhone app? Enter this code there instead:
-            </Text>
-            <Text style={code}>{token}</Text>
-          </>
-        ) : null}
-        <Text style={footer}>
-          If you didn't create an account, you can safely ignore this email.
-        </Text>
-      </Container>
-    </Body>
-  </Html>
-)
+  token: rawToken,
+}: SignupEmailProps) => {
+  // A link-style token cannot be entered in the sign-up code field.
+  const token = typeof rawToken === 'string' && isValidOtp(rawToken) ? rawToken : null
+  return (
+    <Html lang="en" dir="ltr">
+      <Head />
+      <Preview>Verify your email to finish creating your {siteName} account</Preview>
+      <Body style={main}>
+        <Container style={container}>
+          <Heading style={h1}>Verify your email for {siteName}</Heading>
+          {token ? (
+            <>
+              <Text style={text}>
+                Enter this code on the {siteName} sign-up screen:
+              </Text>
+              <Text style={code}>{token}</Text>
+              <Text style={text}>Keep this code private. You can also verify in your browser.</Text>
+            </>
+          ) : (
+            <Text style={text}>Use the button below to finish creating your account.</Text>
+          )}
+          <Button style={button} href={confirmationUrl}>
+            Verify Email
+          </Button>
+          <Text style={footer}>
+            If you didn't create an account, you can safely ignore this email.
+          </Text>
+        </Container>
+      </Body>
+    </Html>
+  )
+}
 
 export default SignupEmail
 
@@ -83,7 +74,6 @@ const text = {
   lineHeight: '1.5',
   margin: '0 0 25px',
 }
-const link = { color: 'inherit', textDecoration: 'underline' }
 const button = {
   backgroundColor: '#000000',
   color: '#ffffff',

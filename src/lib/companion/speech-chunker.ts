@@ -259,9 +259,9 @@ export class StreamingChunker {
     this.o = { ...CHUNKER_DEFAULTS, ...options };
   }
 
-  push(delta: string): SpeechChunk[] {
+  push(delta: string, final = false): SpeechChunk[] {
     this.buf += delta;
-    return this.drain(false);
+    return this.drain(final);
   }
 
   flush(): SpeechChunk[] {
