@@ -31,6 +31,10 @@ export type TrialSnapshot = {
   limitReached: boolean;
 };
 
+/** Shown when live (always-on) voice is off; tap-to-talk still works. */
+export const LIVE_VOICE_OFF_MESSAGE =
+  "Live voice is off right now. Tap the mic to talk, then tap it again to send. Replies still use voice.";
+
 export type RealtimeStatus =
   | "idle"
   | "connecting"
@@ -102,6 +106,9 @@ export function useOpenAIRealtime() {
 
   const [status, setStatus] = useState<RealtimeStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  // True once the server refused to mint a live session because live voice is
+  // switched off (spend kill switch). Callers fall back to tap-to-talk.
+  const [voiceUnavailable, setVoiceUnavailable] = useState(false);
   const [muted, setMuted] = useState(false);
   const [transcript, setTranscript] = useState<RealtimeTranscriptEvent[]>([]);
   const [debugEvents, setDebugEvents] = useState<RealtimeDebugEvent[]>([]);
@@ -584,7 +591,8 @@ export function useOpenAIRealtime() {
         setTrial({ isTrial: true, remainingSeconds: 0, capSeconds: 0, limitReached: true });
         setError("Trial voice minutes used up.");
       } else if (msg.includes("voice_disabled")) {
-        setError("Voice is temporarily unavailable. You can keep using the text coach.");
+        setVoiceUnavailable(true);
+        setError(LIVE_VOICE_OFF_MESSAGE);
       } else if (msg.includes("voice_session_active")) {
         setError("A voice session is already active. End it before starting another.");
       } else if (msg.includes("rate_limited")) {
@@ -641,6 +649,7 @@ export function useOpenAIRealtime() {
   return {
     status,
     error,
+    voiceUnavailable,
     muted,
     transcript,
     debugEvents,

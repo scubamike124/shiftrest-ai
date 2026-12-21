@@ -595,7 +595,78 @@ function CompanionPage() {
   // an always-on session (server-side VAD handles turn detection + barge-in).
   // Subsequent taps end the session. All state transitions
   // (listening / thinking / speaking) flow from rt.status into orbState.
+  // Tap-to-talk fallback, used when live voice is switched off on the server:
+  // record one utterance with the existing recorder, transcribe it with the
+  // existing /api/stt, then send it through the normal text path so the reply
+  // is spoken by the existing speak() pipeline (same as typed turns).
+  const handleSendRef = useRef(handleSend);
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  });
+  async function transcribeAndSend(blob: Blob | null) {
+    if (!blob || blob.size < 2000) {
+      toast("I didn't hear anything. Tap the mic and try again.");
+      return;
+    }
+    setTranscribing(true);
+    try {
+      const form = new FormData();
+      form.append("file", blob, "voice.wav");
+      form.append("language", "en");
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const res = await aiFetch("/api/stt", {
+        method: "POST",
+        body: form,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (!res.ok) {
+        const refusal = await readAIRefusal(res);
+        if (refusal) {
+          toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
+        } else {
+          toast.error("I couldn't understand that. You can type your message instead.");
+        }
+        return;
+      }
+      const { text } = (await res.json()) as { text?: string };
+      const heard = (text ?? "").trim();
+      if (!heard) {
+        toast("I didn't hear anything. Tap the mic and try again.");
+        return;
+      }
+      lastTurnViaVoiceRef.current = true;
+      await handleSendRef.current(undefined, heard);
+    } catch {
+      toast.error("I couldn't understand that. You can type your message instead.");
+    } finally {
+      setTranscribing(false);
+    }
+  }
+  async function handlePushToTalk() {
+    if (micState === "listening") {
+      // Stopping runs the onStop callback registered at start.
+      await micStop();
+      return;
+    }
+    if (transcribing) return;
+    try {
+      stopSpeaking();
+    } catch {
+      /* noop */
+    }
+    prepareVoicePlayback();
+    emitDebug("mic-start", "tap-to-talk");
+    await micStart((blob) => {
+      void transcribeAndSend(blob);
+    });
+  }
+
   async function handleMicTap() {
+    if (rt.voiceUnavailable) {
+      await handlePushToTalk();
+      return;
+    }
     if (realtimeActive) {
       await rt.disconnect();
       return;
@@ -1652,16 +1723,22 @@ function CompanionPage() {
         {localPrefs.voiceInputEnabled && (
           <Button
             type="button"
-            variant={realtimeActive ? "default" : "outline"}
+            variant={realtimeActive || micState === "listening" ? "default" : "outline"}
             size="icon"
             className={cn(
               "h-11 w-11 shrink-0 transition",
-              realtimeActive &&
+              (realtimeActive || micState === "listening") &&
                 "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
             )}
-            aria-label={realtimeActive ? "End voice conversation" : "Start voice conversation"}
-            aria-pressed={realtimeActive}
-            disabled={sending}
+            aria-label={
+              micState === "listening"
+                ? "Stop recording and send"
+                : realtimeActive
+                  ? "End voice conversation"
+                  : "Start voice conversation"
+            }
+            aria-pressed={realtimeActive || micState === "listening"}
+            disabled={sending || transcribing}
             onClick={handleMicClick}
             onPointerDown={handleMicPointerDown}
             onPointerUp={handleMicPointerUp}
