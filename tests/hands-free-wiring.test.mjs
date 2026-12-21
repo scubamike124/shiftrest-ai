@@ -55,7 +55,7 @@ test("hot-mic guards are wired into the page", () => {
   assert.match(page, /captureGenRef\.current = pttGenRef\.current;\s*await micStart/);
   assert.match(page, /if \(gen !== pttGenRef\.current\) return; \/\/ the conversation was reset while recording/);
   assert.match(page, /Paused while I was speaking\. Tap to talk again\./);
-  assert.match(page, /toast\.error\(micError \?\? MIC_START_FAILED_MESSAGE\)/);
+  assert.match(page, /toast\.error\(micError \?\? MIC_START_FAILED_MESSAGE, MIC_TOAST\)/);
   assert.match(page, /micApiRef\.current\.cancel\(\); \/\/ also aborts a mic that is still opening/);
   assert.match(page, /loop\.markListening\(\)/);
   // a reply that never reached the AI (no session) is not a good reply
@@ -85,14 +85,31 @@ test("hidden app, Stop and stale transcripts (review round 3)", () => {
   assert.match(mic, /setError\(MIC_START_FAILED_MESSAGE\)/);
 });
 
-test("first tap on the mic starts recording and its hint toasts never cover the mic (real-browser review)", () => {
-  // The permission answer is loaded on mount, so the first tap is not spent loading it.
-  assert.match(page, /useEffect\(\(\) => \{\s*if \(signedIn\) void loadAIConsent\(\);\s*\}, \[signedIn\]\);/);
-  // And if it still was, the tap says what to do instead of doing nothing.
-  assert.match(page, /toast\("Tap the mic again to start talking\.", MIC_TOAST\)/);
-  // Toasts that point at the mic go to the top: the bottom slot is the composer row.
+test("first tap on the mic starts recording and every mic-path toast goes to the top (real-browser review)", () => {
+  // The permission answer is loaded on mount (retried once, and on every tap), so the first tap is not spent loading it.
+  assert.match(page, /void preloadConsent\(\s*\(\) => loadAIConsent\(\),/);
+  // After a tap spent loading it, the outcome is decided on the status it left, never on ensureAIConsent's result alone.
+  assert.match(page, /consentTapOutcome\(ok, getAIConsentState\(\)\.status\)/);
+  assert.match(page, /if \(outcome\.kind === "tap_again"\) toast\(outcome\.message, MIC_TOAST\);\s*else toast\.error\(outcome\.message, MIC_TOAST\);/);
+  // The bottom toast slot is the composer row, so each toast on the mic path asks for the top.
   assert.match(page, /const MIC_TOAST = \{ position: "top-center" \} as const;/);
-  assert.equal((page.match(/MIC_TOAST\)/g) ?? []).length, 5);
+  const markers = [
+    "toast(rt.error", "toast.error(rt.error", "toast(msg", 'toast("Paused while I was speaking', 'toast("I didn\'t hear anything',
+    'toast("A reply is still in progress', "toast.error(micError", 'toast(stopMessage("muted")', "toast(outcome.message", "toast.error(outcome.message",
+    'toast.error("I couldn\'t understand that',
+  ];
+  for (const m of markers) {
+    const at = page.indexOf(m);
+    assert.ok(at >= 0, `toast on the mic path not found: ${m}`);
+    let n = 0;
+    for (let from = at; from >= 0; from = page.indexOf(m, from + 1)) {
+      const start = page.lastIndexOf("toast", from);
+      const end = page.indexOf(";", from);
+      assert.ok(page.slice(start, end).includes("MIC_TOAST"), `toast without the top position: ${m}`);
+      n++;
+    }
+    assert.ok(n >= 1);
+  }
   const toaster = readFileSync("src/components/ui/sonner.tsx", "utf8");
   assert.equal((toaster.match(/top: "calc\(12px \+ env\(safe-area-inset-top, 0px\)\)"/g) ?? []).length, 2);
 });
