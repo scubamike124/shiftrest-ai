@@ -96,6 +96,7 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
               </Link>
               <Link
                 to="/auth"
+                search={{ mode: "signup" }}
                 className="rounded-full bg-foreground px-5 py-2 text-sm font-semibold text-background transition hover:opacity-90"
               >
                 Get started
@@ -155,6 +156,7 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
                   </Link>
                   <Link
                     to="/auth"
+                    search={{ mode: "signup" }}
                     onClick={() => setOpen(false)}
                     className="flex min-h-12 flex-1 items-center justify-center rounded-full bg-foreground px-4 text-center text-base font-semibold text-background"
                   >

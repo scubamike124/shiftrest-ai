@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Lock, Moon } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { maskEmail } from "@/lib/native/app-return";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -21,6 +22,7 @@ function ResetPasswordPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [saving, setSaving] = useState(false);
+  const [account, setAccount] = useState<string | null>(null);
 
   // Recovery links now flow through /auth/callback which calls verifyOtp and
   // then navigates here with an active session. Legacy hash-based recovery
@@ -39,11 +41,18 @@ function ResetPasswordPage() {
 
     supabase.auth.getSession().then(({ data }) => {
       if (data.session && hasTypeRecovery) setHasRecovery(true);
+      setAccount(maskEmail(data.session?.user?.email));
       setReady(true);
     });
 
     return () => sub.subscription.unsubscribe();
   }, []);
+
+  // The session came from a reset link. If the account is not theirs, discard it (this device only).
+  async function notMe() {
+    await supabase.auth.signOut({ scope: "local" });
+    navigate({ to: "/auth", replace: true });
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -91,6 +100,14 @@ function ResetPasswordPage() {
         </div>
       ) : (
         <form onSubmit={onSubmit} className="mt-8 flex flex-col gap-3">
+          {account ? (
+            <p className="text-center text-sm text-muted-foreground">
+              New password for {account}.{" "}
+              <button type="button" onClick={notMe} className="underline underline-offset-4">
+                Not me
+              </button>
+            </p>
+          ) : null}
           <label className="flex h-12 items-center gap-2 rounded-2xl border border-border bg-input px-3">
             <Lock className="h-4 w-4 text-muted-foreground" />
             <input
