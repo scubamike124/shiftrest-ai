@@ -138,7 +138,18 @@ const securityHeadersMiddleware = createMiddleware().server(async ({ next, reque
   );
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
   headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  // Auth pages can carry secrets in the query string (token_hash, or credentials from a
+  // pre-hydration native form GET); same-origin subrequests would otherwise send the full URL
+  // as Referer to our own edge/server logs, so send no Referer at all from them.
+  let referrerPolicy = "strict-origin-when-cross-origin";
+  try {
+    const p = new URL(request.url).pathname;
+    if (p === "/auth" || p.startsWith("/auth/") || p === "/reset-password")
+      referrerPolicy = "no-referrer";
+  } catch {
+    /* noop */
+  }
+  headers.set("referrer-policy", referrerPolicy);
   // HSTS only over real HTTPS (never localhost / plain HTTP dev).
   try {
     const url = new URL(request.url);

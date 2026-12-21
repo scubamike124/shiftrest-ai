@@ -27,6 +27,7 @@ import {
   normalizeOtp,
   parseAuthMode,
   RESEND_COOLDOWN_S,
+  scrubCredentialParams,
 } from "@/lib/auth/signup-flow";
 
 const SIGNUP_DOCS = ["terms", "privacy", "disclaimers", "safety", "electronic-consent"];
@@ -178,6 +179,22 @@ function AuthPage() {
     toast.success(message);
     navigate({ to: returnTo as never });
   }
+
+  // If the page was reached through a native GET submit of the form (credentials in the query
+  // string), take them out of the address bar and this history entry as soon as we can.
+  useEffect(() => {
+    const cleaned = scrubCredentialParams(window.location.search);
+    if (cleaned === null) return;
+    try {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${cleaned}${window.location.hash}`,
+      );
+    } catch {
+      /* noop */
+    }
+  }, []);
 
   async function handleEmailSubmit(e: React.FormEvent) {
     e.preventDefault();

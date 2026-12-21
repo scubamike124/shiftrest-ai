@@ -107,6 +107,9 @@ function shouldBypass(url: URL): boolean {
   }
   if (url.pathname.startsWith("/api/")) return true;
   if (url.pathname.startsWith("/auth/")) return true;
+  // /auth with a query string (e.g. a native form GET carrying credentials) must never be
+  // cached: Workbox keys its cache by the full URL.
+  if (url.pathname === "/auth" && url.search !== "") return true;
   if (url.pathname.startsWith("/~oauth")) return true;
   return false;
 }
