@@ -1208,8 +1208,9 @@ test("kill switch: any value other than exactly 1 is off; set => normal path", a
   assert.match(src, /process\.env\.REALTIME_VOICE_ENABLED !== "1"/);
   assert.ok(src.indexOf("REALTIME_VOICE_ENABLED") < src.indexOf("enforceRateLimit("), "checked before rate limit and debit");
   assert.ok(src.indexOf("REALTIME_VOICE_ENABLED") < src.indexOf("startRealtimeSession("));
-  // the client shows a user-safe message and the text coach is untouched
-  assert.match(stripComments(read("src/lib/realtime/useOpenAIRealtime.ts")), /voice_disabled[\s\S]*text coach/);
+  // the client shows a user-safe message (tap-to-talk fallback, see
+  // voice-ptt-fallback.test.mjs) and the text coach is untouched
+  assert.match(stripComments(read("src/lib/realtime/useOpenAIRealtime.ts")), /voice_disabled[\s\S]*LIVE_VOICE_OFF_MESSAGE/);
 });
 
 test("kill switch is OFF by default in the repo (no env file or config sets it)", () => {
