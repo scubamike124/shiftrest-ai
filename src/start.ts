@@ -1,6 +1,7 @@
 import { createStart, createMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
+import { referrerPolicyFor } from "@/lib/auth/url-privacy";
 // Use hardened attacher; the auto-generated one is single-shot and races
 // session hydration on iOS Safari (see auth-attacher.custom.ts).
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher.custom";
@@ -138,7 +139,17 @@ const securityHeadersMiddleware = createMiddleware().server(async ({ next, reque
   );
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
   headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  // Auth pages can carry secrets in the query string (token_hash, or credentials from a
+  // pre-hydration native form GET); same-origin subrequests would otherwise send the full URL
+  // as Referer to our own edge/server logs, so send no Referer at all from them.
+  let referrerPolicy: string = referrerPolicyFor("/");
+  try {
+    const p = new URL(request.url).pathname;
+    referrerPolicy = referrerPolicyFor(p);
+  } catch {
+    /* noop */
+  }
+  headers.set("referrer-policy", referrerPolicy);
   // HSTS only over real HTTPS (never localhost / plain HTTP dev).
   try {
     const url = new URL(request.url);

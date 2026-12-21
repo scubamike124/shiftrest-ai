@@ -29,6 +29,7 @@ import { registerRoute, NavigationRoute } from "workbox-routing";
 import { NetworkFirst, CacheFirst, StaleWhileRevalidate } from "workbox-strategies";
 import { ExpirationPlugin } from "workbox-expiration";
 import { clientsClaim } from "workbox-core";
+import { shouldBypassAuthCache } from "../src/lib/auth/url-privacy";
 
 declare const self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: Array<{ url: string; revision: string | null }>;
@@ -106,7 +107,9 @@ function shouldBypass(url: URL): boolean {
     return !url.pathname.startsWith("/__l5e/assets-v1/");
   }
   if (url.pathname.startsWith("/api/")) return true;
-  if (url.pathname.startsWith("/auth/")) return true;
+  // /auth/* always; /auth only when the query carries email/password (a native form GET):
+  // Workbox keys its cache by the full URL. See src/lib/auth/url-privacy.ts.
+  if (shouldBypassAuthCache(url.pathname, url.search)) return true;
   if (url.pathname.startsWith("/~oauth")) return true;
   return false;
 }

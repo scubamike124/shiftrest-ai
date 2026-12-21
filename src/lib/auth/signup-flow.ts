@@ -170,6 +170,24 @@ export function friendlyAuthError(
   return { kind: "other", message: raw || fallback };
 }
 
+/**
+ * A native GET submit of the sign-in form (before hydration, or with JS off) puts the
+ * credentials in the address bar: /auth?email=...&password=.... Returns the query string to
+ * show instead (e.g. "" or "?mode=signup"), or null when no `password` param is present and
+ * the URL should be left alone. Callers apply it with history.replaceState.
+ */
+export function scrubCredentialParams(search: string): string | null {
+  const params = new URLSearchParams(search);
+  const names = [...params.keys()];
+  if (!names.some((k) => k.toLowerCase() === "password")) return null;
+  for (const k of names) {
+    const lower = k.toLowerCase();
+    if (lower === "password" || lower === "email") params.delete(k);
+  }
+  const rest = params.toString();
+  return rest ? `?${rest}` : "";
+}
+
 /** Digits only: iOS "From Messages/Mail" autofill and pasted codes carry spaces. */
 export function normalizeOtp(raw: string): string {
   return raw.replace(/\D/g, "").slice(0, 10);

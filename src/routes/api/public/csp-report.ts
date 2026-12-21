@@ -12,6 +12,7 @@
 // because bogus POSTs cost only a console line.
 
 import { createFileRoute } from "@tanstack/react-router";
+import { stripQuery } from "@/lib/auth/url-privacy";
 
 interface LegacyReport {
   "csp-report"?: {
@@ -47,11 +48,11 @@ export const Route = createFileRoute("/api/public/csp-report")({
               const parsed = JSON.parse(raw);
               const legacy = (parsed as LegacyReport)["csp-report"];
               if (legacy) {
-                summary = `[csp-ro] directive=${legacy["effective-directive"] ?? legacy["violated-directive"]} blocked=${legacy["blocked-uri"]} on=${legacy["document-uri"]}`;
+                summary = `[csp-ro] directive=${legacy["effective-directive"] ?? legacy["violated-directive"]} blocked=${stripQuery(legacy["blocked-uri"])} on=${stripQuery(legacy["document-uri"])}`;
               } else if (Array.isArray(parsed)) {
                 const first = parsed[0] as ReportsApiEntry | undefined;
                 if (first?.body) {
-                  summary = `[csp-ro] directive=${first.body.effectiveDirective} blocked=${first.body.blockedURL} on=${first.body.documentURL}`;
+                  summary = `[csp-ro] directive=${first.body.effectiveDirective} blocked=${stripQuery(first.body.blockedURL)} on=${stripQuery(first.body.documentURL)}`;
                 }
               }
             } catch {
