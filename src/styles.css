@@ -124,6 +124,20 @@
     max-width: 100%;
     overflow-x: clip;
   }
+  /* Cover the status bar / notch strip. `viewport-fit=cover` lets the page
+     draw under it, so anything that scrolls (or sticks to top: 0) would show
+     through behind the clock. Height is 0 where there is no inset, so desktop
+     and ordinary browsers are unchanged. z-index 49 keeps it above sticky page
+     headers but under dialogs, sheets and the site header (z-50), which pad
+     themselves with the same inset. */
+  .status-bar-scrim {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: env(safe-area-inset-top, 0px);
+    z-index: 49;
+    pointer-events: none;
+    background: var(--color-background);
+  }
   /* Height of the phone bottom navigation while it is on screen, so floating
      banners and toasts can sit above it instead of covering it. */
   :root {

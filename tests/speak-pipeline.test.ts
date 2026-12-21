@@ -399,6 +399,18 @@ describe("speak.ts pipeline wiring", () => {
     for (const g of gaps) expect(Math.abs(g)).toBeLessThan(5);
   });
 
+  test("speakQueued reports whether anything was queued (text that normalizes to nothing never drains)", async () => {
+    beginSpeakTurn();
+    const before = calls.length;
+    expect(speakQueued("##", { preChunked: true })).toBe(false); // markdown-only: normalizes to ""
+    expect(speakQueued("   ", { preChunked: true })).toBe(false);
+    await sleep(80);
+    expect(calls.length).toBe(before); // no request, no queue left behind
+    expect(speakQueued("A real sentence to speak.", { preChunked: true })).toBe(true);
+    await sleep(300);
+    stopSpeaking();
+  });
+
   test("stopSpeaking (barge-in) aborts EVERY in-flight request, silences scheduled clips, caches nothing", async () => {
     latencyMs = 150;
     clipSeconds = 2;

@@ -26,7 +26,17 @@ import { fetchPrefs, savePrefs, type Prefs } from "@/lib/prefs";
 import { type OrbState } from "@/components/PilotOrb";
 import { PilotPortrait, type PortraitState } from "@/components/companion/PilotPortrait";
 import { avatarStateLabel } from "@/components/companion/Avatar";
-import { useMicRecorder } from "@/lib/voice/useMicRecorder";
+import { MIC_START_FAILED_MESSAGE, useMicRecorder, type MicStopMeta } from "@/lib/voice/useMicRecorder";
+import {
+  HandsFreeLoop,
+  classifyCapture,
+  evaluateGate,
+  onSpeechStartedWhileOpen,
+  openCapture,
+  stopAndDiscard,
+  stopMessage,
+} from "@/lib/companion/hands-free-loop";
+import { isQuietModeOn } from "@/lib/quiet-mode";
 import { useOpenAIRealtime } from "@/lib/realtime/useOpenAIRealtime";
 import { isYes, isNo } from "@/lib/voice/companion-sound-bridge";
 import { parseIntent, type Intent } from "@/lib/voice/intent-router";
@@ -230,6 +240,9 @@ function CompanionPage() {
     reserved: micReserved,
     start: micStart,
     stop: micStop,
+    cancel: micCancel,
+    getState: micGetState,
+    error: micError,
     release: micRelease,
   } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000 });
   const [transcribing, setTranscribing] = useState(false);
@@ -589,6 +602,7 @@ function CompanionPage() {
       track({ event: "mic_permission_denied" });
     } else if (micState === "error") {
       track({ event: "mic_error" });
+      toast.error(micError ?? MIC_START_FAILED_MESSAGE);
     }
   }, [micState]);
 
@@ -612,55 +626,233 @@ function CompanionPage() {
       pttGenRef.current += 1;
     };
   }, []);
-  async function transcribeAndSend(blob: Blob | null) {
-    if (!blob || blob.size < 2000) {
-      toast("I didn't hear anything. Tap the mic and try again.");
+  // ── Hands-free conversation ───────────────────────────────────────
+  // After a spoken reply has finished, the mic reopens by itself to listen for
+  // the next utterance. The rules live in lib/companion/hands-free-loop.ts (pure,
+  // unit-tested); this block only connects them to the recorder, the speech
+  // pipeline and the page state. The first start is always a user tap (iOS needs
+  // a gesture); restarts are programmatic and reuse the recorder's live stream.
+  const transcribingRef = useRef(false);
+  const crisisRef = useRef(false);
+  const voiceStatusRef = useRef<"idle" | "speaking" | "failed">("idle");
+  // True from the moment a reply chunk is handed to the speech pipeline until the
+  // pipeline reports the turn ended / skipped. Covers the gap while audio is
+  // still being fetched, when voiceStatus is not "speaking" yet.
+  const speechOutstandingRef = useRef(false);
+  const replyFailedRef = useRef(false);
+  // pttGenRef as it was when the current capture STARTED: a reset in between drops the audio.
+  const captureGenRef = useRef(0);
+  const speakSeqRef = useRef(0);
+  const micApiRef = useRef({ start: micStart, cancel: micCancel, getState: micGetState });
+  const handleCaptureRef = useRef<(blob: Blob | null, meta: MicStopMeta) => void>(() => {});
+  const [handsFreeActive, setHandsFreeActive] = useState(false);
+  const loopRef = useRef<HandsFreeLoop | null>(null);
+  if (loopRef.current === null) {
+    loopRef.current = new HandsFreeLoop({
+      timers: {
+        set: (fn, ms) => setTimeout(fn, ms),
+        clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      },
+      now: () => Date.now(),
+      gate: () =>
+        evaluateGate({
+          visible: typeof document === "undefined" || document.visibilityState === "visible",
+          consentGranted: getAIConsentState().status === "granted",
+          crisisCard: crisisRef.current,
+          repliesAudible: repliesAudibleNow(),
+          speaking: voiceStatusRef.current === "speaking" || speechOutstandingRef.current,
+          sending: sendingRef.current,
+          transcribing: transcribingRef.current,
+          micBusy: ["requesting", "listening", "encoding"].includes(micApiRef.current.getState()),
+        }),
+      // If the loop stops while the recorder is still opening, openCapture closes it again.
+      listen: () => {
+        captureGenRef.current = pttGenRef.current;
+        return openCapture(loopRef.current!, micApiRef.current, (blob, meta) =>
+          handleCaptureRef.current(blob, meta),
+        );
+      },
+      onStop: (reason) => {
+        setHandsFreeActive(false);
+        // A tap on the mic finishes (and sends) the open capture; every other
+        // stop throws it away.
+        if (reason !== "user") micApiRef.current.cancel();
+        const msg = stopMessage(reason);
+        if (msg) toast(msg);
+      },
+    });
+  }
+  function repliesAudibleNow(): boolean {
+    const p = loadLocalPrefs();
+    return p.voiceRepliesEnabled && !inQuietHours(p.quietHours) && !isQuietModeOn();
+  }
+  useEffect(() => {
+    transcribingRef.current = transcribing;
+    crisisRef.current = crisisCard;
+    voiceStatusRef.current = voiceStatus;
+    micApiRef.current = { start: micStart, cancel: micCancel, getState: micGetState };
+    handleCaptureRef.current = onCapture;
+  });
+  useEffect(() => {
+    const loop = loopRef.current;
+    if (!loop || typeof window === "undefined") return;
+    const finished = () => {
+      speechOutstandingRef.current = false;
+      loop.speechFinished();
+    };
+    const onStatus = (e: Event) => {
+      const d = (e as CustomEvent<{ status: string; reason?: string }>).detail;
+      if (d?.status === "started") {
+        // Other speech (greeting, narration, replay) must never be recorded as the user.
+        const inSession = loop.active;
+        if (onSpeechStartedWhileOpen(loop, micApiRef.current) && !inSession) {
+          toast("Paused while I was speaking. Tap to talk again.");
+        }
+      } else if (d?.status === "failed") {
+        // Reply audio could not be played: do not keep a hot mic open around silence.
+        if (loop.active) loop.stop("error");
+      } else if (d?.status === "skipped") {
+        const muted = d.reason === "disabled" || d.reason === "quiet_hours";
+        if (muted && loop.active) loop.stop("muted");
+        else finished();
+      } else if (d?.status === "ended") {
+        finished();
+      }
+    };
+    const onHidden = () => {
+      // Also closes a plain tap-to-talk capture: nothing is recorded or uploaded in the background.
+      if (document.visibilityState === "hidden") stopAndDiscard(loop, micApiRef.current, "hidden");
+    };
+    const onPageHide = () => stopAndDiscard(loop, micApiRef.current, "hidden");
+    window.addEventListener("companion:turn-ended", finished);
+    window.addEventListener("companion:voice-status", onStatus);
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("companion:turn-ended", finished);
+      window.removeEventListener("companion:voice-status", onStatus);
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+      loop.stop("unmount");
+    };
+  }, []);
+  // The crisis card always ends hands-free listening, immediately.
+  useEffect(() => {
+    if (crisisCard) loopRef.current?.stop("crisis");
+  }, [crisisCard]);
+  // Turning the toggle off ends a running session.
+  useEffect(() => {
+    if (!localPrefs.handsFreeEnabled && loopRef.current?.active) {
+      stopAndDiscard(loopRef.current, micApiRef.current);
+    }
+  }, [localPrefs.handsFreeEnabled]);
+
+  /** A capture ended (silence cut-off, max length, or the user tapped stop). */
+  function onCapture(blob: Blob | null, meta: MicStopMeta) {
+    const loop = loopRef.current;
+    loop?.captureClosed(); // the mic is closed: the listen watchdog ends here
+    const gen = captureGenRef.current;
+    if (gen !== pttGenRef.current) return; // the conversation was reset while recording
+    if (loop?.active) {
+      // Hands-free: a capture with no voice is not worth a transcription call.
+      if (!meta.heardVoice || !blob || blob.size < 2000) {
+        loop.captureEnded(classifyCapture(false, null));
+        return;
+      }
+      void transcribeAndSend(blob, true, gen);
       return;
     }
-    const gen = pttGenRef.current;
+    void transcribeAndSend(blob, false, gen);
+  }
+
+  async function transcribeAndSend(blob: Blob | null, inLoop = false, gen = pttGenRef.current) {
+    const loop = loopRef.current;
+    const silence = () => {
+      if (!inLoop) toast("I didn't hear anything. Tap the mic and try again.");
+      else if (loop?.active) loop.captureEnded("silence");
+    };
+    const failed = () => {
+      if (inLoop && loop?.active) loop.stop("error");
+    };
+    if (!blob || blob.size < 2000) {
+      silence();
+      return;
+    }
     setTranscribing(true);
+    // A call that outlived a reset / Stop / unmount must not touch the loop, toasts or state.
+    const stale = () => gen !== pttGenRef.current;
     try {
       const form = new FormData();
       form.append("file", blob, "voice.wav");
       form.append("language", "en");
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
+      if (stale()) return;
       const res = await aiFetch("/api/stt", {
         method: "POST",
         body: form,
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
+      if (stale()) return;
       if (!res.ok) {
         const refusal = await readAIRefusal(res);
+        if (stale()) return;
         if (refusal) {
           toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
         } else {
           toast.error("I couldn't understand that. You can type your message instead.");
         }
+        failed();
         return;
       }
       const { text } = (await res.json()) as { text?: string };
+      if (stale()) return; // page left or conversation reset
       const heard = (text ?? "").trim();
-      if (!heard) {
-        toast("I didn't hear anything. Tap the mic and try again.");
+      if (classifyCapture(true, heard) === "silence") {
+        silence();
         return;
       }
-      if (gen !== pttGenRef.current) return; // page left or conversation reset
       if (sendingRef.current) {
         // A reply is still streaming: never drop what the user said.
         setInput(heard);
         toast("A reply is still in progress. Your words are in the message box.");
+        failed();
         return;
       }
+      // Never auto-listen around a crisis message, even before the card renders.
+      if (inLoop && loop?.active && hasCrisisCue(heard)) loop.stop("crisis");
       lastTurnViaVoiceRef.current = true;
+      const counted = inLoop && loop?.active;
+      if (counted) loop.captureEnded("speech");
+      replyFailedRef.current = false;
       await handleSendRef.current(undefined, heard);
+      if (counted && loop.active) loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current);
     } catch {
+      if (stale()) return;
       toast.error("I couldn't understand that. You can type your message instead.");
+      failed();
     } finally {
-      setTranscribing(false);
+      // A stale call must not flip the flag of a newer transcription (reset/Stop already cleared it).
+      if (!stale()) setTranscribing(false);
     }
   }
   async function handlePushToTalk() {
+    const loop = loopRef.current;
+    if (loop?.active) {
+      // A tap ends hands-free. If the mic is open, what was said so far is sent.
+      loop.stop("user");
+      if (micApiRef.current.getState() === "listening") {
+        await micStop();
+      } else {
+        micApiRef.current.cancel(); // also aborts a mic that is still opening
+        try {
+          stopSpeaking();
+        } catch {
+          /* noop */
+        }
+      }
+      return;
+    }
     if (micState === "listening") {
       // Stopping runs the onStop callback registered at start.
       await micStop();
@@ -685,13 +877,26 @@ function CompanionPage() {
     }
     prepareVoicePlayback();
     emitDebug("mic-start", "tap-to-talk");
-    await micStart((blob) => {
-      void transcribeAndSend(blob);
-    });
+    let handsFree = localPrefs.handsFreeEnabled;
+    if (handsFree && !repliesAudibleNow()) {
+      toast(stopMessage("muted") ?? "");
+      handsFree = false;
+    }
+    if (handsFree && loop) {
+      loop.start();
+      setHandsFreeActive(true);
+    }
+    captureGenRef.current = pttGenRef.current;
+    await micStart((blob, meta) => handleCaptureRef.current(blob, meta));
+    if (handsFree && loop?.active) {
+      // The mic would not open (blocked or failed): the banner explains, no loop.
+      if (micGetState() !== "listening") loop.stop("user");
+      else loop.markListening();
+    }
   }
 
   async function handleMicTap() {
-    if (rt.voiceUnavailable) {
+    if (rt.voiceUnavailable || localPrefs.handsFreeEnabled || loopRef.current?.active) {
       await handlePushToTalk();
       return;
     }
@@ -734,7 +939,11 @@ function CompanionPage() {
   // Slice 10 — assistant TTS helper. Delegates to the centralized speak()
   // gate which enforces voice prefs, quiet hours, and cancel-prior policy.
   async function speakIfEnabled(text: string) {
+    const seq = ++speakSeqRef.current;
+    speechOutstandingRef.current = true;
     await speak(text, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
+    // speak() resolved: nothing of THIS call is left (a newer call owns the flag now).
+    if (seq === speakSeqRef.current) speechOutstandingRef.current = false;
   }
 
   /** Phase D — replay an assistant message via the existing speak() gate. */
@@ -977,6 +1186,7 @@ function CompanionPage() {
               "I need your signed-in session before I can reach the AI backend. Please sign in again, then try once more.",
           },
         ]);
+        replyFailedRef.current = true;
         track({ event: "voice_turn_failed", stage: "auth" });
         return;
       }
@@ -1016,6 +1226,7 @@ function CompanionPage() {
         // iPhone app (Guideline 3.1.1). Both rules live in toastAIRefusal.
         toastAIRefusal(refusal, "Companion is unavailable");
         setMessages([...baseMessages, { role: "assistant", content: fallback }]);
+        replyFailedRef.current = true;
         track({ event: "voice_turn_failed", stage: "ai" });
         return;
       }
@@ -1036,12 +1247,17 @@ function CompanionPage() {
         for (const c of chunks) {
           const segment = bulletsToProse(c.text).trim();
           if (segment) {
-            speakQueued(segment, {
-              voice: prefs?.voiceId ?? null,
-              source: "assistant_reply",
-              preChunked: true,
-              pauseAfterMs: c.pauseAfterMs,
-            });
+            // Only a chunk that was really queued will ever report "turn ended".
+            if (
+              speakQueued(segment, {
+                voice: prefs?.voiceId ?? null,
+                source: "assistant_reply",
+                preChunked: true,
+                pauseAfterMs: c.pauseAfterMs,
+              })
+            ) {
+              speechOutstandingRef.current = true;
+            }
           }
         }
       };
@@ -1095,6 +1311,7 @@ function CompanionPage() {
               "I heard you, but the connection dropped before I could answer. Try again in a moment or type below.",
           },
         ]);
+        replyFailedRef.current = true;
         track({ event: "voice_turn_failed", stage: "ai" });
       }
     } finally {
@@ -1104,12 +1321,16 @@ function CompanionPage() {
   }
 
   function handleStop() {
+    if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
+    pttGenRef.current += 1; // a transcript still in flight is dropped, not sent and spoken
+    setTranscribing(false);
     abortRef.current?.abort();
     stopSpeaking();
     setSending(false);
   }
 
   function handleHardReset() {
+    if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
     pttGenRef.current += 1;
     abortRef.current?.abort();
     stopSpeaking();
@@ -1283,6 +1504,16 @@ function CompanionPage() {
                       />
                     </div>
                     <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="va-hands-free" className="text-sm">
+                        Hands-free conversation
+                      </Label>
+                      <Switch
+                        id="va-hands-free"
+                        checked={localPrefs.handsFreeEnabled}
+                        onCheckedChange={(v) => updateLocal({ handsFreeEnabled: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
                       <Label htmlFor="va-actions" className="text-sm">
                         Action suggestions
                       </Label>
@@ -1422,6 +1653,10 @@ function CompanionPage() {
             type="button"
             onClick={() => {
               emitDebug("tap", `mic=${micState}`);
+              if (loopRef.current?.active) {
+                void handlePushToTalk(); // a tap ends hands-free
+                return;
+              }
               if (sending) return;
               if (!localPrefs.voiceInputEnabled || micState === "denied") {
                 track({ event: "avatar_tap_to_talk", result: "fallback" });
@@ -1633,7 +1868,7 @@ function CompanionPage() {
         )}
 
         {companionOn && messages.length >= 2 && messages.length <= 6 && (
-          <div className="sticky top-0 z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
+          <div className="sticky top-[env(safe-area-inset-top,0px)] z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
             <CompanionQuickGrid
               compact
               disabled={sending}
@@ -1693,6 +1928,44 @@ function CompanionPage() {
           </div>
         ))}
       </div>
+
+      {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
+      {localPrefs.voiceInputEnabled && (
+        <div className="mt-2 flex flex-col items-center gap-1 text-xs text-muted-foreground">
+          {handsFreeActive ? (
+            <div className="flex items-center gap-2" role="status" aria-live="polite">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/70" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+              <span className="font-medium text-foreground/90">Hands-free is on</span>
+              <button
+                type="button"
+                onClick={() => void handlePushToTalk()}
+                className="rounded-full border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                aria-label="Stop hands-free conversation"
+              >
+                Stop
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Switch
+                id="hands-free-toggle"
+                checked={localPrefs.handsFreeEnabled}
+                onCheckedChange={(v) => updateLocal({ handsFreeEnabled: v })}
+                aria-label="Hands-free conversation"
+              />
+              <Label htmlFor="hands-free-toggle" className="text-xs">
+                Hands-free
+              </Label>
+            </div>
+          )}
+          {localPrefs.handsFreeEnabled && !handsFreeActive && (
+            <p className="text-[11px]">Tap the mic once. I'll listen again after each reply.</p>
+          )}
+        </div>
+      )}
 
       {/* Voice-replies status badge */}
       {companionOn && (

@@ -49,6 +49,21 @@ const sheetVariants = cva(
   },
 );
 
+const INSET_EDGE = "solid transparent";
+/** Safe-area inset for the screen edges a sheet touches (0px where there is none). */
+export function sheetInsetStyle(side: "top" | "bottom" | "left" | "right" | null | undefined): React.CSSProperties {
+  const top = `env(safe-area-inset-top, 0px) ${INSET_EDGE}`;
+  const bottom = `env(safe-area-inset-bottom, 0px) ${INSET_EDGE}`;
+  switch (side) {
+    case "top":
+      return { borderTop: top };
+    case "bottom":
+      return { borderBottom: bottom };
+    default:
+      return { borderTop: top, borderBottom: bottom };
+  }
+}
+
 interface SheetContentProps
   extends
     React.ComponentPropsWithoutRef<typeof SheetPrimitive.Content>,
@@ -57,10 +72,18 @@ interface SheetContentProps
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, ...props }, ref) => (
+>(({ side = "right", className, children, style, ...props }, ref) => (
   <SheetPortal>
     <SheetOverlay />
-    <SheetPrimitive.Content ref={ref} className={cn(sheetVariants({ side }), className)} {...props}>
+    <SheetPrimitive.Content
+      ref={ref}
+      className={cn(sheetVariants({ side }), className)}
+      // The notch / home-indicator inset is an inline transparent border, not padding:
+      // callers routinely override padding (`p-0`, `pt-6 pb-8`) and tailwind-merge would
+      // drop a padding-based inset. The sheet's own background still paints under it.
+      style={{ ...style, ...sheetInsetStyle(side) }}
+      {...props}
+    >
       <SheetPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background cursor-pointer transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
         <X className="h-4 w-4" />
         <span className="sr-only">Close</span>

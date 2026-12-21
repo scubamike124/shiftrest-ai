@@ -199,7 +199,7 @@ function MorningSettings() {
         </div>
       </Card>
 
-      <div className="sticky bottom-3 z-10 flex justify-end">
+      <div className="sticky bottom-[calc(0.75rem+var(--app-bottom-nav,0px)+env(safe-area-inset-bottom,0px))] z-10 flex justify-end">
         <Button onClick={onSave} disabled={!dirty || saving}>
           {saving ? "Saving…" : "Save changes"}
         </Button>

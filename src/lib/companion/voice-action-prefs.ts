@@ -15,6 +15,11 @@ export type CompanionLocalPrefs = {
   quietHours: QuietHours;
   /** Pass 6 — Sleep Companion Mode (warmer aura, slower breath, hushed voice). */
   companionMode: CompanionMode;
+  /**
+   * Hands-free conversation: after each spoken reply the mic reopens to listen for
+   * the next utterance. OFF by default; a tap on the mic always starts a session.
+   */
+  handsFreeEnabled: boolean;
 };
 
 export const DEFAULT_LOCAL_PREFS: CompanionLocalPrefs = {
@@ -24,6 +29,7 @@ export const DEFAULT_LOCAL_PREFS: CompanionLocalPrefs = {
   requireActionConfirmation: true,
   quietHours: null,
   companionMode: "normal",
+  handsFreeEnabled: false,
 };
 
 const KEY = "restpilot.companion.localprefs.v1";

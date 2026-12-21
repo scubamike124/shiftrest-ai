@@ -13,9 +13,9 @@
     "typecheck": "tsc --noEmit",
     "test:voice": "bun test tests/voice-fallback.test.ts",
     "test:speech": "node --experimental-strip-types tests/speech-gapless.test.mjs && bun test tests/speak-pipeline.test.ts",
-    "test:companion-voice": "bun test tests/voice-fallback.test.ts && npm run test:speech",
+    "test:companion-voice": "bun test tests/voice-fallback.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts && npm run test:speech",
     "test:signup": "bun test tests/signup-flow.test.ts",
-    "test": "node --test tests/*.test.mjs && bun test tests/voice-fallback.test.ts && bun test tests/speak-pipeline.test.ts && bun test tests/signup-flow.test.ts"
+    "test": "node --test tests/*.test.mjs && bun test tests/voice-fallback.test.ts && bun test tests/speak-pipeline.test.ts && bun test tests/signup-flow.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts"
   },
   "dependencies": {
     "@fontsource/instrument-serif": "^5.2.8",
