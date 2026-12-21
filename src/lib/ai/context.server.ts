@@ -246,67 +246,90 @@ export async function buildSystemPrompt(opts: {
 
   const isVoiceCoach = surface === "voice" && opts.intent === "coach";
 
-  if (opts.userId && opts.profile.memoryEnabled) {
-    const mems = await fetchRelevantMemories(
-      opts.admin,
-      opts.userId,
-      isVoiceCoach ? 5 : opts.intent === "coach" ? 25 : 12,
-      opts.intent ?? "coach",
-    );
-    prompt += formatMemoryBlock(mems);
-  }
+  // Every context read below is independent of the others, so they run
+  // together (they used to run one after another: 4 to 6 serial database round
+  // trips before the first word of a spoken reply). Blocks are appended in the
+  // same order as before, so the prompt text is unchanged, and each read keeps
+  // its own failure handling: a failed block is left out, never fatal.
+  const userId = opts.userId;
+  const memoriesP: Promise<string> =
+    userId && opts.profile.memoryEnabled
+      ? fetchRelevantMemories(
+          opts.admin,
+          userId,
+          isVoiceCoach ? 5 : opts.intent === "coach" ? 25 : 12,
+          opts.intent ?? "coach",
+        )
+          .then(formatMemoryBlock)
+          .catch((e) => {
+            console.warn("context memory block failed", e);
+            return "";
+          })
+      : Promise.resolve("");
 
-  if (opts.userId && !isVoiceCoach) {
-    try {
-      const [patterns, feedback, prev] = await Promise.all([
-        fetchActivePatterns(opts.admin, opts.userId, 5),
-        fetchFeedbackSummary(opts.admin, opts.userId),
-        opts.intent
-          ? fetchPreviousRecommendation(opts.admin, opts.userId, opts.intent)
-          : Promise.resolve(null),
-      ]);
-      prompt += formatPatternBlock(patterns);
-      prompt += formatFeedbackBlock(feedback);
-      prompt += formatPreviousBlock(prev);
-    } catch (e) {
-      console.warn("context predictive blocks failed", e);
-    }
-  } else if (opts.userId && isVoiceCoach) {
-    // Voice surface: keep only top patterns at high severity, compact line.
-    try {
-      const patterns = await fetchActivePatterns(opts.admin, opts.userId, 3);
-      const hot = patterns.filter((p) => p.severity >= 3);
-      if (hot.length) {
-        prompt += `\n\nActive issues you've noticed: ${hot
-          .map((p) => PATTERN_LABEL[p.pattern_key] ?? p.pattern_key)
-          .join("; ")}.`;
-      }
-    } catch {
-      /* ignore */
-    }
-  }
+  const predictiveP: Promise<string> = !userId
+    ? Promise.resolve("")
+    : !isVoiceCoach
+      ? Promise.all([
+          fetchActivePatterns(opts.admin, userId, 5),
+          fetchFeedbackSummary(opts.admin, userId),
+          opts.intent
+            ? fetchPreviousRecommendation(opts.admin, userId, opts.intent)
+            : Promise.resolve(null),
+        ])
+          .then(
+            ([patterns, feedback, prev]) =>
+              formatPatternBlock(patterns) +
+              formatFeedbackBlock(feedback) +
+              formatPreviousBlock(prev),
+          )
+          .catch((e) => {
+            console.warn("context predictive blocks failed", e);
+            return "";
+          })
+      : // Voice surface: keep only top patterns at high severity, compact line.
+        fetchActivePatterns(opts.admin, userId, 3)
+          .then((patterns) => {
+            const hot = patterns.filter((p) => p.severity >= 3);
+            return hot.length
+              ? `\n\nActive issues you've noticed: ${hot
+                  .map((p) => PATTERN_LABEL[p.pattern_key] ?? p.pattern_key)
+                  .join("; ")}.`
+              : "";
+          })
+          .catch(() => "");
 
-  if (opts.userId && !isVoiceCoach) {
-    try {
-      prompt += await formatTzBlock(opts.admin, opts.userId);
-    } catch (e) {
-      console.warn("context tz block failed", e);
-    }
-  }
+  const tzP: Promise<string> =
+    userId && !isVoiceCoach
+      ? formatTzBlock(opts.admin, userId).catch((e) => {
+          console.warn("context tz block failed", e);
+          return "";
+        })
+      : Promise.resolve("");
 
   // PERSONAL SIGNALS — real-time facts (sleep goal, last night, sleep debt,
   // HRV, next shift, local clock). Injected for every coach turn on both
   // voice and text so the model can answer specifically.
-  if (opts.userId && opts.intent === "coach") {
-    try {
-      const { fetchPersonalSignals, formatSignalsBlock } =
-        await import("@/lib/ai/personal-signals.server");
-      const lines = await fetchPersonalSignals(opts.admin, opts.userId);
-      prompt += formatSignalsBlock(lines, opts.intentHint);
-    } catch (e) {
-      console.warn("context signals block failed", e);
-    }
-  }
+  const signalsP: Promise<string> =
+    userId && opts.intent === "coach"
+      ? import("@/lib/ai/personal-signals.server")
+          .then(async ({ fetchPersonalSignals, formatSignalsBlock }) => {
+            const lines = await fetchPersonalSignals(opts.admin, userId);
+            return formatSignalsBlock(lines, opts.intentHint);
+          })
+          .catch((e) => {
+            console.warn("context signals block failed", e);
+            return "";
+          })
+      : Promise.resolve("");
+
+  const [memoryBlock, predictiveBlock, tzBlock, signalsBlock] = await Promise.all([
+    memoriesP,
+    predictiveP,
+    tzP,
+    signalsP,
+  ]);
+  prompt += memoryBlock + predictiveBlock + tzBlock + signalsBlock;
 
   const liveContext = formatLiveContext(opts.liveContext);
   if (liveContext) {

@@ -101,12 +101,31 @@ export async function chatJSON(opts: {
   };
 }
 
-/** Streaming SSE passthrough. Returns the upstream Response for piping. */
+/**
+ * Set once a gateway answer showed it does not take `reasoning_effort`: it is
+ * not sent again by this server instance (a rejected optional field must not
+ * cost every spoken turn an extra round trip).
+ */
+let reasoningEffortRejected = false;
+/** Test hook. */
+export function resetReasoningEffortLatch(): void {
+  reasoningEffortRejected = false;
+}
+
+/**
+ * Streaming SSE passthrough. Returns the upstream Response for piping.
+ *
+ * `reasoningEffort` asks a thinking model to think less before it speaks: a
+ * spoken 1-2 sentence answer does not need a long hidden deliberation, and the
+ * first word cannot start before it ends. It is an optional hint: a gateway
+ * that rejects it (or any other optional field) is retried once without them.
+ */
 export async function chatStream(opts: {
   model?: string;
   messages: ChatMsg[];
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: "low";
 }): Promise<Response> {
   const body: Record<string, unknown> = {
     model: opts.model ?? DEFAULT_CHAT_MODEL,
@@ -115,20 +134,28 @@ export async function chatStream(opts: {
     ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
     stream: true,
   };
+  const withReasoning = opts.reasoningEffort !== undefined && !reasoningEffortRejected;
   try {
     // OpenAI-compatible: ask for a final usage frame so the turn is logged
     // with the provider's numbers. Streams only; chatJSON already returns usage.
-    return await gatewayFetch({ ...body, stream_options: { include_usage: true } });
+    return await gatewayFetch({
+      ...body,
+      stream_options: { include_usage: true },
+      ...(withReasoning ? { reasoning_effort: opts.reasoningEffort } : {}),
+    });
   } catch (e) {
-    // A gateway that rejects stream_options must not break every reply. Only a
-    // 400/422 answer (no stream body was returned, so nothing was delivered and
-    // the rejected request was never answered) is retried, once, without it.
-    // Usage for that turn then comes from the route's estimate.
+    // A gateway that rejects stream_options (or reasoning_effort) must not break
+    // every reply. Only a 400/422 answer (no stream body was returned, so nothing
+    // was delivered and the rejected request was never answered) is retried,
+    // once, without the optional fields. Usage for that turn then comes from the
+    // route's estimate.
     if (e instanceof AIError && e.upstream && (e.status === 400 || e.status === 422)) {
       console.warn(
-        `[ai-gateway] ${e.status} on stream_options.include_usage; retrying once without it`,
+        `[ai-gateway] ${e.status} on optional stream fields; retrying once without them`,
       );
-      return gatewayFetch(body);
+      const res = await gatewayFetch(body);
+      if (withReasoning) reasoningEffortRejected = true;
+      return res;
     }
     throw e;
   }

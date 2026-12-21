@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { encodeWav } from "./wav-encoder";
+import { ENDPOINT_DEFAULTS, Endpointer, trimToSpeech, type EndReason } from "./endpointing";
+import { voiceTiming } from "../companion/voice-timing";
 
 export type MicState = "idle" | "requesting" | "listening" | "encoding" | "denied" | "error";
 
 /** Longest start() waits for a suspended / interrupted AudioContext to resume. */
 export const RESUME_TIMEOUT_MS = 2000;
+const defaultNow = () => performance.now();
 export const MIC_START_FAILED_MESSAGE = "Couldn't start the microphone. Tap to try again.";
 
-/** Passed to the stop callback: whether any voice was heard while recording. */
-export type MicStopMeta = { heardVoice: boolean };
+/**
+ * Passed to the stop callback: whether any voice was heard while recording, and
+ * why the recording ended ("manual" = the user tapped stop).
+ */
+export type MicStopMeta = { heardVoice: boolean; reason?: EndReason | "manual" };
 
 type Options = {
+  /** Upper bound of the quiet window that ends a recording (the window itself adapts, see endpointing.ts). */
   silenceMs?: number;
   silenceThreshold?: number;
   noSpeechMs?: number;
   maxMs?: number;
+  /** Monotonic clock in ms (tests). */
+  now?: () => number;
 };
 
 /**
@@ -33,6 +42,7 @@ type Options = {
  */
 export function useMicRecorder(opts: Options = {}) {
   const { silenceMs = 1400, silenceThreshold = 0.012, noSpeechMs = 8_000, maxMs = 30_000 } = opts;
+  const nowFn = opts.now ?? defaultNow;
   const [state, setState] = useState<MicState>("idle");
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -53,9 +63,9 @@ export function useMicRecorder(opts: Options = {}) {
   const procRef = useRef<ScriptProcessorNode | null>(null);
   const srcRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const chunksRef = useRef<Float32Array[]>([]);
-  const lastVoiceRef = useRef<number>(0);
+  // Parallel to chunksRef: was that block voiced (used to trim silence before upload).
+  const voicedRef = useRef<boolean[]>([]);
   const hasVoiceRef = useRef(false);
-  const startedRef = useRef<number>(0);
   const onStopRef = useRef<((blob: Blob | null, meta: MicStopMeta) => void) | null>(null);
 
   const setMicState = useCallback((next: MicState) => {
@@ -86,6 +96,7 @@ export function useMicRecorder(opts: Options = {}) {
     if (stateRef.current === "requesting" || stateRef.current === "listening") {
       onStopRef.current = null;
       chunksRef.current = [];
+      voicedRef.current = [];
       setMicState("idle");
       setLevel(0);
     }
@@ -102,24 +113,40 @@ export function useMicRecorder(opts: Options = {}) {
     const ctx = ctxRef.current;
     const rate = ctx?.sampleRate ?? 48000;
     const all = chunksRef.current;
+    const flags = voicedRef.current;
     chunksRef.current = [];
+    voicedRef.current = [];
     pauseGraph();
     if (!all.length) return null;
-    const blob = encodeWav(all, rate, 16000);
+    // Silence before the first and after the last word is not uploaded.
+    const blob = encodeWav(trimToSpeech(all, flags, rate), rate, 16000);
     return blob.size > 2048 ? blob : null;
   }, [pauseGraph]);
+
+  /** Timing marks for a recording that ended with speech (numbers only, see voice-timing.ts). */
+  const noteStop = useCallback(
+    (reason: EndReason | "manual", speechEndAt: number, stoppedAt: number) => {
+      if (!hasVoiceRef.current) return;
+      voiceTiming.beginTurn("tap", speechEndAt);
+      voiceTiming.annotate({ endReason: reason });
+      voiceTiming.mark("recorder_stopped", Math.max(speechEndAt, stoppedAt));
+    },
+    [],
+  );
 
   const stop = useCallback(async (): Promise<Blob | null> => {
     if (stateRef.current !== "listening") return null;
     setMicState("encoding");
+    const tapAt = nowFn();
     const blob = finalize();
+    noteStop("manual", tapAt, nowFn());
     setMicState("idle");
     setLevel(0);
     const cb = onStopRef.current;
     onStopRef.current = null;
-    if (cb) cb(blob, { heardVoice: hasVoiceRef.current });
+    if (cb) cb(blob, { heardVoice: hasVoiceRef.current, reason: "manual" });
     return blob;
-  }, [finalize, setMicState]);
+  }, [finalize, setMicState, noteStop, nowFn]);
 
   /**
    * Stop recording, or abort a start that is still "requesting", and throw the
@@ -130,6 +157,7 @@ export function useMicRecorder(opts: Options = {}) {
     genRef.current += 1;
     onStopRef.current = null;
     chunksRef.current = [];
+    voicedRef.current = [];
     pauseGraph();
     setMicState("idle");
     setLevel(0);
@@ -252,8 +280,17 @@ export function useMicRecorder(opts: Options = {}) {
         procRef.current = proc;
 
         chunksRef.current = [];
-        startedRef.current = performance.now();
-        lastVoiceRef.current = performance.now();
+        voicedRef.current = [];
+        const ep = new Endpointer(
+          {
+            ...ENDPOINT_DEFAULTS,
+            silenceMs,
+            threshold: silenceThreshold,
+            noSpeechMs,
+            maxMs,
+          },
+          nowFn(),
+        );
         hasVoiceRef.current = false;
         onStopRef.current = onAutoStop ?? null;
 
@@ -268,24 +305,20 @@ export function useMicRecorder(opts: Options = {}) {
           const rms = Math.sqrt(sum / copy.length);
           setLevel(rms);
 
-          const now = performance.now();
-          if (rms > silenceThreshold) {
-            hasVoiceRef.current = true;
-            lastVoiceRef.current = now;
-          }
-          const elapsed = now - startedRef.current;
-          const sinceVoice = now - lastVoiceRef.current;
-          if (
-            (hasVoiceRef.current && elapsed > 600 && sinceVoice > silenceMs) ||
-            (!hasVoiceRef.current && elapsed > noSpeechMs) ||
-            elapsed > maxMs
-          ) {
+          const now = nowFn();
+          const r = ep.push(rms, now);
+          voicedRef.current.push(r.voiced);
+          hasVoiceRef.current = ep.hasVoice;
+          if (r.end) {
+            // The user stopped talking at the last voiced block, not now.
+            const speechEndAt = r.end === "silence" ? ep.lastVoiceAt : now;
             const blob = finalize();
+            noteStop(r.end, speechEndAt, nowFn());
             setMicState("idle");
             setLevel(0);
             const cb = onStopRef.current;
             onStopRef.current = null;
-            if (cb) cb(blob, { heardVoice: hasVoiceRef.current });
+            if (cb) cb(blob, { heardVoice: hasVoiceRef.current, reason: r.end });
           }
         };
 
@@ -311,7 +344,7 @@ export function useMicRecorder(opts: Options = {}) {
         }
       }
     },
-    [silenceMs, silenceThreshold, noSpeechMs, maxMs, finalize, pauseGraph, abandon, ensureStream, ensureContext, setMicState],
+    [silenceMs, silenceThreshold, noSpeechMs, maxMs, nowFn, finalize, noteStop, pauseGraph, abandon, ensureStream, ensureContext, setMicState],
   );
 
   return { state, level, error, reserved, start, stop, cancel, getState, release };

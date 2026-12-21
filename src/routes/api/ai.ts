@@ -430,6 +430,8 @@ export const Route = createFileRoute("/api/ai")({
               model: DEFAULT_CHAT_MODEL,
               messages: [{ role: "system", content: systemWithTime }, ...trimmed],
               maxTokens: isVoice && !body.expand ? 180 : undefined,
+              // A spoken short answer should not wait for a long hidden deliberation.
+              reasoningEffort: isVoice && !body.expand ? "low" : undefined,
             });
 
             // Pipe upstream through a TransformStream so logging + memory

@@ -103,6 +103,9 @@ import {
 } from "@/components/companion/CompanionQuickGrid";
 
 import { DebugHUD } from "@/components/companion/DebugHUD";
+import { VoiceTimingReadout } from "@/components/companion/VoiceTimingReadout";
+import { useVoiceDebug } from "@/components/companion/useVoiceDebug";
+import { markVoice, voiceTiming } from "@/lib/companion/voice-timing";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { useIsNativeApp } from "@/lib/native-app";
@@ -268,9 +271,12 @@ function CompanionPage() {
   const listRef = useRef<HTMLDivElement | null>(null);
 
   // Mic for voice input → fills the composer.
-  // silenceMs widened from 1000 → 2200: natural mid-sentence pauses on iPhone
-  // Safari often exceed 1s, which previously cut users off. noSpeechMs raised
-  // to 10s so cold-start "thinking before speaking" isn't dropped as empty.
+  // silenceMs (2200) is the UPPER BOUND of the quiet window: natural mid-sentence
+  // pauses on iPhone Safari often exceed 1s, which once cut users off. The window
+  // itself adapts (about 1.2 s after a normal utterance, 1.6 s after a very short
+  // one, longer for a speaker who pauses; see lib/voice/endpointing.ts), so a
+  // reply no longer waits a flat 2.2 s after the last word (issue #108).
+  // noSpeechMs raised to 10s so cold-start "thinking before speaking" isn't dropped as empty.
   const {
     state: micState,
     level,
@@ -634,6 +640,8 @@ function CompanionPage() {
   // Mic-permission banner state — surfaces a clear message instead of a
   // silent dead-tap when the user has blocked the microphone.
   const [micBannerDismissed, setMicBannerDismissed] = useState(false);
+  // Hidden on-device timing readout (?voiceDebug=1 or a long press on the status line).
+  const voiceDebug = useVoiceDebug();
   useEffect(() => {
     if (micState === "denied") {
       track({ event: "mic_permission_denied" });
@@ -790,6 +798,7 @@ function CompanionPage() {
     loop?.captureClosed(); // the mic is closed: the listen watchdog ends here
     const gen = captureGenRef.current;
     if (gen !== pttGenRef.current) return; // the conversation was reset while recording
+    voiceTiming.annotate({ kind: loop?.active ? "hands_free" : "tap" });
     if (loop?.active) {
       // Hands-free: a capture with no voice is not worth a transcription call.
       if (!meta.heardVoice || !blob || blob.size < 2000) {
@@ -818,6 +827,7 @@ function CompanionPage() {
     setTranscribing(true);
     // A call that outlived a reset / Stop / unmount must not touch the loop, toasts or state.
     const stale = () => gen !== pttGenRef.current;
+    markVoice("stt_request_start");
     try {
       const form = new FormData();
       form.append("file", blob, "voice.wav");
@@ -843,6 +853,7 @@ function CompanionPage() {
         return;
       }
       const { text } = (await res.json()) as { text?: string };
+      markVoice("stt_response");
       if (stale()) return; // page left or conversation reset
       const heard = (text ?? "").trim();
       if (classifyCapture(true, heard) === "silence") {
@@ -1229,6 +1240,7 @@ function CompanionPage() {
         return;
       }
       emitDebug("ai-req");
+      voiceTiming.markAiRequest(undefined, fromForm);
       const resp = await aiFetch("/api/ai", {
         method: "POST",
         headers: {
@@ -1324,7 +1336,10 @@ function CompanionPage() {
             const evt = JSON.parse(json) as { choices?: { delta?: { content?: string } }[] };
             const delta = evt.choices?.[0]?.delta?.content;
             if (delta) {
-              if (!assistant) emitDebug("ai-first-token");
+              if (!assistant) {
+                emitDebug("ai-first-token");
+                markVoice("ai_first_token");
+              }
               assistant += delta;
               setMessages([...baseMessages, { role: "assistant", content: assistant }]);
               speakChunks(chunker.push(delta));
@@ -1337,6 +1352,7 @@ function CompanionPage() {
       // Flush whatever is left of the reply (the last, possibly short, sentence).
       speakChunks(chunker.flush());
       emitDebug("ai-done", `${assistant.length}c`);
+      markVoice("ai_done");
     } catch (e) {
       if ((e as { name?: string })?.name !== "AbortError") {
         emitDebug("ai-fail", (e as { message?: string })?.message ?? "err");
@@ -2011,6 +2027,7 @@ function CompanionPage() {
           className="mt-2 flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
           role="status"
           aria-live="polite"
+          {...voiceDebug.longPress}
         >
           {micState === "listening" ? (
             <>
@@ -2049,6 +2066,7 @@ function CompanionPage() {
           )}
         </div>
       )}
+      {voiceDebug.enabled && <VoiceTimingReadout onClose={() => voiceDebug.setEnabled(false)} />}
 
       {/* Now-playing strip — visible only when sounds are active. */}
       <NowPlayingStrip />

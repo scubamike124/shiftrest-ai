@@ -35,6 +35,7 @@ import { cancelDeviceSpeech, deviceSpeechSupported, speakOnDevice } from "./devi
 import { planChunks } from "./speech-chunker";
 import { GaplessSpeechQueue, type SchedulerEnv } from "./speech-scheduler";
 import { SpeechAudioCache } from "./speech-cache";
+import { markVoice } from "./voice-timing";
 
 // Hard env flag: explicitly disable ElevenLabs (defaults ON).
 // ElevenLabs (paid) is only ever used when the user chose it in Settings
@@ -415,6 +416,7 @@ async function requestSpeech(
   return speechCache.get(
     cacheKey,
     async (sig) => {
+      markVoice("tts_first_request");
       const { data: sess } = await supabase.auth.getSession();
       const token = sess.session?.access_token;
       // Provider chain with honest failure reasons (see tts-fetch.ts): preferred
@@ -442,6 +444,8 @@ async function requestSpeech(
         meta.failure = result.reason;
         return null;
       }
+      // The page waits for the whole clip, so this is "first clip received", not the first byte.
+      markVoice("tts_first_audio_byte");
       const servedKey = `${result.provider}|${voice ?? "-"}|${mode}|${spoken}`;
       const served: SpeechAudio = { blob: result.blob, provider: result.provider, key: servedKey };
       // Cached under the provider that really served it (below), never under the
@@ -894,6 +898,7 @@ function createQueue(): SpeechQueue {
         );
         if (!speakingNow) {
           speakingNow = true;
+          markVoice("playback_start");
           track({ event: "voice_played", chars: chunk.text.length });
           emitStatus("started");
           startLevelMeter();

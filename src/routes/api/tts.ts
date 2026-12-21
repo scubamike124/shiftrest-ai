@@ -57,10 +57,12 @@ const VALID_PERSONALITIES = new Set<PersonalityKey>([
   "calm","friendly","professional","motivational","companion","coach","energetic",
 ]);
 
-async function loadUserVoiceProfile(authHeader: string | null): Promise<VoiceProfile> {
-  if (!authHeader) return DEFAULT_VOICE_PROFILE;
-  const token = authHeader.replace(/^Bearer\s+/i, "");
-  if (!token) return DEFAULT_VOICE_PROFILE;
+/**
+ * The signed-in user's voice settings. Takes the id requireUser() already
+ * verified (a second auth.getUser() here was a duplicate network round trip on
+ * the way to the first sound). Never throws: any failure means the defaults.
+ */
+async function loadUserVoiceProfile(userId: string): Promise<VoiceProfile> {
   const url = process.env.SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) return DEFAULT_VOICE_PROFILE;
@@ -68,13 +70,10 @@ async function loadUserVoiceProfile(authHeader: string | null): Promise<VoicePro
     const supa = createClient(url, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const { data: userRes } = await supa.auth.getUser(token);
-    const uid = userRes?.user?.id;
-    if (!uid) return DEFAULT_VOICE_PROFILE;
     const { data } = await supa
       .from("user_prefs")
       .select("voice_id, voice_language, voice_accent, voice_personality, voice_speed, voice_instructions")
-      .eq("user_id", uid)
+      .eq("user_id", userId)
       .maybeSingle();
     if (!data) return DEFAULT_VOICE_PROFILE;
     const row = data as {
@@ -109,6 +108,12 @@ export const Route = createFileRoute("/api/tts")({
         const { requireUser } = await import("@/lib/api/auth.server");
         const auth = await requireUser(request);
         if ("response" in auth) return auth.response;
+
+        // The user's own voice settings are read while the consent, rate-limit
+        // and budget checks below run (one round trip off the way to the first
+        // sound). The result is only used after every check has passed; a
+        // refused request just drops it. Nothing is sent to a provider here.
+        const profilePromise = loadUserVoiceProfile(auth.userId);
 
         // Explicit permission to share data with third-party AI (Guideline 5.1.2(i)).
         {
@@ -159,7 +164,7 @@ export const Route = createFileRoute("/api/tts")({
             return fallback("config", messageFromReason("config"));
           }
 
-          const profile = await loadUserVoiceProfile(request.headers.get("authorization"));
+          const profile = await profilePromise;
 
           const VALID_MODES = new Set<SpeakMode>(["normal", "sleep", "encouraging", "thinking"]);
           const mode: SpeakMode = body.mode && VALID_MODES.has(body.mode) ? body.mode : "normal";
