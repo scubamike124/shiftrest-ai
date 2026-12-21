@@ -60,7 +60,7 @@ export const Route = createFileRoute("/auth")({
 
 // Only allow same-origin, in-app return targets.
 // Every page that sends signed-out visitors here (requireSession) must be
-// listed, or the deep link is lost and the user lands on /companion.
+// listed, or the deep link is lost and the user lands on /dashboard.
 const SAFE_RETURNS = new Set([
   "/",
   "/dashboard",
@@ -89,11 +89,11 @@ const SAFE_RETURNS = new Set([
 ]);
 
 function resolveReturn(raw: string | undefined): string {
-  // Signed-in users open Companion directly.
-  if (!raw) return "/companion";
-  if (!raw.startsWith("/")) return "/companion";
+  // Signed-in users belong on the dashboard, not the marketing homepage.
+  if (!raw) return "/dashboard";
+  if (!raw.startsWith("/")) return "/dashboard";
   const path = raw.split("?")[0].split("#")[0];
-  return SAFE_RETURNS.has(path) ? raw : "/companion";
+  return SAFE_RETURNS.has(path) ? raw : "/dashboard";
 }
 
 // `auth.callback.tsx` is a CHILD route of this one (flat-route naming: auth.callback nests under
@@ -432,8 +432,8 @@ function AuthPage() {
     step === "verify"
       ? `We're sending a confirmation email to ${normalizeEmail(email)}.`
       : mode === "signin"
-        ? "Sign in to open RestPilot."
-        : "Get started with RestPilot.";
+        ? "Sign in to keep your rhythm in sync."
+        : "Start your circadian plan in seconds.";
 
   const messages = (
     <>

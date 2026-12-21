@@ -48,17 +48,16 @@ test("companion keeps 2.2 s as the upper bound and the 15 s / 10 s limits", () =
   );
 });
 
-test("the readout is hidden by default and reachable on the phone (query flag or long press on the status line)", () => {
-  const readout = read("src/components/companion/useVoiceDebug.ts");
-  assert.match(readout, /voiceDebug/);
-  assert.match(companion, /\{\.\.\.voiceDebug\.longPress\}/);
-  assert.match(companion, /voiceDebug\.enabled && <VoiceTimingReadout/);
+test("no diagnostic switches or device-first speech in the original Companion UI", () => {
+  assert.doesNotMatch(companion, /VoiceTimingReadout|voiceDebug|va-voice-timing|va-local-speech|localLanguage/);
+  assert.match(companion, /<CompanionIntroSheet/);
+  assert.match(companion, /<PilotPortrait[\s\S]*?size="xl"/);
 });
 
-test("the readout also has a keyboard / screen-reader path (a labelled switch in the voice settings) and the long press needs 1.5 s", () => {
-  assert.match(companion, /htmlFor="va-voice-timing"/);
-  assert.match(companion, /id="va-voice-timing"[\s\S]{0,120}voiceDebug\.setEnabled/);
-  assert.match(read("src/components/companion/useVoiceDebug.ts"), /LONG_PRESS_MS = 1500/);
+test("the tap primes playback and both capture modes recover output during transcription", () => {
+  assert.match(companion, /window.addEventListener\("pointerdown", onFirstGesture/);
+  assert.match(companion, /if \(micTapRef.current \|\| micApiRef.current.getState\(\) !== "idle"\) return;/);
+  assert.match(companion, /resumeReplyOutput\(\);\s*markVoice\("stt_request_start"\)/);
 });
 
 test("only the Companion records into the shared timing store (timing: true); other recorders do not", () => {
