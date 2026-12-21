@@ -85,6 +85,10 @@ import {
 } from "@/lib/companion/speak";
 import { resetTtsProviderHealth, ttsBadgeLabel, ttsReasonMessage } from "@/lib/companion/tts-fetch";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
+import {
+  consentTapOutcome,
+  preloadConsent,
+} from "@/lib/companion/consent-gate";
 import { StreamingChunker, type SpeechChunk } from "@/lib/companion/speech-chunker";
 import { track } from "@/lib/companion/analytics";
 import { CompanionIntroSheet } from "@/components/companion/CompanionIntroSheet";
@@ -102,7 +106,13 @@ import { DebugHUD } from "@/components/companion/DebugHUD";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { useIsNativeApp } from "@/lib/native-app";
-import { aiFetch, ensureAIConsent, getAIConsentState, isAIConsentRefusal } from "@/lib/ai/consent-client";
+import {
+  aiFetch,
+  ensureAIConsent,
+  getAIConsentState,
+  isAIConsentRefusal,
+  loadAIConsent,
+} from "@/lib/ai/consent-client";
 import { readAIRefusal, toastAIRefusal } from "@/lib/ai/refusal-client";
 import {
   CRISIS_LOCAL_REPLY,
@@ -112,6 +122,13 @@ import {
   withoutCrisisTurns,
 } from "@/lib/safety/crisis-cues";
 import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
+
+/**
+ * Toasts that tell the user to tap the mic. The default toast position (bottom, above the
+ * bottom nav) sits exactly on the composer row, so for ~4 s it covered the mic it was asking
+ * the user to tap. These go to the top of the screen instead.
+ */
+const MIC_TOAST = { position: "top-center" } as const;
 
 /** Force-show the morning brief on the companion screen when ?brief=1. */
 function forcedMorning(): boolean {
@@ -205,6 +222,26 @@ function CompanionPage() {
   });
   const prefs = prefsQ.data;
 
+  // Load the AI-permission answer as soon as there is a session. The mic's tap-to-talk path only
+  // starts recording when that answer is already "granted" (iOS needs getUserMedia inside the tap),
+  // and nothing else asks for it before the first spoken turn, so on a fresh page the first tap
+  // used to load it, open nothing and say nothing.
+  // A failed load is retried once, and again on every tap.
+  useEffect(() => {
+    if (!signedIn) return;
+    let cancelled = false;
+    void preloadConsent(
+      () => loadAIConsent(),
+      (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+      () => cancelled,
+    ).catch(() => {
+      /* status stays "unknown": the tap says so */
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn]);
+
   const companionOn = prefs?.assistantMode === "companion";
   const aiName = prefs?.assistantName?.trim() || "RestPilot";
   const memoryOn = Boolean(prefs?.memoryEnabled);
@@ -274,8 +311,8 @@ function CompanionPage() {
   useEffect(() => {
     if (rt.error && rt.error !== rtErrorRef.current) {
       rtErrorRef.current = rt.error;
-      if (rt.voiceUnavailable) toast(rt.error);
-      else toast.error(rt.error);
+      if (rt.voiceUnavailable) toast(rt.error, MIC_TOAST);
+      else toast.error(rt.error, MIC_TOAST);
     }
     if (!rt.error) rtErrorRef.current = null;
   }, [rt.error, rt.voiceUnavailable]);
@@ -602,7 +639,7 @@ function CompanionPage() {
       track({ event: "mic_permission_denied" });
     } else if (micState === "error") {
       track({ event: "mic_error" });
-      toast.error(micError ?? MIC_START_FAILED_MESSAGE);
+      toast.error(micError ?? MIC_START_FAILED_MESSAGE, MIC_TOAST);
     }
   }, [micState]);
 
@@ -678,7 +715,7 @@ function CompanionPage() {
         // stop throws it away.
         if (reason !== "user") micApiRef.current.cancel();
         const msg = stopMessage(reason);
-        if (msg) toast(msg);
+        if (msg) toast(msg, MIC_TOAST);
       },
     });
   }
@@ -706,7 +743,7 @@ function CompanionPage() {
         // Other speech (greeting, narration, replay) must never be recorded as the user.
         const inSession = loop.active;
         if (onSpeechStartedWhileOpen(loop, micApiRef.current) && !inSession) {
-          toast("Paused while I was speaking. Tap to talk again.");
+          toast("Paused while I was speaking. Tap to talk again.", MIC_TOAST);
         }
       } else if (d?.status === "failed") {
         // Reply audio could not be played: do not keep a hot mic open around silence.
@@ -768,7 +805,7 @@ function CompanionPage() {
   async function transcribeAndSend(blob: Blob | null, inLoop = false, gen = pttGenRef.current) {
     const loop = loopRef.current;
     const silence = () => {
-      if (!inLoop) toast("I didn't hear anything. Tap the mic and try again.");
+      if (!inLoop) toast("I didn't hear anything. Tap the mic and try again.", MIC_TOAST);
       else if (loop?.active) loop.captureEnded("silence");
     };
     const failed = () => {
@@ -800,7 +837,7 @@ function CompanionPage() {
         if (refusal) {
           toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
         } else {
-          toast.error("I couldn't understand that. You can type your message instead.");
+          toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
         }
         failed();
         return;
@@ -815,7 +852,7 @@ function CompanionPage() {
       if (sendingRef.current) {
         // A reply is still streaming: never drop what the user said.
         setInput(heard);
-        toast("A reply is still in progress. Your words are in the message box.");
+        toast("A reply is still in progress. Your words are in the message box.", MIC_TOAST);
         failed();
         return;
       }
@@ -829,7 +866,7 @@ function CompanionPage() {
       if (counted && loop.active) loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current);
     } catch {
       if (stale()) return;
-      toast.error("I couldn't understand that. You can type your message instead.");
+      toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
       failed();
     } finally {
       // A stale call must not flip the flag of a newer transcription (reset/Stop already cleared it).
@@ -863,12 +900,13 @@ function CompanionPage() {
     // When already granted this stays synchronous so the iOS tap gesture holds.
     if (getAIConsentState().status !== "granted") {
       const ok = await ensureAIConsent({ interactive: true });
-      if (!ok) {
-        toast.error(
-          "Voice needs your permission to use AI. Allow AI features to talk to your Companion.",
-        );
-      }
-      return; // tap the mic again to start recording
+      // ensureAIConsent lets "unknown" (a failed load) through, so decide on the status it left.
+      const outcome = consentTapOutcome(ok, getAIConsentState().status);
+      // The tap gesture is spent: say what happened instead of doing nothing. The mic opens
+      // only on a later tap, and only once the status is "granted".
+      if (outcome.kind === "tap_again") toast(outcome.message, MIC_TOAST);
+      else toast.error(outcome.message, MIC_TOAST);
+      return;
     }
     try {
       stopSpeaking();
@@ -879,7 +917,7 @@ function CompanionPage() {
     emitDebug("mic-start", "tap-to-talk");
     let handsFree = localPrefs.handsFreeEnabled;
     if (handsFree && !repliesAudibleNow()) {
-      toast(stopMessage("muted") ?? "");
+      toast(stopMessage("muted") ?? "", MIC_TOAST);
       handsFree = false;
     }
     if (handsFree && loop) {
