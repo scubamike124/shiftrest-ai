@@ -124,6 +124,10 @@ function Landing() {
 
 /* ============================================================ HERO */
 
+// Signed-out visitors tapping a "start" CTA are new customers: open the create-account form,
+// not "Welcome back".
+const ctaSearch = (href: string) => (href === "/auth" ? { mode: "signup" } : undefined);
+
 function Hero({ ctaHref }: { ctaHref: string }) {
   return (
     <section className="relative isolate min-h-[70vh]">
@@ -181,6 +185,7 @@ function Hero({ ctaHref }: { ctaHref: string }) {
               <WebOnly>
                 <Link
                   to={ctaHref}
+                  search={ctaSearch(ctaHref) as never}
                   className="group inline-flex items-center gap-2 rounded-full bg-foreground px-6 py-3.5 text-sm font-semibold text-background transition hover:opacity-90"
                 >
                   {webCheckoutEnabled() ? "Start free — 14 days" : "Get started free"}
@@ -1069,6 +1074,7 @@ function PricingPreview({ ctaHref }: { ctaHref: string }) {
               </ul>
               <Link
                 to={ctaHref}
+                search={ctaSearch(ctaHref) as never}
                 className={`mt-8 flex h-12 items-center justify-center rounded-full text-sm font-semibold transition ${
                   t.featured
                     ? "bg-foreground text-background hover:opacity-90"
@@ -1118,6 +1124,7 @@ function CtaBand({ ctaHref }: { ctaHref: string }) {
           </p>
           <Link
             to={ctaHref}
+            search={ctaSearch(ctaHref) as never}
             className="group mt-8 inline-flex items-center gap-2 rounded-full bg-foreground px-7 py-4 text-sm font-semibold text-background transition hover:opacity-90"
           >
             {webCheckoutEnabled() ? "Start free trial" : "Create a free account"}

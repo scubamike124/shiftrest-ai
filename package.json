@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:signup": "bun test tests/signup-flow.test.ts"
   },
   "dependencies": {
     "@fontsource/instrument-serif": "^5.2.8",
