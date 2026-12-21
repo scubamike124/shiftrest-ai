@@ -12,6 +12,7 @@ export type CompanionEvent =
   | { event: "action_cancelled"; kind: string }
   | { event: "voice_played"; chars: number }
   | { event: "voice_skipped"; reason: "disabled" | "quiet_hours" | "empty" | "superseded" | "tts_error" }
+  | { event: "voice_fallback"; via: "device"; cause: string; result: string }
   | { event: "memory_created" }
   | { event: "memory_removed" }
   | { event: "settings_changed"; surface: "companion-sheet" | "companion-settings-page" }

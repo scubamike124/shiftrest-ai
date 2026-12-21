@@ -18,9 +18,30 @@ type Fallback = {
   message: string;
 };
 
+// Honest status codes: this used to return HTTP 200 + JSON for every provider
+// failure, so the Companion's player fed the JSON error body to <audio>, cached it
+// as if it were audio and reported a generic "Voice unavailable". A non-2xx status
+// plus `x-tts-reason` lets the client tell credits / busy / config / provider-down
+// apart and fall back to the on-device voice.
+//
+// Never 402/429: those statuses belong to the user's own allowance and rate limit
+// (src/lib/ai/refusal.ts), and the browser reads the `code`, not the status. A
+// provider problem is a 503 (credits, busy) or a 502 (config, unavailable), the same
+// contract as /api/tts-elevenlabs.
 function fallback(reason: Fallback["reason"], message: string): Response {
-  return Response.json({ fallback: true, reason, message } satisfies Fallback);
+  const status = reason === "credits" || reason === "rate_limit" ? 503 : 502;
+  const code = reason === "rate_limit" ? "ai_provider_busy" : "ai_provider_unavailable";
+  return Response.json(
+    { fallback: true, reason, message, code } satisfies Fallback & { code: string },
+    {
+      status,
+      headers: { "x-tts-provider": "openai", "x-tts-reason": reason, "Cache-Control": "no-store" },
+    },
+  );
 }
+
+/** Max wait for the provider's response headers (the audio body then streams through). */
+const UPSTREAM_HEADERS_TIMEOUT_MS = 12_000;
 
 function messageFromReason(reason: Fallback["reason"]): string {
   switch (reason) {
@@ -158,29 +179,46 @@ export const Route = createFileRoute("/api/tts")({
 
           const instructions = buildInstructions(merged, mode);
 
-          const upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: "openai/gpt-4o-mini-tts",
-              input: text.slice(0, 4000),
-              voice: merged.voiceId,
-              response_format: "mp3",
-              speed: merged.speed,
-              instructions,
-            }),
-          });
+          // Bound the wait for headers only; clear the timer once they arrive so
+          // the streamed audio body is never cut mid-sentence.
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), UPSTREAM_HEADERS_TIMEOUT_MS);
+          let upstream: Response;
+          try {
+            upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: "openai/gpt-4o-mini-tts",
+                input: text.slice(0, 4000),
+                voice: merged.voiceId,
+                response_format: "mp3",
+                speed: merged.speed,
+                instructions,
+              }),
+              signal: ctrl.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
 
           if (!upstream.ok) {
             const t = await upstream.text().catch(() => "");
             console.error("[tts] upstream failed", upstream.status, t);
+            // 401/403/404 mean OUR side is wrong (key rejected, endpoint or model not
+            // offered by the gateway): report "config" so the owner is pointed at the
+            // setting instead of a vague "temporarily unavailable".
             const reason: Fallback["reason"] =
-              upstream.status === 402 ? "credits"
-              : upstream.status === 429 ? "rate_limit"
-              : "unavailable";
+              upstream.status === 402
+                ? "credits"
+                : upstream.status === 429
+                  ? "rate_limit"
+                  : upstream.status === 401 || upstream.status === 403 || upstream.status === 404
+                    ? "config"
+                    : "unavailable";
             // Alert only on genuine infra failures.
             if (upstream.status === 402) {
               notifyOwnerAsync({
@@ -201,6 +239,13 @@ export const Route = createFileRoute("/api/tts")({
                 message: "upstream_auth_failed",
                 meta: { status: upstream.status },
               });
+            } else if (upstream.status === 404) {
+              notifyOwnerAsync({
+                severity: "critical",
+                service: "tts",
+                message: "upstream_endpoint_or_model_not_found",
+                meta: { status: upstream.status },
+              });
             } else if (upstream.status >= 500) {
               notifyOwnerAsync({
                 severity: "error",
@@ -210,6 +255,27 @@ export const Route = createFileRoute("/api/tts")({
               });
             }
             return fallback(reason, messageFromReason(reason));
+          }
+
+          // A 200 that is not audio (JSON/HTML error page, empty body) must not be
+          // relayed as "audio/mpeg" — the client would cache it and fail to decode it.
+          // Nothing is debited for it (the usage record below is only reached on audio).
+          const upstreamType = (upstream.headers.get("content-type") || "").toLowerCase();
+          const notAudio =
+            (upstreamType !== "" &&
+              !upstreamType.startsWith("audio/") &&
+              !upstreamType.startsWith("application/octet-stream")) ||
+            upstream.headers.get("content-length") === "0" ||
+            !upstream.body;
+          if (notAudio) {
+            console.error("[tts] upstream 200 but not audio", upstreamType || "(no content-type)");
+            notifyOwnerAsync({
+              severity: "error",
+              service: "tts",
+              message: "upstream_not_audio",
+              meta: { contentType: upstreamType },
+            });
+            return fallback("unavailable", messageFromReason("unavailable"));
           }
 
           {
@@ -223,7 +289,11 @@ export const Route = createFileRoute("/api/tts")({
           }
 
           return new Response(upstream.body, {
-            headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" },
+            headers: {
+              "Content-Type": "audio/mpeg",
+              "Cache-Control": "no-store",
+              "x-tts-provider": "openai",
+            },
           });
         } catch (e) {
           console.error("[tts] route error", e);

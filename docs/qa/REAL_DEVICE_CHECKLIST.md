@@ -28,6 +28,31 @@ Build under test: see `build …` line in the HUD.
 - [ ] Lock the phone, unlock, return to tab → next reply still plays.
 - [ ] Switch to another app for 30 s, return → next reply still plays.
 
+## 1b. Voice provider failure & fallback (TestFlight "Voice unavailable" fix)
+
+Voice chain: preferred provider (OpenAI via the Lovable gateway by default) → the other
+configured provider (ElevenLabs) → the iPhone's own voice (`speechSynthesis`). Each stage
+logs/emits a distinct reason; there is no single "Voice unavailable" any more.
+
+- [ ] Normal path: reply is spoken in the chosen Aura voice (HUD/log: `provider_ok`).
+- [ ] Airplane mode → send a message: banner says *"You're offline…"*, text still appears.
+- [ ] Silent switch ON: HTML audio on iOS follows the ringer switch — flip it off before
+      judging "no sound" (not a provider fault).
+- [ ] Background the app for a minute, return, send a message: if iOS paused audio the banner
+      says *"Tap here to hear Aura"*; tapping it replays the last reply (that tap is the gesture).
+- [ ] To prove the fallback on a real device, ask the owner to temporarily unset the primary
+      key in the host dashboard (see PR notes) — the reply should still be spoken in the
+      on-device voice and the voice-status shows no failure.
+- [ ] Server logs (`[tts] upstream failed <status>`) now match what the app showed
+      (`/api/tts` answers 503 for credits/busy and 502 for not-set-up/unavailable, with
+      `x-tts-reason`; never 402/429, which are the user's own allowance): provider 402 → "credits",
+      429 → "busy", 401/403/404 → "not set up", 5xx/timeout → "isn't responding".
+- [ ] AI data sharing turned off → voice replies use the on-device voice (nothing is sent to a provider).
+- [ ] ElevenLabs stays unused unless chosen in Settings; if chosen and it fails, OpenAI answers and
+      the saved choice is NOT overwritten (cool-down, no session latch).
+
+---
+
 ## 2. Voice Volume Parity
 
 - [ ] Greeting and a follow-up reply sound **the same loudness** (no pumping).
