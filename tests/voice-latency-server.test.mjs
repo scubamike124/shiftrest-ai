@@ -465,3 +465,36 @@ test("buildSystemPrompt runs its context reads together and keeps the block orde
     "memories, then patterns, then signals, as before",
   );
 });
+
+test("microphone fast model stays streamed and accounted for, with typed and expanded replies unchanged", async () => {
+  for (const [extra, fast] of [
+    [{microphone:true}, true], [{}, false], [{microphone:true, expand:true}, false],
+    [{surface:"text", microphone:true}, false],
+  ]) {
+    const spy = provider();
+    const db = fakeDb();
+    const h = loadRoute("ai", {db, spy});
+    const response = await h.post({request:jsonRequest(coachBody("Can I nap?",extra))});
+    await drain(response);
+    await settle();
+    assert.equal(spy.calls.length,1);
+    const body = bodyOf(spy.calls[0]);
+    assert.equal(body.model, fast ? "google/gemini-3.1-flash-lite" : "google/gemini-3-flash-preview");
+    assert.equal(body.stream,true);
+    assert.equal(db.aiLog[0].model, body.model);
+    assert.match(response.headers.get("server-timing"), /^prepare;dur=\d+, upstream;dur=\d+$/);
+  }
+});
+
+test("bounded STT upload is parsed once and reports only numeric stage durations", async () => {
+  for (const budgetOk of [true,false]) {
+    const request = sttRequest();
+    request.headers.set("content-length", "2400");
+    const spy = provider();
+    const h = loadRoute("stt", {db:fakeDb({budgetOk}),spy});
+    const res = await h.post({request});
+    assert.equal(res.status,budgetOk ? 200 : 429);
+    assert.equal(spy.calls.length,budgetOk ? 1 : 0);
+    if (budgetOk) assert.match(res.headers.get("server-timing"), /^prepare;dur=\d+, upstream;dur=\d+, usage;dur=\d+$/);
+  }
+});

@@ -108,6 +108,16 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
           ))}
         </tbody>
       </table>
+      {last?.server && (
+        <div className="mt-2 text-xs">
+          Server detail within the last turn (seconds)
+          {last.server.stt && <p>Transcription checks/upload {sec(last.server.stt.prepare)}
+            {" · "}provider {sec(last.server.stt.upstream)}
+            {" · "}usage {sec(last.server.stt.usage ?? null)}</p>}
+          {last.server.ai && <p>Coach checks/context {sec(last.server.ai.prepare)}
+            {" · "}provider to headers {sec(last.server.ai.upstream)}</p>}
+        </div>
+      )}
       <p className="mt-2 text-[10px] text-muted-foreground">
         Timings only, kept in this page. No audio or words are recorded. Voice clip = the first
         reply sentence fully received.

@@ -105,7 +105,7 @@ import {
 import { DebugHUD } from "@/components/companion/DebugHUD";
 import { VoiceTimingReadout } from "@/components/companion/VoiceTimingReadout";
 import { useVoiceDebug } from "@/components/companion/useVoiceDebug";
-import { markVoice, voiceTiming } from "@/lib/companion/voice-timing";
+import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { useIsNativeApp } from "@/lib/native-app";
@@ -642,6 +642,11 @@ function CompanionPage() {
   const [micBannerDismissed, setMicBannerDismissed] = useState(false);
   // Hidden on-device timing readout (?voiceDebug=1 or a long press on the status line).
   const voiceDebug = useVoiceDebug();
+  const [preferLocal, setPreferLocal] = useState(true);
+  useEffect(() => {
+    try { setPreferLocal(localStorage.getItem("rp.localSpokenReplies") !== "off"); }
+    catch { /* storage unavailable */ }
+  }, []);
   useEffect(() => {
     if (micState === "denied") {
       track({ event: "mic_permission_denied" });
@@ -853,8 +858,9 @@ function CompanionPage() {
         return;
       }
       const { text } = (await res.json()) as { text?: string };
+      if (stale()) return;
       markVoice("stt_response");
-      if (stale()) return; // page left or conversation reset
+      captureServerTiming("stt", res.headers); // page left or conversation reset
       const heard = (text ?? "").trim();
       if (classifyCapture(true, heard) === "silence") {
         silence();
@@ -873,7 +879,7 @@ function CompanionPage() {
       const counted = inLoop && loop?.active;
       if (counted) loop.captureEnded("speech");
       replyFailedRef.current = false;
-      await handleSendRef.current(undefined, heard);
+      await handleSendRef.current(undefined, heard, true);
       if (counted && loop.active) loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current);
     } catch {
       if (stale()) return;
@@ -1103,7 +1109,7 @@ function CompanionPage() {
     }
   }
 
-  async function handleSend(e?: React.FormEvent, override?: string) {
+  async function handleSend(e?: React.FormEvent, override?: string, microphone = false) {
     const fromForm = !!e;
     e?.preventDefault();
     const text = (override ?? input).trim();
@@ -1253,12 +1259,14 @@ function CompanionPage() {
           // Earlier crisis messages stay on screen but are not sent as history.
           messages: withoutCrisisTurns(baseMessages),
           surface: "voice",
+          microphone,
           localTime: new Date().toISOString(),
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           context: { surface: "companion", companion_name: aiName, max_tokens: 180 },
         }),
       });
 
+      if (!ac.signal.aborted) captureServerTiming("ai", resp.headers);
       // The server found a crisis cue the device check did not: show the card too.
       if (resp.headers.get("x-crisis-support") === "1") setCrisisCard(true);
       if (!resp.ok || !resp.body) {
@@ -1303,6 +1311,7 @@ function CompanionPage() {
                 voice: prefs?.voiceId ?? null,
                 source: "assistant_reply",
                 preChunked: true,
+                localLanguage: microphone && preferLocal ? prefs?.voiceLanguage || "en-US" : undefined,
                 pauseAfterMs: c.pauseAfterMs,
               })
             ) {
@@ -1593,6 +1602,20 @@ function CompanionPage() {
                         checked={localPrefs.requireActionConfirmation}
                         onCheckedChange={(v) => updateLocal({ requireActionConfirmation: v })}
                       />
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="va-local-speech" className="text-sm">
+                        Faster spoken replies
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          Use an installed device voice for microphone replies when available.
+                          Turn off to keep the cloud voice. ElevenLabs selections stay unchanged.
+                        </span>
+                      </Label>
+                      <Switch id="va-local-speech" checked={preferLocal} onCheckedChange={(on) => {
+                        setPreferLocal(on);
+                        try { localStorage.setItem("rp.localSpokenReplies", on ? "on" : "off"); }
+                        catch { /* session only */ }
+                      }} />
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <Label htmlFor="va-voice-timing" className="text-sm">

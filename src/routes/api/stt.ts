@@ -48,6 +48,11 @@ export const Route = createFileRoute("/api/stt")({
           if (refused) return refused;
         }
 
+        // Overlap local multipart parsing with rate and budget checks for small
+        // phone uploads. Never initiate transcription before both checks pass.
+        const bytes = Number(request.headers.get("content-length"));
+        const pending = bytes > 0 && bytes <= 1024 * 1024
+          ? request.formData().catch(() => null) : null;
         {
           const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
           const limited = await enforceRateLimit(authed.userId, RATE_LIMITS.stt);
@@ -67,7 +72,9 @@ export const Route = createFileRoute("/api/stt")({
 
         let inbound: FormData;
         try {
-          inbound = await request.formData();
+          const form = await (pending ?? request.formData());
+          if (!form) return Response.json({ error: "multipart required" }, { status: 400 });
+          inbound = form;
         } catch {
           return Response.json({ error: "multipart required" }, { status: 400 });
         }
@@ -87,6 +94,7 @@ export const Route = createFileRoute("/api/stt")({
           upstreamForm.append("language", language);
         }
 
+        const prepared = Date.now();
         let upstream: Response;
         try {
           upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
@@ -155,6 +163,7 @@ export const Route = createFileRoute("/api/stt")({
         }
         const text = (payload.text ?? "").trim();
 
+        const decoded = Date.now();
         // Accrue against the daily cap: provider tokens when reported, never
         // less than the audio-size estimate.
         {
@@ -171,7 +180,10 @@ export const Route = createFileRoute("/api/stt")({
           });
         }
 
-        return Response.json({ text });
+        return Response.json({ text }, { headers: {
+          "Cache-Control": "no-store",
+          "Server-Timing": `prepare;dur=${prepared - started}, upstream;dur=${decoded - prepared}, usage;dur=${Date.now() - decoded}`,
+        } });
       },
     },
   },

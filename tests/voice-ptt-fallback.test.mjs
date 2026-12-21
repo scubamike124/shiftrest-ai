@@ -18,7 +18,7 @@ test("hook reports voice_disabled as voiceUnavailable with an honest message", (
 test("companion falls back to tap-to-talk through /api/stt and handleSend", () => {
   assert.match(page, /if \(rt\.voiceUnavailable \|\| localPrefs\.handsFreeEnabled \|\| loopRef\.current\?\.active\) \{\s*await handlePushToTalk\(\);/);
   assert.match(page, /aiFetch\("\/api\/stt"/);
-  assert.match(page, /handleSendRef\.current\(undefined, heard\)/);
+  assert.match(page, /handleSendRef\.current\(undefined, heard, true\)/);
   assert.match(page, /micStop\(\)/);
 });
 
