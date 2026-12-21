@@ -16,7 +16,8 @@
     "test:companion-voice": "bun test tests/voice-fallback.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts && bun test tests/consent-gate.test.ts && npm run test:speech",
     "test:signup": "bun test tests/signup-flow.test.ts",
     "test:auth": "bun test tests/auth-routing.test.tsx",
-    "test": "node --test tests/*.test.mjs && bun test tests/voice-fallback.test.ts && bun test tests/speak-pipeline.test.ts && bun test tests/signup-flow.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts && bun test tests/consent-gate.test.ts && bun test tests/auth-routing.test.tsx"
+    "test:auth-email": "bun test tests/auth-email-diagnostics.test.ts",
+    "test": "node --test tests/*.test.mjs && bun test tests/voice-fallback.test.ts && bun test tests/speak-pipeline.test.ts && bun test tests/signup-flow.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts && bun test tests/consent-gate.test.ts && bun test tests/auth-routing.test.tsx && bun test tests/auth-email-diagnostics.test.ts"
   },
   "dependencies": {
     "@fontsource/instrument-serif": "^5.2.8",

@@ -1,31 +1,14 @@
 import { sendLovableEmail } from '@lovable.dev/email-js'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { createFileRoute } from '@tanstack/react-router'
+import { authEmailLog, scrubForLog, type AuthEmailReason } from '@/lib/email/auth-hook-log'
+import { isForbidden, isProviderRejection, isRateLimited } from '@/lib/email/provider-outcome'
 
 const MAX_RETRIES = 5
 const DEFAULT_BATCH_SIZE = 10
 const DEFAULT_SEND_DELAY_MS = 200
 const DEFAULT_AUTH_TTL_MINUTES = 15
 const DEFAULT_TRANSACTIONAL_TTL_MINUTES = 60
-
-// Check if an error is a rate-limit (429) response.
-// Uses EmailAPIError.status when available (email-js >=0.x with structured errors),
-// falls back to parsing the error message for older versions.
-function isRateLimited(error: unknown): boolean {
-  if (error && typeof error === 'object' && 'status' in error) {
-    return (error as { status: number }).status === 429
-  }
-  return error instanceof Error && error.message.includes('429')
-}
-
-// Check if an error is a forbidden (403) response. Retrying won't help.
-// Move straight to DLQ.
-function isForbidden(error: unknown): boolean {
-  if (error && typeof error === 'object' && 'status' in error) {
-    return (error as { status: number }).status === 403
-  }
-  return error instanceof Error && error.message.includes('403')
-}
 
 // Extract Retry-After seconds from a structured EmailAPIError, or default to 60s.
 function getRetryAfterSeconds(error: unknown): number {
@@ -39,7 +22,8 @@ async function moveToDlq(
   supabase: SupabaseClient<any, any>,
   queue: string,
   msg: { msg_id: number; message: Record<string, unknown> },
-  reason: string
+  reason: string,
+  code: AuthEmailReason
 ): Promise<void> {
   const payload = msg.message
   await supabase.from('email_send_log').insert({
@@ -55,8 +39,17 @@ async function moveToDlq(
     message_id: msg.msg_id,
     payload,
   })
+  authEmailLog('error', {
+    stage: 'queue_dropped',
+    reason: code,
+    detail: scrubForLog(reason, 80),
+    queue,
+    action_type: typeof payload.label === 'string' ? payload.label : undefined,
+    run_id: typeof payload.run_id === 'string' ? payload.run_id : undefined,
+    dlq_move_failed: Boolean(error),
+  })
   if (error) {
-    console.error('Failed to move message to DLQ', { queue, msg_id: msg.msg_id, reason, error })
+    console.error('Failed to move message to DLQ', { queue, msg_id: msg.msg_id, reason: scrubForLog(reason), error: scrubForLog(error.message) })
   }
   // Fire-and-forget owner alert on every DLQ move. Deduped internally.
   try {
@@ -68,7 +61,6 @@ async function moveToDlq(
       meta: {
         queue,
         msg_id: msg.msg_id,
-        recipient: payload.to,
         template: payload.label ?? null,
       },
     })
@@ -84,7 +76,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
         const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
 
         if (!apiKey || !supabaseUrl || !supabaseServiceKey) {
-          console.error('Missing required environment variables')
+          authEmailLog('error', {
+            stage: 'dispatcher_rejected',
+            http_status: 500,
+            reason: 'missing_env',
+            has_lovable_api_key: Boolean(apiKey),
+            has_supabase_url: Boolean(supabaseUrl),
+            has_service_key: Boolean(supabaseServiceKey),
+          })
           return Response.json(
             { error: 'Server configuration error' },
             { status: 500 }
@@ -95,11 +94,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
         // In the TanStack stack, the pg_cron job sends the service role key as a Bearer token.
         const authHeader = request.headers.get('Authorization')
         if (!authHeader?.startsWith('Bearer ')) {
+          authEmailLog('warn', { stage: 'dispatcher_rejected', http_status: 401, reason: 'dispatcher_no_bearer' })
           return Response.json({ error: 'Unauthorized' }, { status: 401 })
         }
 
         const token = authHeader.slice('Bearer '.length).trim()
         if (token !== supabaseServiceKey) {
+          // The pg_cron job's stored key no longer matches this deployment's service key.
+          authEmailLog('error', { stage: 'dispatcher_rejected', http_status: 403, reason: 'dispatcher_key_mismatch' })
           return Response.json({ error: 'Forbidden' }, { status: 403 })
         }
 
@@ -112,6 +114,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
           .single()
 
         if (state?.retry_after_until && new Date(state.retry_after_until) > new Date()) {
+          authEmailLog('info', {
+            stage: 'queue_skipped',
+            reason: 'rate_limited',
+            retry_after_s: Math.max(
+              0,
+              Math.ceil((new Date(state.retry_after_until).getTime() - Date.now()) / 1000)
+            ),
+          })
           return Response.json({ skipped: true, reason: 'rate_limited' })
         }
 
@@ -138,6 +148,7 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
           }
 
           if (!messages?.length) continue
+          authEmailLog('info', { stage: 'queue_tick', queue, count: messages.length })
 
           // Retry budget is based on real send failures, not pgmq read_ct.
           const messageIds = Array.from(
@@ -198,14 +209,14 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
                   queued_at: queuedAt,
                   ttl_minutes: ttlMinutes[queue],
                 })
-                await moveToDlq(supabase, queue, msg, `TTL exceeded (${ttlMinutes[queue]} minutes)`)
+                await moveToDlq(supabase, queue, msg, `TTL exceeded (${ttlMinutes[queue]} minutes)`, 'ttl_exceeded')
                 continue
               }
             }
 
             // Move to DLQ if max failed send attempts reached.
             if (failedAttempts >= MAX_RETRIES) {
-              await moveToDlq(supabase, queue, msg, `Max retries (${MAX_RETRIES}) exceeded (attempted ${failedAttempts} times)`)
+              await moveToDlq(supabase, queue, msg, `Max retries (${MAX_RETRIES}) exceeded (attempted ${failedAttempts} times)`, 'max_retries_exceeded')
               continue
             }
 
@@ -236,7 +247,7 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
             }
 
             try {
-              await sendLovableEmail(
+              const providerResponse = await sendLovableEmail(
                 {
                   run_id: payload.run_id,
                   to: payload.to,
@@ -256,6 +267,23 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
                 { apiKey, sendUrl: process.env.LOVABLE_SEND_URL }
               )
 
+              // A 2xx that says success:false is a rejection, not a delivery: do not log it as
+              // sent and do not delete the message (the bounded retry/DLQ path handles it).
+              if (isProviderRejection(providerResponse)) {
+                throw Object.assign(
+                  new Error(`provider_rejected status=${String(providerResponse.status ?? 'unknown')}`),
+                  { status: 200 }
+                )
+              }
+              authEmailLog('info', {
+                stage: 'provider_accepted',
+                queue,
+                action_type: typeof payload.label === 'string' ? payload.label : undefined,
+                run_id: typeof payload.run_id === 'string' ? payload.run_id : undefined,
+                http_status: 200,
+                provider_status: typeof providerResponse?.status === 'string' ? providerResponse.status : undefined,
+              })
+
               // Log success
               await supabase.from('email_send_log').insert({
                 message_id: payload.message_id,
@@ -274,13 +302,20 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
               }
               totalProcessed++
             } catch (error) {
-              const errorMsg = error instanceof Error ? error.message : String(error)
-              console.error('Email send failed', {
+              // Provider error bodies can echo the request; keep the stored/logged text scrubbed.
+              const errorMsg = scrubForLog(error instanceof Error ? error.message : String(error), 500)
+              authEmailLog('error', {
+                stage: 'provider_rejected',
                 queue,
-                msg_id: msg.msg_id,
+                action_type: typeof payload.label === 'string' ? payload.label : undefined,
+                run_id: typeof payload.run_id === 'string' ? payload.run_id : undefined,
+                http_status:
+                  error && typeof error === 'object' && 'status' in error
+                    ? Number((error as { status: unknown }).status) || undefined
+                    : undefined,
                 read_ct: msg.read_ct,
                 failed_attempts: failedAttempts,
-                error: errorMsg,
+                detail: errorMsg,
               })
 
               if (isRateLimited(error)) {
@@ -310,7 +345,7 @@ export const Route = createFileRoute("/lovable/email/queue/process")({
               // 403s are permanent configuration or authorization failures for this
               // message, so move straight to DLQ and stop processing the rest of the batch.
               if (isForbidden(error)) {
-                await moveToDlq(supabase, queue, msg, errorMsg.slice(0, 1000))
+                await moveToDlq(supabase, queue, msg, errorMsg.slice(0, 1000), 'provider_forbidden')
                 return Response.json({ processed: totalProcessed, stopped: 'forbidden' })
               }
 

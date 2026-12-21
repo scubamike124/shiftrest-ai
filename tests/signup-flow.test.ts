@@ -237,7 +237,7 @@ describe("the /auth page keeps the fixes wired in", () => {
     expect(auth).toMatch(/setResendIn\(RESEND_COOLDOWN_S\);\s*goToVerify\(null\)/);
     // ...restarts after a manual resend, and the button is locked while it runs
     expect(auth).toMatch(
-      /await supabase\.auth\.resend[\s\S]{0,400}setResendIn\(RESEND_COOLDOWN_S\)/,
+      /supabase\.auth\.resend[\s\S]{0,800}setResendIn\(resendDelayAfterResend\(RESEND_COOLDOWN_S\)\)/,
     );
     expect(auth).toMatch(/disabled=\{loading \|\| resendIn > 0\}/);
     expect(auth).not.toMatch(/const RESEND_COOLDOWN_S/);
