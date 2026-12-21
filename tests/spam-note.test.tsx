@@ -7,6 +7,7 @@ import { renderToString } from "react-dom/server";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SpamNote } from "../src/components/auth/SpamNote";
+import { createRequestGate } from "../src/lib/auth/signup-decisions";
 import { pickNoteLocale, SPAM_NOTE } from "../src/lib/auth/spam-note";
 
 process.env.VITE_SUPABASE_URL = "https://stub.invalid";
@@ -147,7 +148,7 @@ describe("where the note shows", () => {
     const okPath = fn.indexOf("setResetRequested(true)");
     expect(okPath).toBeGreaterThan(-1);
     expect(okPath).toBeLessThan(fn.indexOf("} catch (err)"));
-    expect(authSrc).toContain("{resetRequested && <SpamNote />}");
+    expect(authSrc).toContain('{resetRequested && mode === "signin" && <SpamNote />}');
   });
 
   test("the failed-link screen shows the note only after a replacement email was requested", () => {
@@ -165,5 +166,53 @@ describe("where the note shows", () => {
     expect(authSrc).toContain("rememberAcceptanceAtSignup(cleanEmail, SIGNUP_DOCS)");
     expect(authSrc).toContain('to="/legal/terms"');
     expect(authSrc).toContain('to="/legal/privacy"');
+  });
+});
+
+describe("a late password-reset response after the customer changed mode", () => {
+  test("the gate ignores a response whose screen was left, and accepts the current one", () => {
+    const gate = createRequestGate();
+    const first = gate.begin();
+    expect(gate.isCurrent(first)).toBe(true);
+    gate.invalidate(); // switchMode()
+    expect(gate.isCurrent(first)).toBe(false);
+    const second = gate.begin();
+    expect(gate.isCurrent(first)).toBe(false);
+    expect(gate.isCurrent(second)).toBe(true);
+  });
+
+  test("simulated flow: reset sent, user opens Create Account, the late success changes nothing", async () => {
+    const gate = createRequestGate();
+    let resetRequested = false;
+    let notice: string | null = null;
+    let resolveReset!: () => void;
+    const pending = new Promise<void>((r) => (resolveReset = r));
+    async function forgot() {
+      const id = gate.begin();
+      await pending;
+      if (!gate.isCurrent(id)) return;
+      notice = "If that email exists, a reset link is on the way.";
+      resetRequested = true;
+    }
+    const inFlight = forgot();
+    gate.invalidate(); // customer taps "New here? Create an account"
+    resolveReset();
+    await inFlight;
+    expect(resetRequested).toBe(false);
+    expect(notice).toBeNull();
+  });
+
+  test("auth.tsx guards the late response, resets on every mode switch, and renders only on sign-in", () => {
+    const src = readFileSync(new URL("../src/routes/auth.tsx", import.meta.url), "utf8");
+    const forgot = src.slice(src.indexOf("async function handleForgotPassword"));
+    expect(forgot).toContain("resetGate.current.begin()");
+    // checked after the await in both the success and the failure path
+    expect(
+      forgot.match(/if \(!resetGate\.current\.isCurrent\(requestId\)\) return;/g)?.length,
+    ).toBe(2);
+    const sw = src.slice(src.indexOf("function switchMode"), src.indexOf("function goToVerify"));
+    expect(sw).toContain("resetGate.current.invalidate()");
+    expect(sw).toContain("setResetRequested(false)");
+    expect(src).toContain('{resetRequested && mode === "signin" && <SpamNote />}');
   });
 });
