@@ -17,6 +17,7 @@ import {
   probeAppleProvider,
   visibleOAuthProviders,
 } from "@/lib/auth/oauth-providers";
+import { AUTH_REQUEST_TIMEOUT_MS, withAuthTimeout } from "@/lib/auth/auth-timeout";
 import { flushPendingAcceptance, rememberAcceptanceAtSignup } from "@/lib/legal/pending-acceptance";
 import {
   type AuthMode,
@@ -212,15 +213,18 @@ function AuthPage() {
     setLoading(true);
     try {
       if (mode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: {
-            // Must land on /auth/callback so verifyOtp can exchange token_hash.
-            // Bare origin previously dropped users without completing confirmation.
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
-          },
-        });
+        // Bounded wait (no retry): a sign-up the email hook never answers must end in a message.
+        const { data, error } = await withAuthTimeout(
+          supabase.auth.signUp({
+            email: cleanEmail,
+            password,
+            options: {
+              // Must land on /auth/callback so verifyOtp can exchange token_hash.
+              // Bare origin previously dropped users without completing confirmation.
+              emailRedirectTo: `${window.location.origin}/auth/callback`,
+            },
+          }),
+        );
         if (error) throw error;
         const outcome = classifySignUp(data);
         if (outcome === "already_registered") {
@@ -258,6 +262,13 @@ function AuthPage() {
         setMode("signin");
         setPassword("");
         setNotice(f.message);
+        return;
+      }
+      if (f.kind === "timeout" && mode === "signup") {
+        // The account may exist and the email may be on its way. Show the code screen with one
+        // manual Resend (after the rest of the cooldown) instead of an endless spinner.
+        setResendIn(Math.max(0, RESEND_COOLDOWN_S - Math.round(AUTH_REQUEST_TIMEOUT_MS / 1000)));
+        goToVerify(f.message);
         return;
       }
       setFormError(f.message);
@@ -299,15 +310,19 @@ function AuthPage() {
     setNotice(null);
     setLoading(true);
     try {
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email: normalizeEmail(email),
-        options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-      });
+      const { error } = await withAuthTimeout(
+        supabase.auth.resend({
+          type: "signup",
+          email: normalizeEmail(email),
+          options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+        }),
+      );
       if (error) throw error;
       setResendIn(RESEND_COOLDOWN_S);
       setNotice("A new email is on the way. Check your inbox and spam folder.");
     } catch (err) {
+      // One manual resend per cooldown, whatever the outcome: never a loop.
+      setResendIn(RESEND_COOLDOWN_S);
       setFormError(friendlyAuthError(err, "We couldn't resend the email.").message);
     } finally {
       setLoading(false);
@@ -376,7 +391,7 @@ function AuthPage() {
         : "Create your account";
   const subline =
     step === "verify"
-      ? `We sent a confirmation email to ${normalizeEmail(email)}.`
+      ? `We're sending a confirmation email to ${normalizeEmail(email)}.`
       : mode === "signin"
         ? "Sign in to keep your rhythm in sync."
         : "Start your circadian plan in seconds.";
@@ -416,6 +431,10 @@ function AuthPage() {
             Enter the 6-digit code from that email to finish creating your account. You can also tap
             the button in the email; if it opens in Safari, come back to this app afterwards and
             sign in with your email and password.
+          </p>
+          <p className="text-center text-xs leading-relaxed text-muted-foreground">
+            No email after a minute? Check spam, then tap Resend. Still nothing? Email
+            support@restpilotai.com and we will look into it.
           </p>
           <label className="flex h-12 items-center gap-2 rounded-2xl border border-border bg-input px-3">
             <KeyRound className="h-4 w-4 text-muted-foreground" />

@@ -53,6 +53,7 @@ export type AuthErrorKind =
   | "weak_password"
   | "rate_limited"
   | "email_send_failed"
+  | "timeout"
   | "signups_disabled"
   | "invalid_code"
   | "network"
@@ -126,6 +127,29 @@ export function friendlyAuthError(
     return {
       kind: "signups_disabled",
       message: "New sign-ups are paused right now. Please try again later or contact support.",
+    };
+  }
+  // Our own bounded wait (src/lib/auth/auth-timeout.ts) ran out: we cannot tell whether the
+  // email was sent, so say so and offer exactly one manual next step.
+  if (code === "client_timeout") {
+    return {
+      kind: "timeout",
+      message:
+        "This is taking longer than expected, so we can't tell whether your email was sent. Check your inbox and spam, then tap Resend email once. If you already confirmed, tap Sign in.",
+    };
+  }
+  // Supabase Auth could not hand the email to our sender (hook timed out, rejected or errored).
+  if (
+    code === "hook_timeout" ||
+    code === "hook_timeout_after_retry" ||
+    code === "hook_failed" ||
+    msg.includes("failed to reach hook") ||
+    msg.includes("error running hook")
+  ) {
+    return {
+      kind: "email_send_failed",
+      message:
+        "We couldn't send your confirmation email just now. Nothing was lost: wait a minute and tap Create Account again, or switch to Sign in if you already have an account. If it keeps happening, contact support@restpilotai.com.",
     };
   }
   if (
