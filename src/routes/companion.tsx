@@ -73,7 +73,9 @@ import {
   speakQueued,
   prepareVoicePlayback,
 } from "@/lib/companion/speak";
+import { resetTtsProviderHealth, ttsBadgeLabel, ttsReasonMessage } from "@/lib/companion/tts-fetch";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
+import { StreamingChunker, type SpeechChunk } from "@/lib/companion/speech-chunker";
 import { track } from "@/lib/companion/analytics";
 import { CompanionIntroSheet } from "@/components/companion/CompanionIntroSheet";
 
@@ -330,8 +332,10 @@ function CompanionPage() {
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "speaking" | "failed">("idle");
   // Voice-off / quiet-hours / autoplay-blocked banner (never silently skip).
   const [voiceSkipped, setVoiceSkipped] = useState<
-    null | "disabled" | "quiet_hours" | "autoplay_blocked" | "tts_error"
+    null | "disabled" | "quiet_hours" | "autoplay_blocked" | "playback_error" | `tts_${string}`
   >(null);
+  // Why the last voice attempt failed (distinct per cause — see tts-fetch.ts).
+  const [voiceFailReason, setVoiceFailReason] = useState<string | null>(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
     let failTimer: ReturnType<typeof setTimeout> | null = null;
@@ -363,11 +367,16 @@ function CompanionPage() {
         while (recentFails.length && now - recentFails[0] > 5000) recentFails.shift();
         const persistent = recentFails.length >= 2;
         setVoiceStatus("failed");
-        if (
+        setVoiceFailReason(detail.reason ?? null);
+        if (detail.reason?.startsWith("tts_")) {
+          // Provider/config/network failure (every provider AND the device voice failed):
+          // not a browser-policy race, so say so immediately and specifically.
+          setVoiceSkipped(detail.reason as `tts_${string}`);
+        } else if (
           unlocked &&
           !inGrace &&
           persistent &&
-          (detail.reason === "autoplay_blocked" || detail.reason === "tts_error")
+          (detail.reason === "autoplay_blocked" || detail.reason === "playback_error")
         ) {
           setVoiceSkipped(detail.reason);
         }
@@ -384,7 +393,9 @@ function CompanionPage() {
     };
     const onUnlock = () => {
       unlocked = true;
-      setVoiceSkipped((cur) => (cur === "autoplay_blocked" || cur === "tts_error" ? null : cur));
+      setVoiceSkipped((cur) =>
+        cur === "autoplay_blocked" || cur === "playback_error" ? null : cur,
+      );
     };
     window.addEventListener("companion:first-gesture", onFirstGesture);
     window.addEventListener("companion:voice-status", onStatus);
@@ -915,57 +926,31 @@ function CompanionPage() {
       // first complete sentence as soon as it streams in. Remaining text
       // is enqueued after streaming completes; chunks play sequentially.
       beginSpeakTurn();
-      let spokenChars = 0;
-      // Flush on sentence boundary, but only AFTER we've buffered a real
-      // chunk (~220 chars OR a paragraph break). Smaller flushes mean more
-      // serial TTS round-trips → dead air between bullets. We also run
-      // `bulletsToProse()` over the unspoken tail before searching for a
-      // boundary so list markers and "header:" patterns don't fragment
-      // playback into one-line clips.
-      const SENTENCE_RE = /[.!?][\s)\]"']*\s/;
-      const PARAGRAPH_RE = /\n\s*\n/;
-      const MIN_FLUSH_CHARS = 220;
+      // Sentence chunks are released the moment they are final (the first one
+      // small, so audio starts while the model is still writing); the speech
+      // scheduler requests them from the TTS provider two ahead of playback
+      // and plays them back to back. See lib/companion/speech-chunker.ts and
+      // speech-scheduler.ts. `bulletsToProse()` still runs over each chunk so
+      // list markers and "header:" patterns don't become one-line clips.
+      const chunker = new StreamingChunker();
+      const speakChunks = (chunks: SpeechChunk[]) => {
+        for (const c of chunks) {
+          const segment = bulletsToProse(c.text).trim();
+          if (segment) {
+            speakQueued(segment, {
+              voice: prefs?.voiceId ?? null,
+              source: "assistant_reply",
+              preChunked: true,
+              pauseAfterMs: c.pauseAfterMs,
+            });
+          }
+        }
+      };
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       let assistant = "";
       let done = false;
-
-      const flushReady = (force: boolean) => {
-        // Only call after assistant updates; flushes one chunk at a time.
-        while (true) {
-          const rawTail = assistant.slice(spokenChars);
-          if (!rawTail.trim()) return;
-          // Prefer a paragraph break — natural breath, large chunk.
-          const pIdx = rawTail.search(PARAGRAPH_RE);
-          if (pIdx !== -1) {
-            const cutLen = pIdx + (rawTail.slice(pIdx).match(PARAGRAPH_RE)?.[0].length ?? 2);
-            const segment = bulletsToProse(rawTail.slice(0, cutLen)).trim();
-            spokenChars += cutLen;
-            if (segment)
-              speakQueued(segment, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
-            continue;
-          }
-          // Otherwise wait until we have a sentence boundary past the min.
-          if (rawTail.length < MIN_FLUSH_CHARS && !force) return;
-          const m = rawTail.match(SENTENCE_RE);
-          if (!m || m.index === undefined) {
-            if (!force) return;
-            const segment = bulletsToProse(rawTail).trim();
-            spokenChars += rawTail.length;
-            if (segment)
-              speakQueued(segment, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
-            return;
-          }
-          // Don't flush a tiny first sentence; wait for more material.
-          if (m.index + m[0].length < MIN_FLUSH_CHARS && !force) return;
-          const cutLen = m.index + m[0].length;
-          const segment = bulletsToProse(rawTail.slice(0, cutLen)).trim();
-          spokenChars += cutLen;
-          if (segment)
-            speakQueued(segment, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
-        }
-      };
 
       while (!done) {
         const { done: rDone, value } = await reader.read();
@@ -989,15 +974,15 @@ function CompanionPage() {
               if (!assistant) emitDebug("ai-first-token");
               assistant += delta;
               setMessages([...baseMessages, { role: "assistant", content: assistant }]);
-              flushReady(false);
+              speakChunks(chunker.push(delta));
             }
           } catch {
             /* noop */
           }
         }
       }
-      // Flush whatever's left — force=true ignores the min-size gate.
-      flushReady(true);
+      // Flush whatever is left of the reply (the last, possibly short, sentence).
+      speakChunks(chunker.flush());
       emitDebug("ai-done", `${assistant.length}c`);
     } catch (e) {
       if ((e as { name?: string })?.name !== "AbortError") {
@@ -1388,7 +1373,7 @@ function CompanionPage() {
               className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
             >
               <span aria-hidden className="inline-block h-1.5 w-1.5 rounded-full bg-amber-300" />
-              Voice unavailable — text still works
+              {ttsBadgeLabel(voiceFailReason)}
             </p>
           ) : null}
         </div>
@@ -1407,8 +1392,19 @@ function CompanionPage() {
                   prepareVoicePlayback();
                   void speak(last.content, { voice: prefs?.voiceId ?? null, source: "manual" });
                 }
-              } else {
+              } else if (voiceSkipped === "quiet_hours") {
                 setVoiceSkipped(null);
+              } else {
+                // autoplay_blocked / playback_error / tts_*: this tap IS the user gesture iOS
+                // asked for, so retry the last reply right now (providers, then device voice).
+                // Forget earlier provider failures so the retry really tries them again.
+                resetTtsProviderHealth();
+                setVoiceSkipped(null);
+                const last = [...messages].reverse().find((m) => m.role === "assistant");
+                if (last?.content) {
+                  prepareVoicePlayback();
+                  void speak(last.content, { voice: prefs?.voiceId ?? null, source: "manual" });
+                }
               }
             }}
             className="mx-auto mt-2 flex max-w-[20rem] items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-3 py-2 text-left text-xs text-foreground/90 transition hover:bg-primary/15"
@@ -1427,13 +1423,12 @@ function CompanionPage() {
                   voice back.
                 </>
               )}
-              {voiceSkipped === "autoplay_blocked" && (
-                <>🔈 Your browser blocked autoplay. Tap Aura once to unlock voice playback.</>
-              )}
-              {voiceSkipped === "tts_error" && (
+              {(voiceSkipped === "autoplay_blocked" ||
+                voiceSkipped === "playback_error" ||
+                voiceSkipped.startsWith("tts_")) && (
                 <>
-                  ⚠️ Voice playback hit an error. Text is still here — try again or check your
-                  connection.
+                  {voiceSkipped === "autoplay_blocked" ? "🔈" : "⚠️"}{" "}
+                  {ttsReasonMessage(voiceSkipped.replace(/^tts_/, ""))}
                 </>
               )}
             </span>
@@ -1626,7 +1621,7 @@ function CompanionPage() {
           ) : voiceStatus === "failed" ? (
             <>
               <AlertCircle className="h-3 w-3 text-destructive" />
-              Voice unavailable — reply shown in chat
+              {ttsBadgeLabel(voiceFailReason)}
             </>
           ) : localPrefs.voiceRepliesEnabled ? (
             <>

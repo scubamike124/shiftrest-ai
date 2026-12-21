@@ -147,27 +147,41 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
             `[tts-elevenlabs] provider_start voice=${voiceId} mode=${mode} textLen=${textLen}`,
           );
           const providerT0 = Date.now();
-          const upstream = await fetch(
-            `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?output_format=mp3_44100_128`,
-            {
-              method: "POST",
-              headers: {
-                "xi-api-key": apiKey,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                text: (preset.prefix + text).slice(0, 4000),
-                model_id: "eleven_turbo_v2_5",
-                voice_settings: {
-                  stability: preset.stability,
-                  similarity_boost: preset.similarity,
-                  style: preset.style,
-                  use_speaker_boost: preset.boost,
-                  speed: preset.speed,
+          // A client that goes away (barge-in, navigation) must stop paid generation,
+          // and a provider that never answers must not hang the route: abort upstream on
+          // either. The header timeout is cleared once ElevenLabs starts answering.
+          const upstreamCtrl = new AbortController();
+          const onClientAbort = () => upstreamCtrl.abort();
+          if (request.signal?.aborted) upstreamCtrl.abort();
+          request.signal?.addEventListener("abort", onClientAbort, { once: true });
+          const headerTimer = setTimeout(() => upstreamCtrl.abort(), 12_000);
+          let upstream: Response;
+          try {
+            upstream = await fetch(
+              `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?output_format=mp3_44100_128`,
+              {
+                method: "POST",
+                signal: upstreamCtrl.signal,
+                headers: {
+                  "xi-api-key": apiKey,
+                  "Content-Type": "application/json",
                 },
-              }),
-            },
-          );
+                body: JSON.stringify({
+                  text: (preset.prefix + text).slice(0, 4000),
+                  model_id: "eleven_turbo_v2_5",
+                  voice_settings: {
+                    stability: preset.stability,
+                    similarity_boost: preset.similarity,
+                    style: preset.style,
+                    use_speaker_boost: preset.boost,
+                    speed: preset.speed,
+                  },
+                }),
+              },
+            );
+          } finally {
+            clearTimeout(headerTimer);
+          }
           console.log(
             `[tts-elevenlabs] provider_headers ms=${Date.now() - providerT0} status=${upstream.status}`,
           );
@@ -220,12 +234,15 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
           console.error(
             `[tts-elevenlabs] provider_failure reason=network ms=${Date.now() - t0} err=${e instanceof Error ? e.message : String(e)}`,
           );
-          const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
-          notifyOwnerAsync({
-            severity: "high",
-            service: "tts-elevenlabs",
-            message: `ElevenLabs network error: ${e instanceof Error ? e.message : String(e)}`,
-          });
+          // A listener that went away (barge-in / navigation) is not an outage: no alert.
+          if (!request.signal?.aborted) {
+            const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
+            notifyOwnerAsync({
+              severity: "high",
+              service: "tts-elevenlabs",
+              message: `ElevenLabs network error: ${e instanceof Error ? e.message : String(e)}`,
+            });
+          }
           return fallback("unavailable", messageFromReason("unavailable"));
         }
       },

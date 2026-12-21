@@ -7,12 +7,20 @@
 //   3. cancel-prior policy — a newer turn supersedes any in-flight one.
 //
 // Audio pipeline (built ONCE, never rewired):
-//   <audio>  →  MediaElementSource  →  Gain (loudness boost)
-//                                    →  DynamicsCompressor (soft limit)
-//                                    →  destination + Analyser (lip-sync)
+//   AudioBufferSource / <audio> → Gain (loudness boost)
+//                               → WaveShaper (stateless soft clip)
+//                               → destination + Analyser (lip-sync)
 //
 // All chunks of every turn (greeting AND replies) share this exact
 // pipeline, so perceived loudness is identical across the session.
+//
+// Sentence-to-sentence timing (the "3-4 seconds of silence" fix):
+//   text → speech-chunker (sentence chunks, first one small)
+//        → speech-scheduler (TTS requests pipelined 2 ahead, max 2 in flight,
+//          timeouts/retry/skip, cancel on stop)
+//        → playback env below: decoded AudioBuffers are scheduled back to
+//          back on the AudioContext clock (source.start(when)), with a plain
+//          <audio> fallback when the context cannot run.
 
 import { supabase } from "@/integrations/supabase/client";
 import { inQuietHours } from "./quiet-hours";
@@ -20,16 +28,20 @@ import { loadLocalPrefs } from "./voice-action-prefs";
 import { track } from "./analytics";
 import { isQuietModeOn } from "@/lib/quiet-mode";
 import { normalizeForSpeech } from "./speech-normalize";
-import { getTtsProvider, getElevenVoice, setTtsProvider, ELEVEN_VOICES } from "./renderer-pref";
-import { aiFetchBackground, isAIConsentRefusal } from "@/lib/ai/consent-client";
-
-// Session-level kill switch — if ElevenLabs errors once, fall back to
-// OpenAI for the rest of the session so the user is never stranded silent.
-let elevenLabsBlocked = false;
+import { getTtsProvider, getElevenVoice, ELEVEN_VOICES } from "./renderer-pref";
+import { aiFetchBackground } from "@/lib/ai/consent-client";
+import { fetchSpeechAudio, isTtsProviderCoolingDown, type TtsProviderName } from "./tts-fetch";
+import { cancelDeviceSpeech, deviceSpeechSupported, speakOnDevice } from "./device-speech";
+import { planChunks } from "./speech-chunker";
+import { GaplessSpeechQueue, type SchedulerEnv } from "./speech-scheduler";
+import { SpeechAudioCache } from "./speech-cache";
 
 // Hard env flag: explicitly disable ElevenLabs (defaults ON).
-// ElevenLabs is the premium primary; OpenAI is the automatic fallback when
-// EL stalls (2.5 s TTFB watchdog) or returns a non-OK response.
+// ElevenLabs (paid) is only ever used when the user chose it in Settings
+// (getTtsProvider() === "elevenlabs"); the default chain is OpenAI -> device voice.
+// When it is chosen, OpenAI is the automatic fallback when EL stalls (2.5 s TTFB
+// watchdog) or fails, and a failing provider cools down instead of being latched
+// off (or the user's saved choice overwritten) for the session.
 const ELEVENLABS_FLAG_ON =
   typeof import.meta === "undefined" ||
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
@@ -43,26 +55,10 @@ let outputWarmed = false;
 // ── Response cache ────────────────────────────────────────────────────
 // Small in-memory LRU keyed by `${provider}|${voiceId}|${mode}|${text}`.
 // Skips the network and provider cost for fixed strings (greetings, brief
-// intros, sleep cues) that repeat across a session.
-const TTS_CACHE_MAX = 30;
-const ttsCache = new Map<string, Blob>();
-function ttsCacheGet(key: string): Blob | null {
-  const hit = ttsCache.get(key);
-  if (!hit) return null;
-  // LRU touch.
-  ttsCache.delete(key);
-  ttsCache.set(key, hit);
-  return hit;
-}
-function ttsCachePut(key: string, blob: Blob): void {
-  if (ttsCache.has(key)) ttsCache.delete(key);
-  ttsCache.set(key, blob);
-  while (ttsCache.size > TTS_CACHE_MAX) {
-    const first = ttsCache.keys().next().value;
-    if (first === undefined) break;
-    ttsCache.delete(first);
-  }
-}
+// intros, sleep cues) and repeated sentences, and joins a request that is
+// already in flight instead of starting an identical second one.
+type SpeechAudio = { blob: Blob; provider: "elevenlabs" | "openai"; key: string };
+const speechCache = new SpeechAudioCache<SpeechAudio>(30);
 
 let audioUnlocked = false;
 function markAudioUnlocked() {
@@ -73,9 +69,6 @@ function markAudioUnlocked() {
   }
 }
 
-let currentAudio: HTMLAudioElement | null = null;
-let currentUrl: string | null = null;
-let lastReqId = 0;
 let primedAudio: HTMLAudioElement | null = null;
 
 const SILENT_WAV =
@@ -125,68 +118,43 @@ export function prepareVoicePlayback(): void {
 /** Awaitable resume of the shared AudioContext. Prevents the "quiet first
  *  seconds" symptom on iOS Safari where audio.play() resolves before the
  *  context has actually resumed and the graph is still silent. */
+let resumeInflight: Promise<void> | null = null;
+let resumeGaveUpAt = 0;
 async function ensureContextRunning(): Promise<void> {
   if (!ensureAudioGraph() || !levelCtx) return;
-  if (levelCtx.state === "running") return;
-  try { await levelCtx.resume(); } catch { /* best effort */ }
+  const ctx = levelCtx;
+  if (ctx.state === "running") {
+    resumeGaveUpAt = 0;
+    return;
+  }
+  // One shared resume attempt, never one per chunk: concurrent callers join it, and
+  // after it timed out the <audio> fallback takes over without waiting again for a while.
+  if (resumeInflight) return resumeInflight;
+  if (resumeGaveUpAt && Date.now() - resumeGaveUpAt < 5000) return;
+  resumeInflight = Promise.race([
+    ctx.resume().catch(() => undefined),
+    // resume() can stay pending forever without a user gesture; cap the wait.
+    new Promise<void>((r) => setTimeout(r, 800)),
+  ])
+    .then(() => {
+      if (ctx.state !== "running") resumeGaveUpAt = Date.now();
+    })
+    .finally(() => {
+      resumeInflight = null;
+    });
+  return resumeInflight;
 }
 
 // ── Voice status events ────────────────────────────────────────────────
 type VoiceStatus = "started" | "ended" | "failed" | "skipped";
 function emitStatus(status: VoiceStatus, reason?: string) {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent("companion:voice-status", { detail: { status, reason } }),
-  );
+  window.dispatchEvent(new CustomEvent("companion:voice-status", { detail: { status, reason } }));
 }
 function emitTurnEnded() {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent("companion:turn-ended"));
 }
-
-function getMseAvailability(): {
-  MseCtor: typeof MediaSource | null;
-  path: "managed-media-source" | "media-source" | null;
-  hasManagedMediaSource: boolean;
-  hasMediaSource: boolean;
-  mseTypeSupported: boolean | null;
-} {
-  if (typeof window === "undefined") {
-    return {
-      MseCtor: null,
-      path: null,
-      hasManagedMediaSource: false,
-      hasMediaSource: false,
-      mseTypeSupported: null,
-    };
-  }
-  const managed = (window as unknown as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
-  const native = typeof MediaSource !== "undefined" ? MediaSource : undefined;
-  const MseCtor = managed ?? native ?? null;
-  let mseTypeSupported: boolean | null = null;
-  if (MseCtor && typeof MseCtor.isTypeSupported === "function") {
-    try {
-      mseTypeSupported = MseCtor.isTypeSupported("audio/mpeg");
-    } catch {
-      mseTypeSupported = false;
-    }
-  }
-  return {
-    MseCtor,
-    path: managed ? "managed-media-source" : native ? "media-source" : null,
-    hasManagedMediaSource: !!managed,
-    hasMediaSource: !!native,
-    mseTypeSupported,
-  };
-}
-
-
-// ── Sequential turn queue ──────────────────────────────────────────────
-let turnId = 0;
-type QueueItem = { text: string; opts: SpeakOptions; turn: number };
-const queue: QueueItem[] = [];
-let draining = false;
-
 
 // ── Audio graph (built ONCE, never re-wired) ─────────────────────────
 // Final chain:  source → Gain → WaveShaper (stateless soft-clip) →
@@ -207,7 +175,7 @@ const sourcedAudios = new WeakSet<HTMLAudioElement>();
 // Pre-shaper drive — pushes the soft-clip into useful range.
 // Bumped slightly (1.15 → 1.20) to compensate for ElevenLabs speaker_boost
 // being disabled in normal/sleep presets. Still calm bedtime-level loudness.
-const VOICE_GAIN = 1.20;
+const VOICE_GAIN = 1.2;
 // Pre-shaper makeup — kept in the graph at unity so the soft-clip curve
 // still receives the same signal path; raise to bring back headroom if needed.
 const VOICE_MAKEUP = 1.0;
@@ -231,7 +199,6 @@ function buildSoftClipCurve(samples = 2048): Float32Array {
   return curve;
 }
 
-
 async function warmOutputDevice(): Promise<void> {
   // Push ~40 ms of near-silent buffer through the graph so the OS audio
   // device is already running when the TTS blob's first sample arrives.
@@ -247,16 +214,45 @@ async function warmOutputDevice(): Promise<void> {
     src.buffer = buf;
     src.connect(levelGain);
     src.start();
-  } catch { /* best-effort */ }
+  } catch {
+    /* best-effort */
+  }
+}
+
+let contextRecoveryWired = false;
+/** iOS suspends/interrupts the context for calls, Siri, lock and backgrounding: come back when possible. */
+function wireContextRecovery(ctx: AudioContext): void {
+  if (contextRecoveryWired) return;
+  contextRecoveryWired = true;
+  try {
+    ctx.onstatechange = () => onContextStateChange();
+  } catch {
+    /* noop */
+  }
+  const resume = () => {
+    if (levelCtx && levelCtx.state !== "running") void levelCtx.resume?.().catch(() => undefined);
+  };
+  try {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") resume();
+    });
+    window.addEventListener("pageshow", resume);
+  } catch {
+    /* noop */
+  }
 }
 
 function ensureAudioGraph(): boolean {
   if (typeof window === "undefined") return false;
   try {
     const AC: typeof AudioContext | undefined =
-      window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return false;
-    if (!levelCtx) levelCtx = new AC();
+    if (!levelCtx) {
+      levelCtx = new AC();
+      wireContextRecovery(levelCtx);
+    }
     if (levelCtx.state === "suspended") levelCtx.resume().catch(() => undefined);
     if (!levelGain) {
       levelGain = levelCtx.createGain();
@@ -289,7 +285,6 @@ function ensureAudioGraph(): boolean {
     return false;
   }
 }
-
 
 function wireElementIntoGraph(audio: HTMLAudioElement): void {
   if (!ensureAudioGraph() || !levelCtx || !levelGain) return;
@@ -329,13 +324,13 @@ function pushPeakSample(rms: number, nowMs: number) {
   }
 }
 
-function startLevelMeter(audio: HTMLAudioElement) {
+function startLevelMeter() {
   if (typeof window === "undefined" || !levelAnalyser) return;
   const analyser = levelAnalyser;
   const buf = new Uint8Array(analyser.fftSize);
   if (levelRaf) cancelAnimationFrame(levelRaf);
   const tick = () => {
-    if (currentAudio !== audio || audio.paused || audio.ended) {
+    if (!speakingNow) {
       emitLevel(0);
       levelRaf = 0;
       return;
@@ -370,23 +365,618 @@ export type SpeakOptions = {
   /** Pass 2 — pacing/timbre preset. Defaults to "normal".
    *  Sleep mode picks "sleep" automatically when companionMode === "sleep". */
   mode?: "normal" | "sleep" | "encouraging" | "thinking";
+  /** The text is already cut into speakable chunks by the caller (the
+   *  streaming reply loop); do not re-chunk it. */
+  preChunked?: boolean;
+  /** Extra silence after a pre-chunked piece (paragraph breath). */
+  pauseAfterMs?: number;
 };
 
-export function stopSpeaking(): void {
-  lastReqId += 1;
-  turnId += 1;
-  queue.length = 0;
+// ── Provider requests ──────────────────────────────────────────────────
+type ChunkMeta = {
+  mode: "normal" | "sleep" | "encouraging" | "thinking";
+  voice: string | null;
+  /** Why the provider chain produced no audio (set by requestSpeech). */
+  failure?: string;
+};
+
+function isValidElevenVoice(v: string | null | undefined): v is string {
+  return !!v && ELEVEN_VOICES.some((entry) => entry.id === v);
+}
+
+/**
+ * Fetches (or joins, or reuses) the audio for one already-normalized chunk
+ * through the provider chain in tts-fetch.ts (preferred -> other provider).
+ * Returns null when no provider produced audio; `meta.failure` then holds the
+ * classified reason and the scheduler's recover() hands the chunk to the
+ * on-device voice.
+ */
+async function requestSpeech(
+  spoken: string,
+  meta: ChunkMeta,
+  signal: AbortSignal,
+): Promise<SpeechAudio | null> {
+  const wantEleven =
+    ELEVENLABS_FLAG_ON &&
+    !isTtsProviderCoolingDown("elevenlabs") &&
+    getTtsProvider() === "elevenlabs";
+  const provider: TtsProviderName = wantEleven ? "elevenlabs" : "openai";
+  // Guard against legacy OpenAI voice IDs (e.g. "verse") leaking into the
+  // ElevenLabs endpoint. Only accept opts.voice if it matches a curated
+  // ElevenLabs voice; otherwise fall back to the user's preferred voice.
+  const voice =
+    provider === "elevenlabs"
+      ? isValidElevenVoice(meta.voice)
+        ? meta.voice
+        : getElevenVoice()
+      : (meta.voice ?? undefined);
+  const mode = meta.mode;
+  const cacheKey = `${provider}|${voice ?? "-"}|${mode}|${spoken}`;
+  return speechCache.get(
+    cacheKey,
+    async (sig) => {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess.session?.access_token;
+      // Provider chain with honest failure reasons (see tts-fetch.ts): preferred
+      // provider, then the other one; non-audio 200s, 401/402/429/5xx, timeouts and
+      // empty bodies are all classified instead of being fed to the decoder.
+      const result = await fetchSpeechAudio({
+        text: spoken,
+        mode,
+        token,
+        preferred: provider,
+        voices: {
+          openai: meta.voice ?? undefined,
+          elevenlabs: isValidElevenVoice(meta.voice) ? meta.voice : getElevenVoice(),
+        },
+        enabled: (p) => p !== "elevenlabs" || ELEVENLABS_FLAG_ON,
+        // Every request goes through the AI-consent gate (Guideline 5.1.2(i)): without
+        // permission nothing is sent, the refusal is classified as "consent" and the
+        // chunk is spoken by the on-device voice (which sends nothing anywhere).
+        fetchImpl: (input, init) => aiFetchBackground(input, init),
+        signal: sig,
+      });
+      // A barge-in is a dead turn: no health update, no failure reason, no cache entry.
+      if (sig.aborted) throw new Error("aborted");
+      if (!result.ok) {
+        meta.failure = result.reason;
+        return null;
+      }
+      const servedKey = `${result.provider}|${voice ?? "-"}|${mode}|${spoken}`;
+      const served: SpeechAudio = { blob: result.blob, provider: result.provider, key: servedKey };
+      // Cached under the provider that really served it (below), never under the
+      // requested provider's key when a fallback provider answered.
+      speechCache.put(servedKey, served);
+      return served;
+    },
+    signal,
+    (v) => v.provider === provider,
+  );
+}
+
+// ── Playback env: gapless AudioBuffer scheduling + sequential fallbacks ─
+// "web"    decoded AudioBuffer scheduled on the AudioContext clock (gapless)
+// "html"   plain <audio> element (context cannot run / clip cannot be decoded)
+// "device" the iPhone's own voice (speechSynthesis) for a chunk no provider could speak
+//
+// Ordering rule: chunks play strictly in reply order. A run of "web" chunks is
+// scheduled back to back on the audio clock; a non-web chunk is a BARRIER: it
+// starts only after every scheduled web clip has ended, and web chunks behind it
+// are scheduled only after it has ended. (Scheduling them at the old tail time
+// made a device-voice chunk and the next clip talk over each other.)
+type Playable =
+  | { kind: "web"; buffer: AudioBuffer; atten: number }
+  | { kind: "html"; blob: Blob; atten: number; key: string }
+  | { kind: "device"; text: string; mode: string; cause: string };
+
+/** A playback failure with the reason the UI should show (tts_<cause>, …). */
+class SpeechFailure extends Error {
+  reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** The audio session was interrupted (call, Siri, lock, backgrounding) and never came back in time. */
+class InterruptedError extends Error {
+  constructor() {
+    super("audio interrupted");
+  }
+}
+
+/** Safety margin when (re)starting after silence, so start(when) is never in the past. */
+const START_SAFETY_S = 0.03;
+/** After the audio clock says a clip should be over, wait this long for `onended` before counting it ended. */
+const END_MARGIN_MS = 400;
+/** A context that stays non-running this long while clips are scheduled is considered interrupted. */
+let stallGiveUpMs = 4000;
+/** How long a hung <audio>.play() may take to start before the chunk is failed. */
+let htmlStartTimeoutMs = 8000;
+/** Test hook: shorten the interruption grace period. */
+export function setStallGiveUpMsForTests(ms: number): void {
+  stallGiveUpMs = ms;
+  htmlStartTimeoutMs = ms * 2;
+}
+
+type Hooks = { onStart(): void; onEnd(): void; onError(e: unknown): void };
+type EnvItem = { p: Playable; index: number; leadMs: number } & Hooks;
+type WebRec = {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  hooks: Hooks;
+  end: number;
+  done: boolean;
+  startTimer?: ReturnType<typeof setTimeout>;
+  wdTimer?: ReturnType<typeof setTimeout>;
+};
+
+let webTail = 0; // AudioContext time at which the last scheduled clip ends
+const webActive = new Set<WebRec>();
+const envQueue: EnvItem[] = [];
+let nonWebRunning = false;
+let envGen = 0;
+let envTimer: ReturnType<typeof setTimeout> | null = null;
+let stallTimer: ReturnType<typeof setTimeout> | null = null;
+let htmlUrl: string | null = null;
+
+function decodeAudioBuffer(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuffer> {
+  // Older WebKit only has the callback form of decodeAudioData.
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    try {
+      const maybe = ctx.decodeAudioData(data, resolve, reject);
+      if (maybe && typeof (maybe as Promise<AudioBuffer>).then === "function") {
+        (maybe as Promise<AudioBuffer>).then(resolve, reject);
+      }
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function runHtml(p: Extract<Playable, { kind: "html" }>, h: Hooks, gen: number, done: () => void) {
+  ensureAudioGraph();
+  if (!primedAudio) {
+    primedAudio = new Audio();
+    primedAudio.preload = "auto";
+    primedAudio.setAttribute("playsinline", "true");
+    primedAudio.crossOrigin = "anonymous";
+  }
+  wireElementIntoGraph(primedAudio);
+  const audio = primedAudio;
+  audio.volume = p.atten;
+  const url = URL.createObjectURL(p.blob);
+  htmlUrl = url;
+  audio.src = url;
+  const release = () => {
+    if (htmlUrl === url) {
+      URL.revokeObjectURL(url);
+      htmlUrl = null;
+    }
+  };
+  // A hung play() / a lost `ended` must not block every later chunk: watchdogs end the clip.
+  let finished = false;
+  const wd: { start?: ReturnType<typeof setTimeout>; end?: ReturnType<typeof setTimeout> } = {};
+  const finish = (fn: () => void) => {
+    if (finished || gen !== envGen) return;
+    finished = true;
+    clearTimeout(wd.start);
+    clearTimeout(wd.end);
+    release();
+    fn();
+    done();
+  };
+  wd.start = setTimeout(
+    () => finish(() => h.onError(new Error("audio start timeout"))),
+    htmlStartTimeoutMs,
+  );
+  audio.onended = () => finish(() => h.onEnd());
+  audio.onerror = () =>
+    finish(() => {
+      speechCache.delete(p.key); // an undecodable clip must not be served again
+      h.onError(new Error("audio element error"));
+    });
+  audio
+    .play()
+    .then(() => {
+      if (gen !== envGen || finished) return;
+      clearTimeout(wd.start);
+      markAudioUnlocked();
+      h.onStart();
+      const d = audio.duration;
+      wd.end = setTimeout(
+        () => {
+          try {
+            audio.pause();
+          } catch {
+            /* noop */
+          }
+          finish(() => h.onEnd());
+        },
+        (Number.isFinite(d) && d > 0 ? d * 1000 : 60_000) + 3000,
+      );
+    })
+    .catch((e) =>
+      finish(() => {
+        if (!(e instanceof DOMException && e.name === "NotAllowedError")) speechCache.delete(p.key);
+        h.onError(e);
+      }),
+    );
+}
+
+function runDevice(
+  p: Extract<Playable, { kind: "device" }>,
+  h: Hooks,
+  gen: number,
+  done: () => void,
+) {
+  // Last link of the chain: the device's own voice (no network, no key, no cost).
+  void speakOnDevice(p.text, {
+    rate: p.mode === "sleep" ? 0.9 : 1,
+    onStart: () => {
+      if (gen === envGen) h.onStart();
+    },
+  }).then((result) => {
+    if (gen !== envGen) return;
+    track({ event: "voice_fallback", via: "device", cause: p.cause, result });
+    if (result === "spoken") {
+      window.dispatchEvent(
+        new CustomEvent("companion:voice-degraded", { detail: { via: "device", cause: p.cause } }),
+      );
+      h.onEnd();
+    } else if (result === "blocked") {
+      // The OS needs a tap (same as <audio>).
+      h.onError(new DOMException("device voice needs a tap", "NotAllowedError"));
+    } else {
+      h.onError(new SpeechFailure(`tts_${p.cause}`));
+    }
+    done();
+  });
+}
+
+function finishWeb(rec: WebRec, error?: unknown): void {
+  if (rec.done) return;
+  rec.done = true;
+  if (rec.startTimer) clearTimeout(rec.startTimer);
+  if (rec.wdTimer) clearTimeout(rec.wdTimer);
+  webActive.delete(rec);
+  rec.src.onended = null;
   try {
-    currentAudio?.pause();
+    if (error !== undefined) rec.src.stop();
   } catch {
     /* noop */
   }
-  if (currentUrl) {
-    URL.revokeObjectURL(currentUrl);
-    currentUrl = null;
+  try {
+    rec.src.disconnect();
+    rec.gain.disconnect();
+  } catch {
+    /* noop */
   }
-  currentAudio = null;
+  if (error !== undefined) rec.hooks.onError(error);
+  else rec.hooks.onEnd();
+  if (webActive.size === 0 && stallTimer) {
+    clearTimeout(stallTimer);
+    stallTimer = null;
+  }
+  pumpEnv();
+}
+
+/** The context stayed non-running: end every scheduled clip as interrupted so the scheduler can recover them. */
+function failStuckClips(): void {
+  stallTimer = null;
+  if (!levelCtx || levelCtx.state === "running") return;
+  const now = levelCtx.currentTime;
+  for (const rec of [...webActive]) {
+    // A clip the audio clock has already played to its end was audible: it is done,
+    // not interrupted. Only a clip cut part-way is recovered (replayed in full).
+    if (rec.end <= now) finishWeb(rec);
+    else finishWeb(rec, new InterruptedError());
+  }
+}
+
+/** Called on AudioContext statechange: arm / disarm the interruption grace timer. */
+function onContextStateChange(): void {
+  const ctx = levelCtx;
+  if (!ctx) return;
+  if (ctx.state === "running") {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
+    resumeGaveUpAt = 0;
+    return;
+  }
+  // 'suspended' / 'interrupted' (call, Siri, lock, backgrounding): try to come back, but
+  // do not leave scheduled clips (and the UI) hanging forever.
+  void ctx.resume?.().catch(() => undefined);
+  if (webActive.size > 0 && !stallTimer) stallTimer = setTimeout(failStuckClips, stallGiveUpMs);
+}
+
+function armWatchdog(rec: WebRec): void {
+  const ctx = levelCtx;
+  if (!ctx) return;
+  const check = () => {
+    if (rec.done) return;
+    const remainingMs = (rec.end - ctx.currentTime) * 1000;
+    if (remainingMs > 50) {
+      // Not over by the audio clock (it is frozen while interrupted): look again later.
+      if (ctx.state !== "running" && webActive.size > 0 && !stallTimer) {
+        stallTimer = setTimeout(failStuckClips, stallGiveUpMs);
+      }
+      rec.wdTimer = setTimeout(check, Math.min(remainingMs + END_MARGIN_MS, 2000));
+      return;
+    }
+    // The audio clock says it is over but `onended` never came: count it as ended.
+    finishWeb(rec);
+  };
+  rec.wdTimer = setTimeout(check, Math.max(0, (rec.end - ctx.currentTime) * 1000) + END_MARGIN_MS);
+}
+
+function scheduleWeb(p: Extract<Playable, { kind: "web" }>, item: EnvItem): void {
+  const ctx = levelCtx;
+  if (!ctx || !levelGain) {
+    item.onError(new Error("audio graph unavailable"));
+    return;
+  }
+  if (!outputWarmed) {
+    void warmOutputDevice();
+    outputWarmed = true;
+  }
+  const earliest = ctx.currentTime + START_SAFETY_S;
+  // Back to back with the previous clip when it is still running; otherwise
+  // (first clip, after a barrier, or we ran dry) start as soon as safely possible.
+  const start = webTail > earliest && webActive.size > 0 ? webTail + item.leadMs / 1000 : earliest;
+  const end = start + p.buffer.duration;
+  webTail = end;
+  const src = ctx.createBufferSource();
+  src.buffer = p.buffer;
+  const gain = ctx.createGain();
+  gain.gain.value = p.atten;
+  src.connect(gain);
+  gain.connect(levelGain);
+  const rec: WebRec = { src, gain, hooks: item, end, done: false };
+  webActive.add(rec);
+  // "Started" is driven by the AUDIO clock, not wall time, so the avatar text/visemes
+  // never run ahead while the context is frozen by an interruption.
+  const tick = () => {
+    if (rec.done) return;
+    const remainingMs = (start - ctx.currentTime) * 1000;
+    if (remainingMs <= 5) item.onStart();
+    else rec.startTimer = setTimeout(tick, Math.max(10, remainingMs));
+  };
+  tick();
+  src.onended = () => finishWeb(rec);
+  try {
+    src.start(start);
+  } catch (e) {
+    finishWeb(rec, e);
+    return;
+  }
+  armWatchdog(rec);
+}
+
+function startNonWeb(item: EnvItem & { p: Exclude<Playable, { kind: "web" }> }): void {
+  nonWebRunning = true;
+  const gen = envGen;
+  const done = () => {
+    if (gen !== envGen) return;
+    nonWebRunning = false;
+    pumpEnv();
+  };
+  const go = () => {
+    envTimer = null;
+    if (gen !== envGen) return;
+    if (item.p.kind === "html") runHtml(item.p, item, gen, done);
+    else runDevice(item.p, item, gen, done);
+  };
+  if (item.leadMs > 0) envTimer = setTimeout(go, item.leadMs);
+  else go();
+}
+
+function pumpEnv(): void {
+  for (;;) {
+    if (nonWebRunning) return;
+    const item = envQueue[0];
+    if (!item) return;
+    if (item.p.kind === "web") {
+      envQueue.shift();
+      scheduleWeb(item.p, item);
+      continue;
+    }
+    // Barrier: wait until every scheduled web clip has ended (finishWeb re-pumps).
+    if (webActive.size > 0) return;
+    envQueue.shift();
+    startNonWeb(item as EnvItem & { p: Exclude<Playable, { kind: "web" }> });
+    return;
+  }
+}
+
+const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
+  now: () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+
+  async decode(a) {
+    const atten = a.provider === "openai" ? OPENAI_FALLBACK_ATTEN : 1;
+    await ensureContextRunning();
+    if (levelCtx && levelCtx.state === "running") {
+      try {
+        const bytes = await a.blob.arrayBuffer();
+        const buffer = await decodeAudioBuffer(levelCtx, bytes);
+        return { kind: "web", buffer, atten };
+      } catch (e) {
+        console.warn("[speak] decodeAudioData failed, using <audio> for this chunk", e);
+        speechCache.delete(a.key);
+      }
+    }
+    return { kind: "html", blob: a.blob, atten, key: a.key };
+  },
+
+  enqueue(p, o) {
+    const item: EnvItem = {
+      p,
+      index: o.index,
+      leadMs: o.leadMs,
+      onStart: o.onStart,
+      onEnd: o.onEnd,
+      onError: o.onError,
+    };
+    // Keep reply order: a replacement for an earlier chunk (e.g. one cut by an
+    // interruption) goes BEFORE the queued chunks that follow it, never at the end.
+    const at = envQueue.findIndex((q) => q.index > item.index);
+    if (at === -1) envQueue.push(item);
+    else envQueue.splice(at, 0, item);
+    pumpEnv();
+  },
+
+  stopAll() {
+    envGen++;
+    envQueue.length = 0;
+    nonWebRunning = false;
+    for (const rec of [...webActive]) {
+      rec.done = true;
+      if (rec.startTimer) clearTimeout(rec.startTimer);
+      if (rec.wdTimer) clearTimeout(rec.wdTimer);
+      rec.src.onended = null;
+      try {
+        rec.src.stop();
+      } catch {
+        /* noop */
+      }
+      try {
+        rec.src.disconnect();
+        rec.gain.disconnect();
+      } catch {
+        /* noop */
+      }
+    }
+    webActive.clear();
+    webTail = 0;
+    if (stallTimer) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+    if (envTimer) {
+      clearTimeout(envTimer);
+      envTimer = null;
+    }
+    cancelDeviceSpeech();
+    try {
+      primedAudio?.pause();
+    } catch {
+      /* noop */
+    }
+    if (htmlUrl) {
+      URL.revokeObjectURL(htmlUrl);
+      htmlUrl = null;
+    }
+  },
+};
+
+// ── Turns ──────────────────────────────────────────────────────────────
+type SpeechQueue = GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>;
+let turnId = 0;
+let activeQueue: SpeechQueue | null = null;
+let speakingNow = false;
+
+function createQueue(): SpeechQueue {
+  const q: SpeechQueue = new GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>(
+    playbackEnv,
+    (text, meta, signal) => requestSpeech(text, meta ?? { mode: "normal", voice: null }, signal),
+    {
+      onStart: (chunk) => {
+        if (activeQueue !== q) return;
+        // The avatar computes its viseme sequence from this text; firing it
+        // when the chunk becomes audible keeps the mouth in step (it used to
+        // fire before the network request, seconds ahead of the sound).
+        window.dispatchEvent(
+          new CustomEvent("companion:speaking-text", {
+            detail: { text: chunk.text, mode: chunk.meta?.mode ?? "normal" },
+          }),
+        );
+        if (!speakingNow) {
+          speakingNow = true;
+          track({ event: "voice_played", chars: chunk.text.length });
+          emitStatus("started");
+          startLevelMeter();
+        }
+      },
+      // A chunk no provider could speak (every provider failed, or it is very
+      // late, or it cannot be decoded) is spoken by the device voice instead of
+      // being dropped. Playback errors of provider audio are not recovered here.
+      recover: (chunk, reason, error) => {
+        if (activeQueue !== q) return null;
+        const interrupted = reason === "playback" && error instanceof InterruptedError;
+        if (reason !== "failed" && reason !== "late" && reason !== "decode" && !interrupted) {
+          return null;
+        }
+        if (!deviceSpeechSupported()) return null;
+        const cause = chunk.meta?.failure ?? (reason === "late" ? "timeout" : "unavailable");
+        return { kind: "device", text: chunk.text, mode: chunk.meta?.mode ?? "normal", cause };
+      },
+      onSkip: (chunk, reason, error) => {
+        if (activeQueue !== q) return;
+        let failure: string;
+        if (error instanceof SpeechFailure) failure = error.reason;
+        else if (reason === "playback") {
+          // NotAllowedError = the OS wants a tap (autoplay policy, or the audio
+          // session was interrupted by a call / backgrounding). Anything else is a
+          // real playback error (e.g. NotSupportedError: undecodable data) and
+          // must not ask for a tap.
+          const name = error instanceof DOMException ? error.name : "";
+          failure = name === "NotAllowedError" ? "autoplay_blocked" : "playback_error";
+        } else
+          failure = `tts_${chunk.meta?.failure ?? (reason === "late" ? "timeout" : "unavailable")}`;
+        if (failure.startsWith("tts_")) track({ event: "voice_skipped", reason: "tts_error" });
+        emitStatus("failed", failure);
+      },
+      onDrained: () => {
+        if (activeQueue !== q) return;
+        activeQueue = null;
+        speakingNow = false;
+        stopLevelMeter();
+        emitStatus("ended");
+        emitTurnEnded();
+      },
+    },
+    // The provider chain bounds each request itself (per-provider first-byte
+    // timeouts, then the other provider), so the scheduler's own timeout is only
+    // a backstop and must not retry a whole chain.
+    { requestTimeoutMs: 30_000, maxAttempts: 1, lateSkipMs: 12_000 },
+  );
+  return q;
+}
+
+/** Normalizes a raw chunk for the TTS provider and hands it to the queue. */
+function addChunk(q: SpeechQueue, raw: string, opts: SpeakOptions, pauseAfterMs: number): void {
+  const prefs = loadLocalPrefs();
+  const mode = opts.mode ?? (prefs.companionMode === "sleep" ? "sleep" : "normal");
+  const spoken = normalizeForSpeech(raw, mode === "sleep" ? "sleep" : "normal");
+  if (!spoken.trim()) return;
+  q.add(spoken, { pauseAfterMs, meta: { mode, voice: opts.voice ?? null } });
+}
+
+function enqueueText(q: SpeechQueue, text: string, opts: SpeakOptions): void {
+  if (opts.preChunked) {
+    addChunk(q, text, opts, opts.pauseAfterMs ?? 0);
+    return;
+  }
+  for (const c of planChunks(text)) addChunk(q, c.text, opts, c.pauseAfterMs);
+}
+
+/** Silences and forgets the current turn. Returns true when something was audible. */
+function cancelActiveTurn(): boolean {
+  turnId += 1;
+  const q = activeQueue;
+  activeQueue = null;
+  q?.stop();
+  cancelDeviceSpeech();
+  const wasSpeaking = speakingNow;
+  speakingNow = false;
   stopLevelMeter();
+  return wasSpeaking;
+}
+
+export function stopSpeaking(): void {
+  cancelActiveTurn();
   emitStatus("ended");
 }
 
@@ -395,6 +985,7 @@ export function beginSpeakTurn(): number {
   return ++turnId;
 }
 
+/** Speaks `text` now, superseding anything already speaking. Resolves when it has been spoken. */
 export async function speak(text: string, opts: SpeakOptions = {}): Promise<void> {
   if (typeof window === "undefined") return;
   const t = text?.trim();
@@ -417,17 +1008,22 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<void
     emitTurnEnded();
     return;
   }
-
-  const myId = ++lastReqId;
-  try {
-    await playOnce(t, opts, () => myId === lastReqId);
-  } catch {
-    track({ event: "voice_skipped", reason: "tts_error" });
-    emitStatus("failed", "tts_error");
+  // A newer turn supersedes the current one (no "ended" unless it was audible).
+  if (cancelActiveTurn()) emitStatus("ended");
+  const q = createQueue();
+  activeQueue = q;
+  enqueueText(q, t, opts);
+  if (q.chunks.length === 0) {
+    // Nothing speakable survived normalization (emoji only, a bare link…).
+    activeQueue = null;
+    emitStatus("skipped", "empty");
+    emitTurnEnded();
+    return;
   }
-  emitTurnEnded();
+  await q.whenDrained();
 }
 
+/** Appends `text` to the current turn (starting one if needed); chunks play back to back. */
 export function speakQueued(text: string, opts: SpeakOptions = {}): void {
   if (typeof window === "undefined") return;
   const t = text?.trim();
@@ -441,383 +1037,9 @@ export function speakQueued(text: string, opts: SpeakOptions = {}): void {
     emitStatus("skipped", "quiet_hours");
     return;
   }
-  const myTurn = turnId || ++turnId;
-  queue.push({ text: t, opts, turn: myTurn });
-  if (!draining) void drainQueue();
-}
-
-async function drainQueue(): Promise<void> {
-  draining = true;
-  try {
-    while (queue.length > 0) {
-      const next = queue.shift()!;
-      if (next.turn !== turnId) continue;
-      const prefs = loadLocalPrefs();
-      if (!prefs.voiceRepliesEnabled) {
-        emitStatus("skipped", "disabled");
-        continue;
-      }
-      if (inQuietHours(prefs.quietHours) || isQuietModeOn()) {
-        emitStatus("skipped", "quiet_hours");
-        continue;
-      }
-      // Pipeline: kick off a fetch for the NEXT chunk in parallel with the
-      // current chunk's playback so the network round-trip is hidden behind
-      // audio time instead of adding a dead gap between sentences.
-      const upcoming = queue[0];
-      if (upcoming && upcoming.turn === turnId) {
-        void prefetchTts(upcoming.text, upcoming.opts);
-      }
-      try {
-        await playOnce(next.text, next.opts, () => next.turn === turnId);
-      } catch {
-        track({ event: "voice_skipped", reason: "tts_error" });
-        emitStatus("failed", "tts_error");
-      }
-    }
-  } finally {
-    draining = false;
-    emitTurnEnded();
+  if (!activeQueue || activeQueue.isStopped) {
+    turnId = turnId || 1;
+    activeQueue = createQueue();
   }
-}
-
-/**
- * Best-effort TTS prefetch: fetches audio for `text` and stores it in the
- * same cache `playOnce()` reads from, so the subsequent playOnce() call is
- * an instant cache hit instead of a network round-trip. Silently no-ops on
- * error — playOnce() will do its own fetch with full fallback semantics.
- */
-async function prefetchTts(text: string, opts: SpeakOptions): Promise<void> {
-  try {
-    const prefs = loadLocalPrefs();
-    const mode = opts.mode ?? (prefs.companionMode === "sleep" ? "sleep" : "normal");
-    const spoken = normalizeForSpeech(text, mode === "sleep" ? "sleep" : "normal");
-    const wantEleven =
-      ELEVENLABS_FLAG_ON && !elevenLabsBlocked && getTtsProvider() === "elevenlabs";
-    const provider = wantEleven ? "elevenlabs" : "openai";
-    const endpoint = provider === "elevenlabs" ? "/api/tts-elevenlabs" : "/api/tts";
-    const isValidElevenVoice = (v: string | null | undefined): v is string =>
-      !!v && ELEVEN_VOICES.some((entry) => entry.id === v);
-    const voice = provider === "elevenlabs"
-      ? (isValidElevenVoice(opts.voice) ? opts.voice : getElevenVoice())
-      : (opts.voice ?? undefined);
-    const cacheKey = `${provider}|${voice ?? "-"}|${mode}|${spoken}`;
-    if (ttsCacheGet(cacheKey)) return;
-    const { data: sess } = await supabase.auth.getSession();
-    const token = sess.session?.access_token;
-    const resp = await aiFetchBackground(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ text: spoken, voice, mode }),
-    });
-    const ct = (resp.headers.get("content-type") ?? "").toLowerCase();
-    if (!resp.ok) return;
-    if (provider === "elevenlabs" && !ct.startsWith("audio/")) return;
-    const blob = await resp.blob();
-    const finalProvider = elevenLabsBlocked ? "openai" : provider;
-    ttsCachePut(`${finalProvider}|${voice ?? "-"}|${mode}|${spoken}`, blob);
-  } catch {
-    // Best-effort — playOnce() will handle the miss with full fallback logic.
-  }
-}
-
-/**
- * Feed a streaming ElevenLabs (or other audio/mpeg) response body into a
- * MediaSource so <audio> can start playing at first byte. On successful
- * completion, invokes `onDone` with the accumulated Blob so playOnce()'s
- * response cache still gets populated for a subsequent replay.
- */
-async function pumpBodyIntoMediaSource(
-  ms: MediaSource,
-  body: ReadableStream<Uint8Array>,
-  onDone: (blob: Blob) => void,
-): Promise<void> {
-  try {
-    await new Promise<void>((resolve) => {
-      if (ms.readyState === "open") resolve();
-      else ms.addEventListener("sourceopen", () => resolve(), { once: true });
-    });
-    let sb: SourceBuffer;
-    try {
-      sb = ms.addSourceBuffer("audio/mpeg");
-    } catch {
-      try { ms.endOfStream(); } catch { /* noop */ }
-      return;
-    }
-    // ManagedMediaSource (iOS Safari 17.1+) uses startstreaming/endstreaming
-    // to signal when the UA wants more bytes. We treat it as advisory —
-    // append as chunks arrive, but pause reads while the UA has told us to
-    // stop so Safari does not throttle us.
-    let streamingAllowed = true;
-    const anyMs = ms as unknown as EventTarget;
-    anyMs.addEventListener("startstreaming", () => { streamingAllowed = true; });
-    anyMs.addEventListener("endstreaming", () => { streamingAllowed = false; });
-    const reader = body.getReader();
-    const collected: Uint8Array[] = [];
-    const waitForIdle = () =>
-      new Promise<void>((resolve) => {
-        if (!sb.updating) return resolve();
-        sb.addEventListener("updateend", () => resolve(), { once: true });
-      });
-    const waitForResume = async () => {
-      while (!streamingAllowed) {
-        await new Promise<void>((resolve) => {
-          const onResume = () => {
-            anyMs.removeEventListener("startstreaming", onResume);
-            resolve();
-          };
-          anyMs.addEventListener("startstreaming", onResume);
-        });
-      }
-    };
-    let ok = true;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      collected.push(value);
-      await waitForIdle();
-      await waitForResume();
-      try {
-        sb.appendBuffer(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer);
-      } catch {
-        ok = false;
-        break;
-      }
-      await waitForIdle();
-    }
-    try { ms.endOfStream(); } catch { /* noop */ }
-    if (ok) onDone(new Blob(collected as BlobPart[], { type: "audio/mpeg" }));
-  } catch {
-    try { ms.endOfStream(); } catch { /* noop */ }
-  }
-}
-
-
-
-
-async function playOnce(
-  text: string,
-  opts: SpeakOptions,
-  stillValid: () => boolean,
-): Promise<void> {
-  const prefs = loadLocalPrefs();
-  const mode = opts.mode ?? (prefs.companionMode === "sleep" ? "sleep" : "normal");
-  const spoken = normalizeForSpeech(text, mode === "sleep" ? "sleep" : "normal");
-  // Pass 1 — let the Avatar pre-compute the viseme sequence for this chunk.
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent("companion:speaking-text", { detail: { text: spoken, mode } }),
-    );
-  }
-  const { data: sess } = await supabase.auth.getSession();
-  const token = sess.session?.access_token;
-  const wantEleven =
-    ELEVENLABS_FLAG_ON && !elevenLabsBlocked && getTtsProvider() === "elevenlabs";
-  const provider = wantEleven ? "elevenlabs" : "openai";
-  const endpoint = provider === "elevenlabs" ? "/api/tts-elevenlabs" : "/api/tts";
-  // Guard against legacy OpenAI voice IDs (e.g. "verse") leaking into the
-  // ElevenLabs endpoint. Only accept opts.voice if it matches a curated
-  // ElevenLabs voice; otherwise fall back to the user's preferred voice.
-  const isValidElevenVoice = (v: string | null | undefined): v is string =>
-    !!v && ELEVEN_VOICES.some((entry) => entry.id === v);
-  const voice = provider === "elevenlabs"
-    ? (isValidElevenVoice(opts.voice) ? opts.voice : getElevenVoice())
-    : (opts.voice ?? undefined);
-
-  // Response cache — fixed strings (greetings, brief intros, sleep cues)
-  // repeat often; reusing the blob skips the network and provider cost.
-  const cacheKey = `${provider}|${voice ?? "-"}|${mode}|${spoken}`;
-  let blob: Blob | null = ttsCacheGet(cacheKey);
-  let streamingMediaSource: MediaSource | null = null;
-  let streamingSrc: string | null = null;
-
-  // (cache-hit path — no diagnostics needed)
-
-
-  if (!blob) {
-    // 2.5 s first-byte timeout for ElevenLabs (the slow path). If headers
-    // don't arrive in time, abort and fall through to OpenAI for this session.
-    const ctrl = provider === "elevenlabs" ? new AbortController() : null;
-    const stallTimer = ctrl
-      ? setTimeout(() => { try { ctrl.abort(); } catch { /* noop */ } }, 2500)
-      : null;
-    let resp: Response;
-    let effectiveEndpoint = endpoint;
-    try {
-      resp = await aiFetchBackground(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ text: spoken, voice, mode }),
-        signal: ctrl?.signal,
-      });
-    } catch (_err) {
-      if (provider === "elevenlabs") {
-        console.warn("[speak] ElevenLabs stalled, falling back to OpenAI for this session");
-        elevenLabsBlocked = true;
-        try { setTtsProvider("openai"); } catch { /* noop */ }
-        effectiveEndpoint = "/api/tts";
-        resp = await aiFetchBackground("/api/tts", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ text: spoken, voice: opts.voice ?? undefined, mode }),
-        });
-      } else {
-        throw _err;
-      }
-    } finally {
-      if (stallTimer) clearTimeout(stallTimer);
-    }
-    // Provider-specific failure → fall back to OpenAI for the rest of the session.
-    // Treat non-audio content-types as failures too: the ElevenLabs route may
-    // return a JSON fallback envelope with HTTP 200, which would otherwise be
-    // played as corrupt audio.
-    const elevenContentType = resp.headers.get("content-type") ?? "";
-    const elevenAudioOk = resp.ok && elevenContentType.toLowerCase().startsWith("audio/");
-    // A consent refusal is not an ElevenLabs failure: don't fall back.
-    if (provider === "elevenlabs" && !elevenAudioOk && !isAIConsentRefusal(resp)) {
-      console.warn("[speak] ElevenLabs failed, falling back to OpenAI for this session");
-      elevenLabsBlocked = true;
-      try { setTtsProvider("openai"); } catch { /* noop */ }
-      effectiveEndpoint = "/api/tts";
-      resp = await aiFetchBackground("/api/tts", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ text: spoken, voice: opts.voice ?? undefined, mode }),
-      });
-    }
-    if (!resp.ok) {
-      track({ event: "voice_skipped", reason: "tts_error" });
-      emitStatus("failed", "tts_error");
-      return;
-    }
-    if (!stillValid()) {
-      track({ event: "voice_skipped", reason: "superseded" });
-      return;
-    }
-    // Streaming path: with the ElevenLabs /stream endpoint the server ships
-    // the first MP3 bytes in ~300–600 ms. Feed those bytes into a
-    // MediaSource so <audio> can start playing at first-byte instead of
-    // waiting for the whole file (~8 s previously).
-    const finalProvider = elevenLabsBlocked ? "openai" : provider;
-    const finalCacheKey = `${finalProvider}|${voice ?? "-"}|${mode}|${spoken}`;
-    const mse = getMseAvailability();
-    const MseCtor = mse.MseCtor;
-    const canStreamMse =
-      MseCtor != null &&
-      typeof MseCtor.isTypeSupported === "function" &&
-      MseCtor.isTypeSupported("audio/mpeg") &&
-      resp.body != null;
-    if (canStreamMse) {
-      streamingMediaSource = new MseCtor!();
-      streamingSrc = URL.createObjectURL(streamingMediaSource);
-      void pumpBodyIntoMediaSource(
-        streamingMediaSource,
-        resp.body!,
-        (finalBlob) => ttsCachePut(finalCacheKey, finalBlob),
-      );
-    } else {
-      blob = await resp.blob();
-      ttsCachePut(finalCacheKey, blob);
-    }
-
-  }
-  if (!stillValid()) {
-    track({ event: "voice_skipped", reason: "superseded" });
-    return;
-  }
-  try { currentAudio?.pause(); } catch { /* noop */ }
-  if (currentUrl) URL.revokeObjectURL(currentUrl);
-
-  // Always reuse the primed element so the MediaElementSource is wired
-  // exactly once. This guarantees every utterance — greeting and every
-  // reply chunk — flows through the same Gain + Compressor.
-  ensureAudioGraph();
-  if (!primedAudio) {
-    primedAudio = new Audio();
-    primedAudio.preload = "auto";
-    primedAudio.setAttribute("playsinline", "true");
-    primedAudio.crossOrigin = "anonymous";
-  }
-  wireElementIntoGraph(primedAudio);
-  const audio = primedAudio;
-  audio.preload = "auto";
-  audio.setAttribute("playsinline", "true");
-  // Match perceived loudness across providers: OpenAI fallback is hotter
-  // than ElevenLabs, so attenuate the element when EL is blocked.
-  audio.volume = elevenLabsBlocked || provider === "openai" ? OPENAI_FALLBACK_ATTEN : 1;
-  // ManagedMediaSource (iOS Safari) requires disableRemotePlayback so the
-  // UA does not try to route the stream to AirPlay before it's complete.
-  if (streamingSrc) {
-    try { (audio as HTMLAudioElement & { disableRemotePlayback: boolean }).disableRemotePlayback = true; } catch { /* noop */ }
-  }
-  const url =
-    streamingSrc ?? URL.createObjectURL(blob!);
-  audio.src = url;
-
-  currentAudio = audio;
-  currentUrl = url;
-  track({ event: "voice_played", chars: text.length });
-  emitStatus("started");
-
-  // Make sure the shared AudioContext is actually running before play()
-  // resolves; on iOS Safari `audio.play()` can return while the context is
-  // still "suspended", which makes the first few hundred ms silent.
-  await ensureContextRunning();
-  // Warm the output device ONLY for the first utterance of the session.
-  // Re-warming before every chunk added ~50 ms latency between sentences,
-  // which presented as stuttering on iPhone Safari.
-  if (!outputWarmed) {
-    await warmOutputDevice();
-    outputWarmed = true;
-  }
-
-  await new Promise<void>((resolve) => {
-    audio.onended = () => {
-      if (currentUrl === url) {
-        URL.revokeObjectURL(url);
-        currentUrl = null;
-        currentAudio = null;
-      }
-      stopLevelMeter();
-      emitStatus("ended");
-      resolve();
-    };
-    audio.onerror = () => {
-      stopLevelMeter();
-      emitStatus("failed", "playback_error");
-      resolve();
-    };
-    audio.onpause = () => {
-      if (currentAudio === audio) stopLevelMeter();
-    };
-    audio.play().then(async () => {
-      markAudioUnlocked();
-      // Belt-and-braces: if the context flipped back to suspended between
-      // ensureContextRunning() and play(), force it back to running.
-      if (levelCtx && levelCtx.state !== "running") {
-        try { await levelCtx.resume(); } catch { /* noop */ }
-      }
-      startLevelMeter(audio);
-    }).catch(() => {
-      if (audioUnlocked) {
-        emitStatus("failed", "playback_error");
-      } else {
-        emitStatus("failed", "autoplay_blocked");
-      }
-      resolve();
-    });
-  });
+  enqueueText(activeQueue, t, opts);
 }
