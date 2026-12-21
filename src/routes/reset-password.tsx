@@ -30,7 +30,9 @@ function ResetPasswordPage() {
   useEffect(() => {
     const hash = typeof window !== "undefined" ? window.location.hash : "";
     const search = typeof window !== "undefined" ? window.location.search : "";
-    const hasTypeRecovery = hash.includes("type=recovery") || search.includes("fromRecovery=1");
+    // Tolerate the JSON-quoted form (?fromRecovery=%221%22) a string search value produces.
+    const fromRecovery = new URLSearchParams(search).get("fromRecovery")?.replace(/"/g, "") === "1";
+    const hasTypeRecovery = hash.includes("type=recovery") || fromRecovery;
 
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
       if (event === "PASSWORD_RECOVERY") {

@@ -50,6 +50,8 @@ function AuthCallbackPage() {
   const [message, setMessage] = useState("Verifying your link…");
   const [appUrl, setAppUrl] = useState<string | null>(null);
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
+  // Which kind of link failed, so the error screen offers the matching "send a new one" action.
+  const [linkType, setLinkType] = useState<string | null>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -59,6 +61,7 @@ function AuthCallbackPage() {
     const { tokenHash, otpToken } = credential;
     const rawType = url.searchParams.get("type") as VerifyType | null;
     const next = url.searchParams.get("next") || "/dashboard";
+    setLinkType(rawType);
 
     // Supabase may redirect here with a session in the URL hash after /auth/v1/verify.
     if (!tokenHash && !otpToken && !rawType) {
@@ -181,7 +184,9 @@ function AuthCallbackPage() {
       if (isRecovery) {
         navigate({
           to: "/reset-password",
-          search: { fromRecovery: "1" } as never,
+          // A number, not "1": the router JSON-encodes string search values, so "1" became
+          // ?fromRecovery=%221%22 and /reset-password rejected the freshly verified link.
+          search: { fromRecovery: 1 } as never,
           replace: true,
         });
       } else if (next.startsWith("/") && !next.startsWith("//")) {
@@ -292,19 +297,34 @@ function AuthCallbackPage() {
           <button
             type="button"
             onClick={async () => {
-              const email = window.prompt("Enter your email to receive a new verification link:");
+              const recovery = linkType === "recovery";
+              const email = window.prompt(
+                recovery
+                  ? "Enter your email to receive a new password reset link:"
+                  : "Enter your email to receive a new verification link:",
+              );
               if (!email) return;
-              const { error } = await supabase.auth.resend({
-                type: "signup",
-                email: email.trim(),
-                options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-              });
+              // A failed password-reset link must get a new reset email, not a sign-up confirmation.
+              const { error } = recovery
+                ? await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+                    redirectTo: `${window.location.origin}/reset-password`,
+                  })
+                : await supabase.auth.resend({
+                    type: "signup",
+                    email: email.trim(),
+                    options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+                  });
               if (error) toast.error(error.message);
-              else toast.success("New link sent — check your inbox.");
+              else
+                toast.success(
+                  recovery
+                    ? "If that email exists, a new reset link is on the way."
+                    : "New link sent — check your inbox.",
+                );
             }}
             className="h-11 rounded-2xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)]"
           >
-            Resend verification email
+            {linkType === "recovery" ? "Send a new reset link" : "Resend verification email"}
           </button>
           <a href="/auth" className="text-sm text-muted-foreground underline underline-offset-4">
             Back to sign in

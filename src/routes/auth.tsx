@@ -1,4 +1,10 @@
-import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  useNavigate,
+  Link,
+  Outlet,
+  useChildMatches,
+} from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Moon, Mail, Lock, Info, KeyRound } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -38,7 +44,7 @@ export const Route = createFileRoute("/auth")({
       { name: "description", content: "Sign in or create your RestPilot AI account." },
     ],
   }),
-  component: AuthPage,
+  component: AuthLayout,
 });
 
 // Only allow same-origin, in-app return targets.
@@ -79,6 +85,15 @@ function resolveReturn(raw: string | undefined): string {
   return SAFE_RETURNS.has(path) ? raw : "/dashboard";
 }
 
+// `auth.callback.tsx` is a CHILD route of this one (flat-route naming: auth.callback nests under
+// auth). TanStack Router only shows a child through its parent's <Outlet />, so without this
+// wrapper /auth/callback rendered the sign-in form below instead of verifying the email link:
+// sign-up confirmation and password-reset links never completed and never reached the app hand-off.
+function AuthLayout() {
+  const hasChild = useChildMatches({ select: (matches) => matches.length > 0 });
+  return hasChild ? <Outlet /> : <AuthPage />;
+}
+
 function AuthPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
@@ -97,6 +112,9 @@ function AuthPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [resendIn, setResendIn] = useState(0);
+  // False until React has hydrated. Before that the browser would submit this <form> natively
+  // (a GET to /auth?email=...&password=..., leaking the password into the URL and history).
+  const [hydrated, setHydrated] = useState(false);
   const [isInIframe, setIsInIframe] = useState(false);
   const inNativeApp = useIsNativeApp();
   const [nativeWebOAuth, setNativeWebOAuth] = useState(false);
@@ -104,6 +122,7 @@ function AuthPage() {
   const consentRef = useRef<HTMLLabelElement | null>(null);
 
   useEffect(() => {
+    setHydrated(true);
     setIsInIframe(typeof window !== "undefined" && window.self !== window.top);
     setNativeWebOAuth(typeof navigator !== "undefined" && hasNativeWebOAuth(navigator.userAgent));
     let alive = true;
@@ -587,7 +606,7 @@ function AuthPage() {
                 handler explains what is missing. */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !hydrated}
               className="h-12 rounded-2xl bg-primary text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)] disabled:opacity-60"
             >
               {loading ? "Please wait…" : mode === "signin" ? "Sign In" : "Create Account"}
