@@ -319,7 +319,7 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     return { api, feed, voiceTiming, now: () => t, result: () => stopped };
   }
 
-  test("a normal utterance ends about 1.2 s after the last word, not 2.2 s", async () => {
+  test("a normal utterance ends about 1.5 s after the last word, not 2.2 s", async () => {
     const s = await session();
     s.feed(0.002, 300); // room
     s.feed(0.12, 3000); // speech
@@ -328,35 +328,52 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     expect(r).not.toBeNull();
     expect(r.meta.reason).toBe("silence");
     expect(r.meta.heardVoice).toBe(true);
-    expect(waited).toBeGreaterThan(1150);
-    expect(waited).toBeLessThan(1500);
+    expect(waited).toBeGreaterThan(1450);
+    expect(waited).toBeLessThan(1750);
   });
 
-  test("a very short utterance waits a little longer (1.6 s) in case the sentence continues", async () => {
+  test("a very short utterance waits a little longer (1.8 s) in case the sentence continues", async () => {
     const s = await session();
     s.feed(0.12, 600);
     const waited = s.feed(0.002, 3000);
     expect(s.result()!.meta.reason).toBe("silence");
-    expect(waited).toBeGreaterThan(1550);
-    expect(waited).toBeLessThan(1800);
+    expect(waited).toBeGreaterThan(1750);
+    expect(waited).toBeLessThan(2050);
+  });
+
+  test("phrases with 1.0 to 1.4 s pauses between them are sent as ONE utterance (no mid-sentence cut-off)", async () => {
+    for (const pause of [1000, 1200, 1400]) {
+      const s = await session();
+      s.feed(0.12, 700); // a short first phrase: the riskiest moment
+      s.feed(0.002, pause);
+      expect(s.result()).toBeNull();
+      s.feed(0.12, 1800);
+      s.feed(0.002, pause);
+      expect(s.result()).toBeNull();
+      s.feed(0.12, 1500);
+      s.feed(0.002, 5000);
+      const r = s.result()!;
+      expect(r.meta.reason).toBe("silence");
+      // the whole sentence is in the upload: 0.7 + 1.0..1.4 + 1.8 + 1.0..1.4 + 1.5 s of audio, silence included
+      expect(wavSeconds(r.blob)).toBeGreaterThan(0.7 + 1.8 + 1.5 + 2 * (pause / 1000) - 0.3);
+    }
   });
 
   test("a speaker who pauses mid-sentence gets a longer window, never more than the old 2.2 s", async () => {
     const s = await session();
     s.feed(0.12, 1500);
-    s.feed(0.002, 1000); // a 1 s pause is NOT the end (window is 1.2 s)
+    s.feed(0.002, 1150); // a 1.15 s pause is NOT the end
     expect(s.result()).toBeNull();
     s.feed(0.12, 1500);
     const waited = s.feed(0.002, 4000);
     expect(s.result()!.meta.reason).toBe("silence");
-    expect(waited).toBeGreaterThan(1750); // 1.0 s pause * 1.4 + 0.4 s
-    expect(waited).toBeLessThan(2000);
+    expect(waited).toBeGreaterThan(1950); // 1.15 s pause * 1.4 + 0.4 s = 2.0 s
+    expect(waited).toBeLessThan(2250);
     // and the old fixed 2.2 s stays the ceiling
     const s2 = await session();
     s2.feed(0.12, 1500);
-    s2.feed(0.002, 1150);
-    s2.feed(0.12, 1500);
-    s2.feed(0.002, 1900); // 1.9 s pause seen -> window would be 3 s, capped at 2.2 s
+    s2.feed(0.002, 1400); // 1.4 s pause * 1.4 + 0.4 s = 2.36 s, capped at 2.2 s
+    expect(s2.result()).toBeNull();
     s2.feed(0.12, 1500);
     const w2 = s2.feed(0.002, 5000);
     expect(w2).toBeGreaterThan(2100);
@@ -370,7 +387,7 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     const waited = s.feed(0.02, 6000);
     const r = s.result()!;
     expect(r.meta.reason).toBe("silence");
-    expect(waited).toBeLessThan(1500);
+    expect(waited).toBeLessThan(2000);
   });
 
   test("noise alone is not 'heard voice': the recording ends as no speech and nothing is sent for transcription", async () => {
@@ -421,7 +438,7 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     expect(turn.endReason).toBe("silence");
     expect(turn.marks.speech_end).toBe(lastVoiceAt);
     const gap = turn.marks.recorder_stopped! - turn.marks.speech_end!;
-    expect(gap).toBeGreaterThan(1150);
-    expect(gap).toBeLessThan(1500);
+    expect(gap).toBeGreaterThan(1450);
+    expect(gap).toBeLessThan(1800);
   });
 });

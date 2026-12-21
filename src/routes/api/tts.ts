@@ -109,18 +109,18 @@ export const Route = createFileRoute("/api/tts")({
         const auth = await requireUser(request);
         if ("response" in auth) return auth.response;
 
-        // The user's own voice settings are read while the consent, rate-limit
-        // and budget checks below run (one round trip off the way to the first
-        // sound). The result is only used after every check has passed; a
-        // refused request just drops it. Nothing is sent to a provider here.
-        const profilePromise = loadUserVoiceProfile(auth.userId);
-
         // Explicit permission to share data with third-party AI (Guideline 5.1.2(i)).
         {
           const { requireAIConsent } = await import("@/lib/ai/consent.server");
           const refused = await requireAIConsent(auth.userId);
           if (refused) return refused;
         }
+
+        // Consent is confirmed: the user's own voice settings are now read while
+        // the rate-limit and budget checks run (one round trip off the way to the
+        // first sound). A request refused for consent never reads them. The result
+        // is only used after every check has passed; nothing is sent to a provider here.
+        const profilePromise = loadUserVoiceProfile(auth.userId);
 
         {
           const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");

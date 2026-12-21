@@ -9,9 +9,11 @@ import {
   fakeDb,
   jsonRequest,
   loadRoute,
+  makeLoader,
   provider,
   read,
   settle,
+  sttRequest,
   USER,
 } from "./_ai-route-harness.mjs";
 
@@ -54,8 +56,28 @@ test("a gateway that rejects the optional fields still answers: one retry withou
   assert.equal("stream_options" in bodyOf(spy.calls[1]), false);
 });
 
-test("after a rejection the hint is not sent again (no extra round trip on every turn)", async () => {
-  const spy = provider({ statuses: [400, 200, 200] });
+/** A provider whose first calls fail with the given (status, body text), then answers normally. */
+function scripted(errors) {
+  const spy = provider();
+  const queue = [...errors];
+  return {
+    calls: spy.calls,
+    fetch: async (u, i) => {
+      const e = queue.shift();
+      if (!e) return spy.fetch(u, i);
+      spy.calls.push({ url: String(u), body: String(i?.body ?? "") });
+      return new Response(e.text, {
+        status: e.status,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+}
+
+test("a 400 that NAMES reasoning_effort: the hint is not sent again", async () => {
+  const spy = scripted([
+    { status: 400, text: '{"error":{"message":"Unknown field reasoning_effort"}}' },
+  ]);
   const h = loadRoute("ai", { db: fakeDb(), spy });
   await drain(await h.post({ request: jsonRequest(coachBody()) }));
   await settle();
@@ -64,6 +86,82 @@ test("after a rejection the hint is not sent again (no extra round trip on every
   assert.equal(spy.calls.length, 3, "2 for the first turn, 1 for the second");
   assert.equal("reasoning_effort" in bodyOf(spy.calls[2]), false);
   assert.deepEqual(bodyOf(spy.calls[2]).stream_options, { include_usage: true });
+});
+
+test("a 400 about stream_options (or anything else) does NOT switch the hint off", async () => {
+  for (const text of [
+    '{"error":{"message":"stream_options is not supported"}}',
+    "",
+    "Bad Request",
+  ]) {
+    const spy = scripted([{ status: 400, text }]);
+    const h = loadRoute("ai", { db: fakeDb(), spy });
+    await drain(await h.post({ request: jsonRequest(coachBody()) }));
+    await settle();
+    await drain(await h.post({ request: jsonRequest(coachBody()) }));
+    await settle();
+    assert.equal(spy.calls.length, 3);
+    assert.equal(
+      bodyOf(spy.calls[2]).reasoning_effort,
+      "low",
+      `still asked after: ${text || "(empty body)"}`,
+    );
+  }
+});
+
+test("the 'reasoning rejected' note is per model and expires after 10 minutes", async () => {
+  let now = 1_000_000;
+  const FakeDate = class extends Date {
+    static now() {
+      return now;
+    }
+  };
+  const calls = [];
+  const rejectFirst = { left: 1 };
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (rejectFirst.left > 0 && body.reasoning_effort) {
+      rejectFirst.left--;
+      return new Response('{"error":"reasoning_effort not supported"}', { status: 400 });
+    }
+    return new Response("data: [DONE]\n\n", {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  const gw = makeLoader(
+    {},
+    {
+      process: { env: { LOVABLE_API_KEY: "k" } },
+      fetch,
+      console,
+      Date: FakeDate,
+      Response,
+      Promise,
+      JSON,
+      Error,
+    },
+  )("src/lib/ai/gateway.server.ts");
+  const ask = (model) =>
+    gw.chatStream({
+      model,
+      messages: [{ role: "user", content: "hi" }],
+      maxTokens: 180,
+      reasoningEffort: "low",
+    });
+  await ask("model-a"); // rejected, retried, remembered for model-a
+  assert.equal(calls.length, 2);
+  await ask("model-a");
+  assert.equal("reasoning_effort" in calls[2], false, "model-a: not asked again");
+  await ask("model-b");
+  assert.equal(calls[3].reasoning_effort, "low", "another model is still asked");
+  now += 9 * 60_000;
+  await ask("model-a");
+  assert.equal("reasoning_effort" in calls[4], false, "still remembered after 9 minutes");
+  now += 2 * 60_000;
+  await ask("model-a");
+  assert.equal(calls[5].reasoning_effort, "low", "asked again after the note expired");
 });
 
 // ---- /api/tts: no second auth lookup, voice settings read alongside the checks
@@ -140,32 +238,147 @@ test("/api/tts: a failing voice settings read cannot break the reply (defaults a
   assert.equal(spy.calls.length, 1);
 });
 
-// ---- the gates stay strictly ordered (consent -> rate limit -> budget) ------
+// ---- the gates stay strictly ordered (consent -> rate limit -> budget -> provider) ----
+// Behavioural: every call is traced with its start and end, with a delay on each so that
+// anything run in parallel would overlap.
 
-test("the consent, rate-limit and budget gates are still awaited one after another in every voice route", () => {
-  for (const file of ["ai", "stt", "tts"]) {
-    const src = read(`src/routes/api/${file}.ts`);
-    const at = (n) => src.indexOf(n);
-    assert.ok(at("await requireAIConsent(") > 0, `${file}: consent is awaited`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function tracedDb(opts = {}) {
+  const db = fakeDb(opts);
+  const ev = [];
+  const mark = (name, phase) => ev.push({ name, phase, at: performance.now() });
+  const rpc = db.rpc.bind(db);
+  db.rpc = async (name, ...rest) => {
+    mark(name, "start");
+    await sleep(15);
+    const r = await rpc(name, ...rest);
+    mark(name, "end");
+    return r;
+  };
+  const from = db.from.bind(db);
+  db.from = (table) => {
+    const q = from(table);
+    if (table !== "user_prefs") return q;
+    const select = q.select;
+    q.select = (cols) => {
+      const kind = /consent_json/.test(String(cols))
+        ? "consent"
+        : /voice_id/.test(String(cols))
+          ? "voice"
+          : "prefs";
+      const inner = select.call(q, cols);
+      const orig = inner.maybeSingle.bind(inner);
+      inner.maybeSingle = async () => {
+        mark(kind, "start");
+        await sleep(15);
+        const r = await orig();
+        mark(kind, "end");
+        return r;
+      };
+      return inner;
+    };
+    return q;
+  };
+  return { db, ev };
+}
+const first = (ev, name, phase) => ev.find((e) => e.name === name && e.phase === phase);
+
+const ROUTES = [
+  ["ai", () => jsonRequest(coachBody())],
+  ["stt", () => sttRequest()],
+  ["tts", () => ttsRequest()],
+];
+
+for (const [file, makeReq] of ROUTES) {
+  test(`${file}: consent, rate limit and budget run strictly one after another, then the provider`, async () => {
+    const { db, ev } = tracedDb();
+    const spy = provider();
+    const calls = [];
+    const wrapped = {
+      calls: spy.calls,
+      fetch: async (u, i) => (calls.push(performance.now()), spy.fetch(u, i)),
+    };
+    const h = loadRoute(file, { db, spy: wrapped });
+    const res = await h.post({ request: makeReq() });
+    await drain(res);
+    await settle();
+    assert.equal(res.status, 200);
+    const consentEnd = first(ev, "consent", "end").at;
+    const rateStart = first(ev, "rate_limit_hit", "start").at;
+    const rateEnd = first(ev, "rate_limit_hit", "end").at;
+    const budgetStart = first(ev, "has_ai_budget", "start").at;
+    const budgetEnd = first(ev, "has_ai_budget", "end").at;
+    assert.ok(rateStart >= consentEnd, "rate limit starts after consent finished");
+    assert.ok(budgetStart >= rateEnd, "budget starts after the rate limit finished");
     assert.ok(
-      at("await requireAIConsent(") < at("await enforceRateLimit("),
-      `${file}: consent before rate limit`,
+      calls.length >= 1 && calls[0] >= budgetEnd,
+      "the provider is called only after the budget gate",
+    );
+  });
+}
+
+test("a refused request stops the chain: no later gate, no provider", async () => {
+  for (const [file, makeReq] of ROUTES) {
+    // no consent: nothing after it runs
+    let t = tracedDb({ consent: null });
+    let spy = provider();
+    let res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
+    assert.equal(res.status, 403, file);
+    assert.deepEqual(spy.calls, [], file);
+    assert.ok(
+      !first(t.ev, "rate_limit_hit", "start"),
+      `${file}: no rate limit after a consent refusal`,
     );
     assert.ok(
-      at("await enforceRateLimit(") < at("await requireAIBudget("),
-      `${file}: rate limit before budget`,
+      !first(t.ev, "has_ai_budget", "start"),
+      `${file}: no budget check after a consent refusal`,
     );
+    // rate limited: no budget check
+    t = tracedDb({ rateCount: 999 });
+    spy = provider();
+    res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
+    assert.equal(res.status, 429, file);
+    assert.deepEqual(spy.calls, [], file);
     assert.ok(
-      !/Promise\.all\([^)]*(requireAIConsent|enforceRateLimit|requireAIBudget)/s.test(src),
-      `${file}: gates are not run in parallel`,
+      !first(t.ev, "has_ai_budget", "start"),
+      `${file}: no budget check after a rate limit`,
     );
+    // over budget: no provider
+    t = tracedDb({ budgetOk: false });
+    spy = provider();
+    res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
+    assert.equal(res.status, 429, file);
+    assert.deepEqual(spy.calls, [], file);
   }
+});
+
+test("/api/tts: a request refused for consent performs NO voice settings read", async () => {
+  const { db, ev } = tracedDb({ consent: null });
+  const res = await loadRoute("tts", { db, spy: provider() }).post({ request: ttsRequest() });
+  assert.equal(res.status, 403);
+  await sleep(40);
+  assert.ok(
+    !ev.some((e) => e.name === "voice"),
+    "no user_prefs voice read before consent is confirmed",
+  );
+});
+
+test("/api/tts: with consent, the voice settings are read while the rate-limit and budget checks run", async () => {
+  const { db, ev } = tracedDb();
+  const res = await loadRoute("tts", { db, spy: provider() }).post({ request: ttsRequest() });
+  assert.equal(res.status, 200);
+  const voiceStart = first(ev, "voice", "start").at;
+  assert.ok(voiceStart >= first(ev, "consent", "end").at, "after consent");
+  assert.ok(
+    voiceStart < first(ev, "has_ai_budget", "end").at,
+    "overlapping the checks, not after them",
+  );
 });
 
 // ---- the system prompt is unchanged by running its reads together -----------
 
 test("buildSystemPrompt runs its context reads together and keeps the block order", async () => {
-  const { makeLoader } = await import("./_ai-route-harness.mjs");
   const order = [];
   const delay = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
   const stubs = {

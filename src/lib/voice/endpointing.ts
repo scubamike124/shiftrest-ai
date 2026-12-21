@@ -13,7 +13,12 @@
 //   * Leading and trailing silence are cut from the audio before upload (a
 //     little is kept on both sides so words are never clipped).
 //
-// Pure and dependency-free: unit-tested directly (tests/voice-endpointing.test.ts).
+// Pure and dependency-free: unit-tested directly (tests/voice-endpointing.test.ts,
+// and through the real hook in tests/mic-recorder.test.ts).
+//
+// Correctness over speed: iPhone users pause 1 s or more mid-sentence (that is why
+// the window once went from 1.0 s to 2.2 s), so the normal window stays at 1.5 s,
+// above the longest ordinary mid-sentence pause, and only adapts upward.
 
 export type EndReason = "silence" | "no_speech" | "max_length";
 
@@ -39,8 +44,8 @@ export const ENDPOINT_DEFAULTS: Omit<
   EndpointConfig,
   "silenceMs" | "noSpeechMs" | "maxMs" | "threshold"
 > = {
-  baseSilenceMs: 1200,
-  shortSilenceMs: 1600,
+  baseSilenceMs: 1500,
+  shortSilenceMs: 1800,
   shortUtteranceMs: 1500,
   maxThreshold: 0.04,
   minElapsedMs: 600,
@@ -53,6 +58,12 @@ export type FrameResult = {
   end: EndReason | null;
 };
 
+/** Blocks that seed the noise floor, and the highest value a seed may take. */
+const SEED_BLOCKS = 3;
+const SEED_CAP = 0.01;
+/** Share of the gap to a noise block that the floor closes per block (slow). */
+const FLOOR_RISE = 0.03;
+
 /** Mid-sentence silences shorter than this are not "pauses" worth adapting to. */
 const PAUSE_MIN_MS = 500;
 
@@ -61,6 +72,8 @@ export class Endpointer {
   private readonly startedAt: number;
   private prevAt: number;
   private floor = -1;
+  private seedMin = Infinity;
+  private seeded = 0;
   hasVoice = false;
   lastVoiceAt: number;
   /** Total time of voiced blocks so far (ms). */
@@ -104,13 +117,25 @@ export class Endpointer {
     const dt = Math.max(0, Math.min(250, now - this.prevAt));
     this.prevAt = now;
 
-    // Noise floor: follows quiet blocks down at once, drifts up slowly (so a
-    // few seconds of speech cannot drag it up to the speech level).
-    if (this.floor < 0) this.floor = Math.max(0.0005, rms);
-    else if (rms < this.floor) this.floor = Math.max(0.0005, rms);
-    else this.floor = Math.min(rms, this.floor * (1 + 0.0004 * dt));
+    // Noise floor. It is learned ONLY from blocks that are not voiced (at or
+    // below the current level), so speech can never raise it: the first few
+    // blocks seed it (never above SEED_CAP, so a recording that starts mid-speech
+    // or in loud noise keeps a level that real speech clears), quiet blocks pull
+    // it down at once, and noise just under the level raises it slowly.
+    const level = this.levelThreshold();
+    const seeding = this.floor < 0;
+    if (seeding) {
+      this.seedMin = Math.min(this.seedMin, rms);
+      if (++this.seeded >= SEED_BLOCKS)
+        this.floor = Math.min(SEED_CAP, Math.max(0.0005, this.seedMin));
+    } else if (rms <= level) {
+      this.floor =
+        rms < this.floor ? Math.max(0.0005, rms) : this.floor + (rms - this.floor) * FLOOR_RISE;
+    }
 
-    const voiced = rms > this.levelThreshold();
+    // While the floor is still being seeded (the first ~0.25 s) only a clearly loud
+    // block counts as voice, so steady noise cannot fake speech before it is known as noise.
+    const voiced = rms > (seeding ? c.maxThreshold : level);
     if (voiced) {
       if (this.hasVoice) {
         const gap = now - this.lastVoiceAt;
@@ -141,7 +166,9 @@ export type TrimOptions = {
 /**
  * Drops silence before the first and after the last voiced block. `voiced[i]`
  * says whether `chunks[i]` was voiced. With no voiced block at all the audio is
- * returned unchanged (the caller already treats that as "nothing heard").
+ * returned UNCHANGED, as before this module existed: tap-to-talk still uploads
+ * it (the transcript decides), hands-free skips it because no voice was heard.
+ * Every voiced block is always kept.
  */
 export function trimToSpeech(
   chunks: Float32Array[],

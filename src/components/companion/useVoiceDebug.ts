@@ -1,11 +1,11 @@
 // Open/close state of the on-device voice timing readout (issue #108).
-// `?voiceDebug=1` in the address, or a long press (about a second) on the voice
+// `?voiceDebug=1` in the address, or a long press (about a second and a half) on the voice
 // status line. Remembered for the browser tab only (sessionStorage).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const SESSION_KEY = "restpilot:voice-debug";
-export const LONG_PRESS_MS = 900;
+export const LONG_PRESS_MS = 1500;
 
 /** `?voiceDebug=1` (or `=true`) in a location.search string. */
 export function isVoiceDebugQuery(search: string): boolean {

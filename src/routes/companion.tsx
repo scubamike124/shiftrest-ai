@@ -273,7 +273,7 @@ function CompanionPage() {
   // Mic for voice input → fills the composer.
   // silenceMs (2200) is the UPPER BOUND of the quiet window: natural mid-sentence
   // pauses on iPhone Safari often exceed 1s, which once cut users off. The window
-  // itself adapts (about 1.2 s after a normal utterance, 1.6 s after a very short
+  // itself adapts (about 1.5 s after a normal utterance, 1.8 s after a very short
   // one, longer for a speaker who pauses; see lib/voice/endpointing.ts), so a
   // reply no longer waits a flat 2.2 s after the last word (issue #108).
   // noSpeechMs raised to 10s so cold-start "thinking before speaking" isn't dropped as empty.
@@ -1585,6 +1585,19 @@ function CompanionPage() {
                         id="va-confirm"
                         checked={localPrefs.requireActionConfirmation}
                         onCheckedChange={(v) => updateLocal({ requireActionConfirmation: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="va-voice-timing" className="text-sm">
+                        Show voice timing
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          Seconds per stage, on this device only
+                        </span>
+                      </Label>
+                      <Switch
+                        id="va-voice-timing"
+                        checked={voiceDebug.enabled}
+                        onCheckedChange={(v) => voiceDebug.setEnabled(v)}
                       />
                     </div>
                     <Link to="/settings/companion" className="block text-xs text-primary underline">

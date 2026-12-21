@@ -11,7 +11,6 @@ import {
   summaryLine,
   type TimingStore,
 } from "../src/lib/companion/voice-timing";
-import { trimToSpeech, Endpointer, ENDPOINT_DEFAULTS } from "../src/lib/voice/endpointing";
 import { isVoiceDebugQuery } from "../src/components/companion/useVoiceDebug";
 
 function clock() {
@@ -264,57 +263,5 @@ describe("readout switch", () => {
     expect(isVoiceDebugQuery("?voiceDebug=0")).toBe(false);
     expect(isVoiceDebugQuery("?debug=1")).toBe(false);
     expect(isVoiceDebugQuery("")).toBe(false);
-  });
-});
-
-describe("endpointing pieces", () => {
-  const cfg = {
-    ...ENDPOINT_DEFAULTS,
-    silenceMs: 2200,
-    threshold: 0.012,
-    noSpeechMs: 10_000,
-    maxMs: 15_000,
-  };
-
-  test("the quiet window never exceeds the old fixed value", () => {
-    const e = new Endpointer(cfg, 0);
-    e.longestPauseMs = 5000;
-    expect(e.windowMs()).toBe(2200);
-    const e2 = new Endpointer({ ...cfg, silenceMs: 1400 }, 0);
-    expect(e2.windowMs()).toBeLessThanOrEqual(1400);
-  });
-
-  test("the voice level rises above steady noise but is capped, and is the old level in a quiet room", () => {
-    const quiet = new Endpointer(cfg, 0);
-    quiet.push(0.002, 85);
-    expect(quiet.levelThreshold()).toBe(0.012);
-    const loud = new Endpointer(cfg, 0);
-    loud.push(0.02, 85);
-    expect(loud.levelThreshold()).toBeGreaterThan(0.03);
-    const veryLoud = new Endpointer(cfg, 0);
-    veryLoud.push(0.5, 85);
-    expect(veryLoud.levelThreshold()).toBe(cfg.maxThreshold);
-  });
-
-  test("trimToSpeech keeps half a second either side and leaves a no-voice recording alone", () => {
-    const block = () => new Float32Array(4096);
-    const chunks = Array.from({ length: 60 }, block); // ~5.1 s at 48 kHz
-    const voiced = chunks.map((_, i) => i >= 25 && i <= 34);
-    const out = trimToSpeech(chunks, voiced, 48000);
-    // 10 voiced blocks + 6 before + 6 after (0.5 s = 5.9 blocks, rounded up)
-    expect(out.length).toBe(10 + 6 + 6);
-    expect(
-      trimToSpeech(
-        chunks,
-        chunks.map(() => false),
-        48000,
-      ),
-    ).toBe(chunks);
-    const edge = trimToSpeech(
-      chunks,
-      chunks.map((_, i) => i < 5),
-      48000,
-    );
-    expect(edge.length).toBe(5 + 6);
   });
 });

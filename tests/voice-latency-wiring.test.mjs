@@ -54,3 +54,9 @@ test("the readout is hidden by default and reachable on the phone (query flag or
   assert.match(companion, /\{\.\.\.voiceDebug\.longPress\}/);
   assert.match(companion, /voiceDebug\.enabled && <VoiceTimingReadout/);
 });
+
+test("the readout also has a keyboard / screen-reader path (a labelled switch in the voice settings) and the long press needs 1.5 s", () => {
+  assert.match(companion, /htmlFor="va-voice-timing"/);
+  assert.match(companion, /id="va-voice-timing"[\s\S]{0,120}voiceDebug\.setEnabled/);
+  assert.match(read("src/components/companion/useVoiceDebug.ts"), /LONG_PRESS_MS = 1500/);
+});

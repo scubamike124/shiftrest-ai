@@ -26,10 +26,13 @@ export class AIError extends Error {
   status: number;
   /** True when the AI provider / gateway (not RestPilot, not the user) failed. */
   upstream: boolean;
-  constructor(status: number, message: string, opts?: { upstream?: boolean }) {
+  /** The provider's own error text (server-side only, never sent to a browser). */
+  detail: string;
+  constructor(status: number, message: string, opts?: { upstream?: boolean; detail?: string }) {
     super(message);
     this.status = status;
     this.upstream = opts?.upstream === true;
+    this.detail = opts?.detail ?? "";
     this.name = "AIError";
   }
 }
@@ -70,7 +73,10 @@ async function gatewayFetch(body: Record<string, unknown>): Promise<Response> {
     console.error("[ai-gateway] network error", e instanceof Error ? e.message : String(e));
     throw new AIError(503, PROVIDER_UNAVAILABLE_MESSAGE, { upstream: true });
   }
-  if (!res.ok) throw new AIError(res.status, mapUpstreamError(res.status), { upstream: true });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 500);
+    throw new AIError(res.status, mapUpstreamError(res.status), { upstream: true, detail });
+  }
   return res;
 }
 
@@ -102,14 +108,17 @@ export async function chatJSON(opts: {
 }
 
 /**
- * Set once a gateway answer showed it does not take `reasoning_effort`: it is
- * not sent again by this server instance (a rejected optional field must not
- * cost every spoken turn an extra round trip).
+ * Models whose gateway answer showed it does not take `reasoning_effort`, with the
+ * time the note expires. A rejected optional field must not cost every spoken turn
+ * an extra round trip, but the note is per model and temporary: a gateway that
+ * later accepts the field (or another model) is asked again.
  */
-let reasoningEffortRejected = false;
+export const REASONING_REJECT_TTL_MS = 10 * 60_000;
+const reasoningRejectedUntil = new Map<string, number>();
+const reasoningRejected = (model: string) => (reasoningRejectedUntil.get(model) ?? 0) > Date.now();
 /** Test hook. */
 export function resetReasoningEffortLatch(): void {
-  reasoningEffortRejected = false;
+  reasoningRejectedUntil.clear();
 }
 
 /**
@@ -134,7 +143,8 @@ export async function chatStream(opts: {
     ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
     stream: true,
   };
-  const withReasoning = opts.reasoningEffort !== undefined && !reasoningEffortRejected;
+  const model = String(body.model);
+  const withReasoning = opts.reasoningEffort !== undefined && !reasoningRejected(model);
   try {
     // OpenAI-compatible: ask for a final usage frame so the turn is logged
     // with the provider's numbers. Streams only; chatJSON already returns usage.
@@ -154,7 +164,11 @@ export async function chatStream(opts: {
         `[ai-gateway] ${e.status} on optional stream fields; retrying once without them`,
       );
       const res = await gatewayFetch(body);
-      if (withReasoning) reasoningEffortRejected = true;
+      // Remember it only when the gateway's own error names the field: a 400 about
+      // stream_options (or anything else) says nothing about reasoning_effort.
+      if (withReasoning && /reasoning/i.test(e.detail)) {
+        reasoningRejectedUntil.set(model, Date.now() + REASONING_REJECT_TTL_MS);
+      }
       return res;
     }
     throw e;
