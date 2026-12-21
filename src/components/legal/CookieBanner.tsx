@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Cookie, Settings2, X } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
+import { isNativeApp } from "@/lib/native-app";
 import { readConsent, writeConsent, type CookieConsent } from "@/lib/legal/cookies";
 
 type Mode = "hidden" | "banner" | "pill";
@@ -20,7 +21,12 @@ export function CookieBanner() {
   useEffect(() => {
     const c = readConsent();
     if (!c) {
-      setMode("banner");
+      // The full banner (~280px, z-[70]) would cover Continue / Cancel / Open in the app on
+      // /auth/callback on first launch, and in the app shell. Start those collapsed (pill); the
+      // choice is still unmade and the pill reopens the banner, so consent behaviour is unchanged.
+      setMode(
+        window.location.pathname.startsWith("/auth/callback") || isNativeApp() ? "pill" : "banner",
+      );
     } else {
       setPrefs({
         preferences: c.preferences,
@@ -138,7 +144,12 @@ export function CookieBanner() {
               Necessary cookies are always on. Toggle the rest as you like.
             </p>
             <div className="mt-3 space-y-2">
-              <Row label="Necessary" desc="Sign-in, security, and app state." value={true} disabled />
+              <Row
+                label="Necessary"
+                desc="Sign-in, security, and app state."
+                value={true}
+                disabled
+              />
               <Row
                 label="Preferences"
                 desc="Remembers UI and personalization choices."

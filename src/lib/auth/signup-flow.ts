@@ -192,6 +192,20 @@ export function shouldPauseAfterSignupConfirm(
   return type === "signup" && typeof ua === "string" && /\b(iPhone|iPad|iPod)\b/.test(ua);
 }
 
+/**
+ * Which "send me a new link" action the /auth/callback error screen offers for a failed link of
+ * this type. A sign-up confirmation is re-sent as a sign-up email, a password-reset link as a
+ * reset email. Any other type (magic link, invite, email change) or a link with no type gets no
+ * button: a sign-up resend would send the wrong email.
+ */
+export function linkErrorAction(
+  type: string | null | undefined,
+): "resend-signup" | "reset-password" | null {
+  if (type === "signup" || type === "email") return "resend-signup";
+  if (type === "recovery") return "reset-password";
+  return null;
+}
+
 // ---- Terms acceptance that survives the email-confirmation round trip -------------------------
 // With email confirmation on, there is no session at sign-up time, so the old code's
 // `if (data.session)` never recorded the consent the customer ticked. Remember it and record
