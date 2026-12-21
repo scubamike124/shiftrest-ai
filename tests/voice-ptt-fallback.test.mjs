@@ -15,8 +15,10 @@ test("hook reports voice_disabled as voiceUnavailable with an honest message", (
   assert.doesNotMatch(hook, /You can keep using the text coach/);
 });
 
-test("companion falls back to tap-to-talk through /api/stt and handleSend", () => {
-  assert.match(page, /if \(rt\.voiceUnavailable \|\| localPrefs\.handsFreeEnabled \|\| loopRef\.current\?\.active\) \{\s*await handlePushToTalk\(\);/);
+test("the first tap uses the recorder directly by default", () => {
+  assert.match(page, /if \(import.meta.env.VITE_REALTIME_VOICE_ENABLED !== "1" \|\| rt\.voiceUnavailable[\s\S]*?await handlePushToTalk\(\);\s*return;/);
+  assert.doesNotMatch(page, /greetSpokenRef|onFirstGesture, \{ once|CompanionIntroSheet|Turn on Companion Mode/);
+  assert.match(page, /data-companion-composer onSubmit/);
   assert.match(page, /aiFetch\("\/api\/stt"/);
   assert.match(page, /handleSendRef\.current\(undefined, heard, true\)/);
   assert.match(page, /micStop\(\)/);
