@@ -64,7 +64,8 @@ export type AuthErrorContext = "form" | "code" | "resend" | "recovery";
 
 /** Copy for "Supabase / our sender could not send the email", per action. */
 export function emailSendFailedMessage(context: AuthErrorContext): string {
-  if (context === "resend") return "We couldn't send the email. Wait a minute, then tap Resend once.";
+  if (context === "resend")
+    return "We couldn't send the email. Wait a minute, then tap Resend once.";
   if (context === "recovery") return "We couldn't send the reset email. Try again in a minute.";
   return "We couldn't send your confirmation email just now. Nothing was lost: wait a minute and tap Create Account again, or switch to Sign in if you already have an account. If it keeps happening, contact support@restpilotai.com.";
 }

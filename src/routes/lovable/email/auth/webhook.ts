@@ -4,7 +4,12 @@ import { parseEmailWebhookPayload } from "@lovable.dev/email-js";
 import { WebhookError, verifyWebhookRequest } from "@lovable.dev/webhooks-js";
 import { createClient } from "@supabase/supabase-js";
 import { createFileRoute } from "@tanstack/react-router";
-import { authEmailLog, scrubForLog, summarizeHookData, type AuthEmailReason } from "@/lib/email/auth-hook-log";
+import {
+  authEmailLog,
+  scrubForLog,
+  summarizeHookData,
+  type AuthEmailReason,
+} from "@/lib/email/auth-hook-log";
 import { SignupEmail } from "@/lib/email-templates/signup";
 import { InviteEmail } from "@/lib/email-templates/invite";
 import { MagicLinkEmail } from "@/lib/email-templates/magic-link";
