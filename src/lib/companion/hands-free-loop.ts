@@ -138,6 +138,8 @@ export class HandsFreeLoop {
   private listenTimer: unknown = null;
   /** Bumped by start(): async results from an earlier session are ignored. */
   private session = 0;
+  /** Bumped by every reopen attempt (and by an interruption): older listen() results are stale. */
+  private attempt = 0;
   private gateWaitStart = 0;
   private opening = false;
   /** The recorder has delivered its audio; the loop is now in speech-to-text. */
@@ -199,6 +201,10 @@ export class HandsFreeLoop {
    */
   captureInterrupted(): void {
     if (this._phase !== "listening") return;
+    // The reopen that is still in flight was cancelled by the caller: its listen()
+    // will resolve false, which is not a failure. The cooldown reopens instead.
+    this.attempt += 1;
+    this.opening = false;
     this.scheduleReopen();
   }
 
@@ -279,6 +285,7 @@ export class HandsFreeLoop {
     this._phase = "listening";
     this.captureClosedFlag = false;
     const sid = this.session;
+    const aid = ++this.attempt;
     // Armed BEFORE the recorder opens: a start that hangs (an iOS audio context that
     // never resumes) must not leave the mic open with nothing to time it out.
     this.armListenWatchdog();
@@ -292,12 +299,12 @@ export class HandsFreeLoop {
     // A result that arrives after the session ended (or a new one began) is stale.
     p.then(
       (ok) => {
-        if (sid !== this.session) return;
+        if (sid !== this.session || aid !== this.attempt) return;
         this.opening = false;
         if (!ok) this.stop("error");
       },
       () => {
-        if (sid !== this.session) return;
+        if (sid !== this.session || aid !== this.attempt) return;
         this.opening = false;
         this.stop("error");
       },

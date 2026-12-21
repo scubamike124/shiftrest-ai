@@ -59,11 +59,27 @@ test("no sticky/fixed top-0 element ignores the inset", () => {
   assert.match(read("src/routes/coach.tsx"), /sticky top-\[env\(safe-area-inset-top,0px\)\]/);
 });
 
-test("top sheets, side sheets and the preview banner pad the inset", () => {
+test("sheets keep the inset whatever padding the caller passes; the preview banner pads it", () => {
   const sheet = read("src/components/ui/sheet.tsx");
-  assert.match(sheet, /top: "inset-x-0 top-0 pt-\[calc\(1\.5rem\+env\(safe-area-inset-top/);
-  assert.match(sheet, /left: "inset-y-0 left-0 pt-\[calc\(1\.5rem\+env\(safe-area-inset-top/);
-  assert.match(sheet, /"inset-y-0 right-0 pt-\[calc\(1\.5rem\+env\(safe-area-inset-top/);
+  const variants = sheet.slice(sheet.indexOf("const sheetVariants"), sheet.indexOf("const INSET_EDGE"));
+  // not padding: tailwind-merge drops it when a caller passes p-0 / pt-6 / pb-8
+  assert.doesNotMatch(variants, /safe-area-inset/);
+  assert.match(sheet, /env\(safe-area-inset-top, 0px\)/);
+  assert.match(sheet, /env\(safe-area-inset-bottom, 0px\)/);
+  // inline style, merged AFTER the caller's style so it cannot be overridden
+  assert.match(sheet, /style=\{\{ \.\.\.style, \.\.\.sheetInsetStyle\(side\) \}\}/);
+  assert.match(sheet, /case "top":\s*return \{ borderTop: top \}/);
+  assert.match(sheet, /case "bottom":\s*return \{ borderBottom: bottom \}/);
+  assert.match(sheet, /default:\s*return \{ borderTop: top, borderBottom: bottom \}/);
+  // every caller: none re-adds the inset itself (it would count twice) or removes borders on the inset edges
+  const callers = walk("src").filter((f) => f !== "src/components/ui/sheet.tsx" && /<SheetContent/.test(read(f)));
+  assert.ok(callers.length >= 6, `found ${callers.length} SheetContent callers`);
+  for (const f of callers) {
+    for (const m of read(f).matchAll(/<SheetContent[\s\S]*?>/g)) {
+      assert.doesNotMatch(m[0], /safe-area-inset/, `${f} adds its own inset`);
+      assert.doesNotMatch(m[0], /\bborder-0\b|\bborder-[tb]-0\b/, `${f} removes the sheet borders`);
+    }
+  }
   assert.match(read("src/components/pwa/PreviewWarningBanner.tsx"), /pt-\[calc\(0\.75rem\+env\(safe-area-inset-top/);
 });
 

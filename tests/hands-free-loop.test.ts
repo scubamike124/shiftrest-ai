@@ -516,3 +516,46 @@ describe("watchdog vs speech-to-text (review round 2)", () => {
     expect(r.log.stops).toEqual(["error"]); // onStop (page) cancels the half-open mic
   });
 });
+
+describe("speech while a reopen is still opening the mic (review: Bugbot)", () => {
+  test("a greeting / replay in that window does not end the session; the cooldown reopens", async () => {
+    const r = rig();
+    const { api, rec } = fakeRecorder();
+    r.setListen(() => {
+      r.log.listens++; // (rig counts its own listens only for its default impl)
+      return openCapture(r.loop, api, () => {});
+    });
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS); // reopen begins: recorder is "requesting"
+    expect(api.getState()).toBe("requesting");
+    const firstRelease = rec.release!;
+    // assistant speech starts now
+    expect(onSpeechStartedWhileOpen(r.loop, api)).toBe(true);
+    expect(api.getState()).toBe("idle");
+    firstRelease(); // the cancelled start() finishes; openCapture resolves false
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(r.log.stops).toEqual([]); // NOT stop("error")
+    expect(r.loop.active).toBe(true);
+    // after the settle delay the loop reopens for real
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(api.getState()).toBe("requesting");
+    rec.release!();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(api.getState()).toBe("listening");
+    expect(r.log.stops).toEqual([]);
+    expect(r.loop.phase).toBe("listening");
+  });
+
+  test("a genuine open failure (not an interruption) still stops the session", async () => {
+    const r = rig({}, false);
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.stops).toEqual(["error"]);
+  });
+});
