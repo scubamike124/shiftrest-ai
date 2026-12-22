@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { directAppleEnabled } from "@/lib/billing-flags";
 import { currentSurface } from "@/lib/entitlements/iap-bridge";
+import { restoreFailureMessage } from "@/lib/entitlements/restore-messages";
 
 type Bridge = {
   PluginHeaders?: { name: string }[];
@@ -69,6 +70,7 @@ export function StoreKitRestore({ observe = false }: { observe?: boolean }) {
     const version = generation.current;
     setBusy(true);
     setMessage("");
+    let failedStatus: number | null = null;
     try {
       const result = await cap.nativePromise("RestPilotStoreKit", restore ? "restore" : "current", {
         userId: user,
@@ -94,7 +96,10 @@ export function StoreKitRestore({ observe = false }: { observe?: boolean }) {
         },
         body: JSON.stringify({ transaction: result.transaction }),
       });
-      if (!response.ok) throw Error();
+      if (!response.ok) {
+        failedStatus = response.status;
+        throw Error();
+      }
       const status = await response.json();
       if (version !== generation.current) return;
       if (status.sandbox === true) {
@@ -110,9 +115,7 @@ export function StoreKitRestore({ observe = false }: { observe?: boolean }) {
         );
     } catch {
       if (version === generation.current && restore)
-        setMessage(
-          "We couldn’t verify this subscription for your RestPilot account. Contact support if you already subscribed.",
-        );
+        setMessage(restoreFailureMessage(failedStatus));
     } finally {
       pending.current = false;
       setBusy(false);

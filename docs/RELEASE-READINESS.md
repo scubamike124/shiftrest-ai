@@ -190,3 +190,29 @@ the cap, so nothing paid starts without the owner's number.
 Owner or coordinator: the #2410 merge and Amber deploy, the web merge and Lovable Publish, Apple App Store Connect items,
 Lovable secrets, the production database connection for 0009, DNS and provider checks for #107, the decision on in-app purchase
 initiation, the release-branch push (actor `scubamike124`), and every physical-iPhone result.
+
+## 10. Independent verification lane (22 Dec 2026, branch `claude/rp-verify-fixes`)
+
+Verified by running (fresh clone at `aafe13b`, on top of `e90f65e2`): `tsc --noEmit` clean; node `tests/*.test.mjs` 752 pass (737 + 15 new
+probes), bun voice, speech, auth, consent suites 301 pass plus 16 new intent probes, 0 fail, 0 skipped. Nothing was deployed, signed, spent or
+written to production; the live site was read with plain GETs only.
+
+Defects fixed, each with a test that fails before and passes after (the two page-level tests assert the wiring in `companion.tsx` and
+`StoreKitRestore.tsx`; the page itself cannot be rendered offline):
+
+1. **Empty reply stream = blank bubble and silence.** A reply that ends with HTTP 200 and no text (reasoning exhausted the 180-token budget, a
+   filtered answer) left an empty assistant bubble, nothing spoken, and hands-free kept listening. Now `companion.tsx` shows and speaks
+   `EMPTY_REPLY_MESSAGE`, raises a toast, counts `voice_turn_failed`, and ends hands-free through the existing failed-reply path.
+2. **Restore blamed the subscription for a server state.** Any non-200 from `/api/storekit` read "We couldn't verify this subscription ...
+   Contact support". While the Apple secrets are not set the route answers 404, so the first TestFlight tester sees that. The message now
+   follows the status (404/503 not available yet, 429 wait, 401 sign in again, otherwise the old text).
+
+Found, not changed (needs Swift or an owner decision):
+
+- Cancelling Apple's sign-in sheet during Restore makes `AppStore.sync()` throw `userCancelled`; the plugin rejects with the same text as a
+  failure, so the web shows the "couldn't verify" message. Mapping `StoreKitError.userCancelled` to `resolve(["empty": true])` would fix it;
+  Xcode is needed to compile it.
+- `VITE_STOREKIT_RESTORE` is in no committed env file and `directAppleEnabled()` has no default, so the Restore UI appears only if the Lovable
+  publish sets it (section 4). The live bundle (checked 22 Dec) holds no `RestPilotStoreKit` string at all: the candidate is not published.
+- The live `/pricing` and `/paywall` HTML is a client-rendered "Loading" shell for every user agent, so a scan of that HTML for prices passes
+  trivially. The real rule is the client check in the published chunk (`pricing-*.js` routes the app to `AppSubscriptionScreen`).
