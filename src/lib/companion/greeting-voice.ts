@@ -16,6 +16,15 @@ export type GreetingVoice = "neural" | "device";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
+/**
+ * Storage key for one account. The day is kept per user id so a second account on
+ * the same device gets its own first neural greeting, and nobody's day leaks to
+ * another. The stored value stays a plain date. Null without a user id.
+ */
+export function greetingDayKey(userId: string | null | undefined): string | null {
+  return userId ? `${GREETING_DAY_KEY}:${userId}` : null;
+}
+
 /** Local calendar day, e.g. "2026-12-22". */
 export function localDayKey(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -27,20 +36,31 @@ export function chooseGreetingVoice(lastNeuralDay: string | null, now: Date): Gr
   return lastNeuralDay === localDayKey(now) ? "device" : "neural";
 }
 
-/** The stored day, or null (no storage, blocked storage, nothing stored). */
-export function readGreetingDay(storage?: StorageLike | null): string | null {
+/** The stored day for this account, or null (no user, no storage, blocked storage, nothing stored). */
+export function readGreetingDay(
+  storage?: StorageLike | null,
+  userId?: string | null,
+): string | null {
+  const key = greetingDayKey(userId);
+  if (!key) return null;
   try {
     const s = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
-    return s?.getItem(GREETING_DAY_KEY) ?? null;
+    return s?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
-export function writeGreetingDay(now: Date, storage?: StorageLike | null): void {
+export function writeGreetingDay(
+  now: Date,
+  storage?: StorageLike | null,
+  userId?: string | null,
+): void {
+  const key = greetingDayKey(userId);
+  if (!key) return;
   try {
     const s = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
-    s?.setItem(GREETING_DAY_KEY, localDayKey(now));
+    s?.setItem(key, localDayKey(now));
   } catch {
     /* blocked storage: the next visit simply uses the neural voice again */
   }
@@ -49,10 +69,16 @@ export function writeGreetingDay(now: Date, storage?: StorageLike | null): void 
 /**
  * Decides and records in one step. The day is recorded when the neural greeting
  * is REQUESTED (not when it succeeds), so a failing provider cannot make every
- * visit pay again.
+ * visit pay again. Without a user id the free device voice speaks and nothing is
+ * stored: the paid voice is never chosen for an unknown account.
  */
-export function pickGreetingVoice(now: Date, storage?: StorageLike | null): GreetingVoice {
-  const voice = chooseGreetingVoice(readGreetingDay(storage), now);
-  if (voice === "neural") writeGreetingDay(now, storage);
+export function pickGreetingVoice(
+  now: Date,
+  storage?: StorageLike | null,
+  userId?: string | null,
+): GreetingVoice {
+  if (!greetingDayKey(userId)) return "device";
+  const voice = chooseGreetingVoice(readGreetingDay(storage, userId), now);
+  if (voice === "neural") writeGreetingDay(now, storage, userId);
   return voice;
 }

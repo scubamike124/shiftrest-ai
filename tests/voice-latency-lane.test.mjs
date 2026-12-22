@@ -201,14 +201,14 @@ test("Pilot: no filler clip. Nothing is spoken before the transcript is accepted
 
 test("Companion greeting: spoken by the phone's voice after the first neural one of the day", () => {
   const companion = read("src/routes/companion.tsx");
-  assert.match(companion, /const greetingVoice = pickGreetingVoice\(new Date\(\)\)/);
+  assert.match(companion, /const greetingVoice = pickGreetingVoice\(new Date\(\), undefined, userIdRef\.current\)/);
   assert.match(companion, /deviceOnly: greetingVoice === "device"/);
 });
 
 const greeting = () => makeLoader()("src/lib/companion/greeting-voice.ts");
 const memStorage = () => {
   const m = new Map();
-  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) };
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), dump: () => m };
 };
 
 test("greeting voice: neural at most once per local day on a device, then the free device voice", () => {
@@ -218,11 +218,11 @@ test("greeting voice: neural at most once per local day on a device, then the fr
   const evening = new Date(2026, 11, 22, 21, 40);
   const nextDay = new Date(2026, 11, 23, 7, 0);
   assert.equal(localDayKey(morning), "2026-12-22");
-  assert.equal(pickGreetingVoice(morning, store), "neural", "first visit of the day");
-  assert.equal(pickGreetingVoice(morning, store), "device", "second visit, same day");
-  assert.equal(pickGreetingVoice(evening, store), "device", "later the same day");
-  assert.equal(pickGreetingVoice(nextDay, store), "neural", "a new local day");
-  assert.equal(pickGreetingVoice(nextDay, store), "device");
+  assert.equal(pickGreetingVoice(morning, store, "u1"), "neural", "first visit of the day");
+  assert.equal(pickGreetingVoice(morning, store, "u1"), "device", "second visit, same day");
+  assert.equal(pickGreetingVoice(evening, store, "u1"), "device", "later the same day");
+  assert.equal(pickGreetingVoice(nextDay, store, "u1"), "neural", "a new local day");
+  assert.equal(pickGreetingVoice(nextDay, store, "u1"), "device");
 });
 
 test("greeting voice: blocked or missing storage never throws and never loops paid greetings by accident", () => {
@@ -235,16 +235,16 @@ test("greeting voice: blocked or missing storage never throws and never loops pa
       throw new Error("blocked");
     },
   };
-  assert.equal(pickGreetingVoice(new Date(2026, 11, 22), broken), "neural");
-  assert.equal(pickGreetingVoice(new Date(2026, 11, 22), null), "neural");
+  assert.equal(pickGreetingVoice(new Date(2026, 11, 22), broken, "u1"), "neural");
+  assert.equal(pickGreetingVoice(new Date(2026, 11, 22), null, "u1"), "neural");
 });
 
 test("greeting saving: the day is recorded when the neural clip is REQUESTED, so a failing provider cannot make each visit pay again", () => {
   const { pickGreetingVoice, readGreetingDay } = greeting();
   const store = memStorage();
   const now = new Date(2026, 11, 22, 8);
-  assert.equal(pickGreetingVoice(now, store), "neural");
-  assert.equal(readGreetingDay(store), "2026-12-22");
+  assert.equal(pickGreetingVoice(now, store, "u1"), "neural");
+  assert.equal(readGreetingDay(store, "u1"), "2026-12-22");
 });
 
 // ---- the late cue ---------------------------------------------------------------
@@ -293,4 +293,39 @@ test("late cue: silent for a normal reply, speaks once (device voice) for a late
   assert.equal(spoken.length, 1);
   // a refused or silent turn never arms it: the clip is not requested at all
   assert.ok(LATE_CUES.every((c) => c.length < 40), "short lines");
+});
+
+// ---- the once-per-day neural greeting is per ACCOUNT, not per device -------------
+
+test("greeting voice: a second account on the same device gets its own once-per-day neural greeting", () => {
+  const { pickGreetingVoice, readGreetingDay, greetingDayKey, GREETING_DAY_KEY } = greeting();
+  const store = memStorage();
+  const now = new Date(2026, 11, 22, 8);
+  assert.equal(greetingDayKey("user-a"), `${GREETING_DAY_KEY}:user-a`);
+  assert.equal(pickGreetingVoice(now, store, "user-a"), "neural");
+  assert.equal(pickGreetingVoice(now, store, "user-a"), "device", "same account, same day");
+  assert.equal(pickGreetingVoice(now, store, "user-b"), "neural", "other account: its own first greeting");
+  assert.equal(pickGreetingVoice(now, store, "user-b"), "device");
+  assert.equal(readGreetingDay(store, "user-a"), "2026-12-22", "stored value is a date only");
+  assert.equal(readGreetingDay(store, "user-b"), "2026-12-22");
+  assert.equal(store.dump().get(`${GREETING_DAY_KEY}:user-a`), "2026-12-22");
+});
+
+test("greeting voice: with no signed-in user id nothing is stored and nobody inherits another account's day", () => {
+  const { pickGreetingVoice, readGreetingDay } = greeting();
+  const store = memStorage();
+  const now = new Date(2026, 11, 22, 8);
+  assert.equal(pickGreetingVoice(now, store, "user-a"), "neural");
+  assert.equal(pickGreetingVoice(now, store, null), "device", "unknown user: free device voice, never a paid guess");
+  assert.equal(readGreetingDay(store, null), null);
+  assert.equal(store.dump().size, 1, "no shared key written");
+  // the old per-device key is ignored (it belonged to nobody in particular)
+  const legacy = memStorage();
+  legacy.setItem("restpilot:companion:neural-greeting-day", "2026-12-22");
+  assert.equal(pickGreetingVoice(now, legacy, "user-a"), "neural");
+});
+
+test("Companion passes the signed-in user id to the greeting choice", () => {
+  const companion = read("src/routes/companion.tsx");
+  assert.match(companion, /pickGreetingVoice\(new Date\(\), undefined, userIdRef\.current\)/);
 });

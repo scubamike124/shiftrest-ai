@@ -159,6 +159,8 @@ export type AIRefusal = {
    * (App Store Guideline 3.1.1). No other refusal may show an upgrade prompt.
    */
   offerUpgrade: boolean;
+  /** Daily-limit refusals only: ISO time more allowance frees up (`next_free_at`), when the server said. */
+  nextFreeAt?: string | null;
   /** The server's own error text, for refusals this helper has no copy for. */
   serverMessage: string | null;
 };
@@ -222,6 +224,7 @@ export function describeAIRefusal(
         timeZone: opts.timeZone,
         locale: opts.locale,
       });
+      const rawNext = b.next_free_at ?? b.resets_at;
       const when = next
         ? next.past
           ? "More should be free now."
@@ -245,6 +248,7 @@ export function describeAIRefusal(
           : `You've used your AI allowance for the last 24 hours. It doesn't reset at midnight: it frees up as your earlier use passes the 24-hour mark. ${SAVED}, and you can keep typing` +
             (offerUpgrade ? " or upgrade for a higher limit." : "."),
         offerUpgrade,
+        nextFreeAt: next && typeof rawNext === "string" ? rawNext : null,
       };
     }
     case "rate_limited": {

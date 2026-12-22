@@ -35,6 +35,7 @@ import {
   openCapture,
   stopAndDiscard,
   stopMessage,
+  type HandsFreeStopReason,
 } from "@/lib/companion/hands-free-loop";
 import { isQuietModeOn } from "@/lib/quiet-mode";
 import { useOpenAIRealtime } from "@/lib/realtime/useOpenAIRealtime";
@@ -85,7 +86,15 @@ import {
   prepareVoicePlayback,
   resumeReplyOutput,
 } from "@/lib/companion/speak";
-import { resetTtsProviderHealth, ttsBadgeLabel, ttsReasonMessage } from "@/lib/companion/tts-fetch";
+import {
+  allowanceNextFree,
+  isAllowanceCoolingDown,
+  noteAllowanceRejected,
+  resetTtsProviderHealth,
+  ttsBadgeLabel,
+  ttsReasonMessage,
+} from "@/lib/companion/tts-fetch";
+import { EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
 import {
   consentTapOutcome,
@@ -112,7 +121,8 @@ import { useVoiceDebug } from "@/components/companion/useVoiceDebug";
 import { VoiceTimingReadout } from "@/components/companion/VoiceTimingReadout";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
-import { useIsNativeApp } from "@/lib/native-app";
+import { isNativeApp, useIsNativeApp } from "@/lib/native-app";
+import { dailyLimitBody, describeAIRefusal } from "@/lib/ai/refusal";
 import {
   aiFetch,
   ensureAIConsent,
@@ -578,6 +588,9 @@ function CompanionPage() {
   // any failure events that arrive in the first 750ms after the tap.
   const greetingTextRef = useRef<string | null>(null);
   const greetSpokenRef = useRef(false);
+  // The signed-in account, for the once-per-day neural greeting (stored per user id).
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = session?.user?.id ?? null;
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (signedIn !== true) return;
@@ -594,7 +607,7 @@ function CompanionPage() {
         // The neural voice (an /api/tts request that spends allowance) speaks the
         // greeting at most once per local day on this device; later visits that
         // day use the phone's own voice, which is free. The text is shown anyway.
-        const greetingVoice = pickGreetingVoice(new Date());
+        const greetingVoice = pickGreetingVoice(new Date(), undefined, userIdRef.current);
         void speak(text, {
           voice: prefs?.voiceId ?? null,
           source: "assistant_reply",
@@ -702,10 +715,13 @@ function CompanionPage() {
   // still being fetched, when voiceStatus is not "speaking" yet.
   const speechOutstandingRef = useRef(false);
   const replyFailedRef = useRef(false);
+  // Why the reply failed, when it matters to the loop: "allowance" = the user's own AI
+  // allowance was refused (hands-free ends quietly instead of "something went wrong").
+  const replyFailReasonRef = useRef<HandsFreeStopReason>("error");
   // pttGenRef as it was when the current capture STARTED: a reset in between drops the audio.
   const captureGenRef = useRef(0);
   const speakSeqRef = useRef(0);
-  const micApiRef = useRef({ start: micStart, cancel: micCancel, getState: micGetState });
+  const micApiRef = useRef({ start: micStart, cancel: micCancel, getState: micGetState, release: micRelease });
   const handleCaptureRef = useRef<(blob: Blob | null, meta: MicStopMeta) => void>(() => {});
   const [handsFreeActive, setHandsFreeActive] = useState(false);
   const loopRef = useRef<HandsFreeLoop | null>(null);
@@ -721,6 +737,7 @@ function CompanionPage() {
           visible: typeof document === "undefined" || document.visibilityState === "visible",
           consentGranted: getAIConsentState().status === "granted",
           crisisCard: crisisRef.current,
+          allowanceExhausted: isAllowanceCoolingDown(),
           repliesAudible: repliesAudibleNow(),
           speaking: voiceStatusRef.current === "speaking" || speechOutstandingRef.current,
           sending: sendingRef.current,
@@ -739,6 +756,10 @@ function CompanionPage() {
         // A tap on the mic finishes (and sends) the open capture; every other
         // stop throws it away.
         if (reason !== "user") micApiRef.current.cancel();
+        // Nothing will be recorded for a long while (the allowance frees up gradually):
+        // close the microphone stream itself, not just the audio graph, so the OS
+        // recording indicator and the call-style audio route are released.
+        if (reason === "allowance") micApiRef.current.release();
         const msg = stopMessage(reason);
         if (msg) toast(msg, MIC_TOAST);
       },
@@ -752,7 +773,7 @@ function CompanionPage() {
     transcribingRef.current = transcribing;
     crisisRef.current = crisisCard;
     voiceStatusRef.current = voiceStatus;
-    micApiRef.current = { start: micStart, cancel: micCancel, getState: micGetState };
+    micApiRef.current = { start: micStart, cancel: micCancel, getState: micGetState, release: micRelease };
     handleCaptureRef.current = onCapture;
   });
   useEffect(() => {
@@ -866,6 +887,11 @@ function CompanionPage() {
         if (stale()) return;
         if (refusal) {
           toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
+          if (refusal.kind === "daily_limit") {
+            // One message (the toast above), no "something went wrong", mic released.
+            onAllowanceRefused(refusal.nextFreeAt);
+            return;
+          }
         } else {
           toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
         }
@@ -894,8 +920,10 @@ function CompanionPage() {
       const counted = inLoop && loop?.active;
       if (counted) loop.captureEnded("speech");
       replyFailedRef.current = false;
+      replyFailReasonRef.current = "error";
       await handleSendRef.current(undefined, heard, true);
-      if (counted && loop.active) loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current);
+      if (counted && loop.active)
+        loop.replyDone(speechOutstandingRef.current, !replyFailedRef.current, replyFailReasonRef.current);
     } catch {
       if (stale()) return;
       toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
@@ -904,6 +932,17 @@ function CompanionPage() {
       // A stale call must not flip the flag of a newer transcription (reset/Stop already cleared it).
       if (!stale()) setTranscribing(false);
     }
+  }
+  /**
+   * The server said the user's own AI allowance is used up. Remember it for the window
+   * (so no spoken reply or new recording asks again), end hands-free without a second
+   * message, and release the microphone. Idempotent.
+   */
+  function onAllowanceRefused(nextFreeAt?: string | null) {
+    noteAllowanceRejected(Date.now(), nextFreeAt);
+    const loop = loopRef.current;
+    if (loop?.active) loop.stop("allowance");
+    else micApiRef.current.release();
   }
   async function handlePushToTalk() {
     const loop = loopRef.current;
@@ -938,6 +977,21 @@ function CompanionPage() {
       // only on a later tap, and only once the status is "granted".
       if (outcome.kind === "tap_again") toast(outcome.message, MIC_TOAST);
       else toast.error(outcome.message, MIC_TOAST);
+      return;
+    }
+    // The allowance was refused moments ago: do not record an utterance that STT and the
+    // reply would refuse again. Say why once; the window ends by itself.
+    if (isAllowanceCoolingDown()) {
+      toastAIRefusal(
+        describeAIRefusal(
+          429,
+          dailyLimitBody(
+            allowanceNextFree() ? { nextFreeAt: allowanceNextFree() as string } : null,
+          ),
+          { native: isNativeApp() },
+        ),
+        "AI allowance used up.",
+      );
       return;
     }
     try {
@@ -1303,6 +1357,13 @@ function CompanionPage() {
         toastAIRefusal(refusal, "Companion is unavailable");
         setMessages([...baseMessages, { role: "assistant", content: fallback }]);
         replyFailedRef.current = true;
+        if (refusal.kind === "daily_limit") {
+          // Not spoken (the next TTS request would be refused too); the loop ends as
+          // "allowance" and the mic is released. See onAllowanceRefused.
+          replyFailReasonRef.current = "allowance";
+          noteAllowanceRejected(Date.now(), refusal.nextFreeAt);
+          if (!loopRef.current?.active) micApiRef.current.release();
+        }
         track({ event: "voice_turn_failed", stage: "ai" });
         return;
       }
@@ -1386,6 +1447,15 @@ function CompanionPage() {
       speakChunks(chunker.flush());
       emitDebug("ai-done", `${assistant.length}c`);
       markVoice("ai_done");
+      if (isEmptyReply(assistant)) {
+        // A stream that ends with no text: say so in the chat and aloud (never a
+        // blank bubble), and end a hands-free session instead of listening to silence.
+        setMessages([...baseMessages, { role: "assistant", content: EMPTY_REPLY_MESSAGE }]);
+        toast.error("No answer came back. Try again.", MIC_TOAST);
+        replyFailedRef.current = true;
+        track({ event: "voice_turn_failed", stage: "ai" });
+        void speakIfEnabled(EMPTY_REPLY_MESSAGE);
+      }
     } catch (e) {
       if ((e as { name?: string })?.name !== "AbortError") {
         emitDebug("ai-fail", (e as { message?: string })?.message ?? "err");

@@ -40,10 +40,30 @@ export async function logAIRequest(
   // On an ambiguous DB failure leave the hold to expire rather than opening
   // the budget back up immediately after a successful provider call.
   if (hold) hold.release = undefined;
-  const { error } = await admin
-    .from("ai_log")
-    .insert(hold?.id ? { ...row, reservation_id: hold.id } : row);
-  if (error) console.error("ai_log insert failed", error);
+  const record = hold?.id ? { ...row, reservation_id: hold.id } : row;
+  // The provider call has already happened and the hold is detached, so a lost row would
+  // leave the usage unrecorded until the hold expires (10 minutes). Try once more before
+  // giving up. The unique index on reservation_id makes the retry safe: if the first
+  // attempt did store the row, the retry hits it (23505) and counts as recorded.
+  let failure: { code?: string; message?: string } | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const { error } = await admin.from("ai_log").insert(record);
+      if (!error || (hold?.id && error.code === "23505")) return;
+      failure = { code: error.code, message: error.message };
+    } catch (e) {
+      failure = { message: e instanceof Error ? e.message : "insert threw" };
+    }
+  }
+  // Structured, no secrets: identifiers and the database's own error text only.
+  console.error("ai_log insert failed", {
+    attempts: 2,
+    intent: row.intent,
+    model: row.model,
+    reservation_id: hold?.id ?? null,
+    code: failure?.code ?? null,
+    message: failure?.message ?? null,
+  });
 }
 
 /** Max time to wait for the budget RPC before treating it as unavailable. */
