@@ -17,7 +17,7 @@ const env = {
   IAP_ENABLED: "true",
   IAP_PROVIDER: "storekit2",
   APPLE_STORE_ENVIRONMENT: "Production",
-  APPLE_STORE_APP_ID: "123",
+  APPLE_STORE_APP_ID: "6849996668",
   APPLE_STORE_GROUP_ID: "567",
   APPLE_STORE_ISSUER_ID: "fixture",
   APPLE_STORE_KEY_ID: "fixture",
@@ -69,7 +69,7 @@ function fixture({
         assert.equal(original, "789");
         return {
           bundleId: tx.bundleId,
-          appAppleId: 123,
+          appAppleId: 6849996668,
           environment,
           data: [
             {
@@ -132,6 +132,15 @@ test("direct Apple restore and V2 notification require current, signed account-b
     assert.equal(p._event, notice ? event : null);
   }
   assert.equal(sync.iapServerEnabled(env), false);
+});
+test("White Glove listing is pinned even without a runtime override", async () => {
+  const valid = fixture({ settings: { APPLE_STORE_APP_ID: undefined } });
+  assert.equal((await valid.send()).status, 200);
+  for (const value of ["6700000001", "", "6849996669"]) {
+    const wrong = fixture({ settings: { APPLE_STORE_APP_ID: value } });
+    assert.equal((await wrong.send()).status, 404);
+    assert.equal(wrong.writes.length, 0);
+  }
 });
 test("direct mode refuses missing configuration, ambiguous ownership, unsupported products and foreign signatures", async () => {
   for (const opts of [

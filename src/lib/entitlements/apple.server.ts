@@ -3,13 +3,16 @@ import { account, bundle, requireMatch, snapshot } from "./apple-status";
 import { isAppUserId } from "./revenuecat";
 import { readBodyCapped } from "./store-sync.server";
 
+// Existing com.restpilotai.app listing confirmed by White Glove run 50722160479.
+const restPilotAppId = 6849996668;
+
 export function appleConfigured(env = process.env) {
   return (
     env.IAP_ENABLED === "true" &&
     env.IAP_PROVIDER === "storekit2" &&
     env.IAP_HONOR_SANDBOX !== "true" &&
     ["Production", "Sandbox"].includes(env.APPLE_STORE_ENVIRONMENT || "") &&
-    /^[1-9]\d{0,14}$/.test(env.APPLE_STORE_APP_ID || "") &&
+    (env.APPLE_STORE_APP_ID === undefined || env.APPLE_STORE_APP_ID === String(restPilotAppId)) &&
     /^\d+$/.test(env.APPLE_STORE_GROUP_ID || "") &&
     !!env.APPLE_STORE_ISSUER_ID &&
     !!env.APPLE_STORE_KEY_ID &&
@@ -33,7 +36,7 @@ export async function reconcile(request: Request, user?: string) {
       await import("@apple/app-store-server-library");
     const live = env.APPLE_STORE_ENVIRONMENT === "Production";
     const environment = live ? Environment.PRODUCTION : Environment.SANDBOX;
-    const appId = Number(env.APPLE_STORE_APP_ID);
+    const appId = restPilotAppId;
     const group = env.APPLE_STORE_GROUP_ID!;
     const roots = env
       .APPLE_STORE_ROOTS_BASE64!.split(",")
