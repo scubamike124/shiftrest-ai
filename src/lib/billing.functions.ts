@@ -83,7 +83,7 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
       // already subscribed through the App Store. Inert unless IAP_ENABLED=true,
       // so with IAP off the requests sent to Stripe are unchanged.
       if (process.env.IAP_ENABLED === "true") {
-        const refusal = await appleSubscriptionBlocksCheckout(supabase, userId, process.env);
+        const refusal = await appleSubscriptionBlocksCheckout(userId, process.env);
         if (refusal) return { error: refusal };
       }
       const { data: userRes } = await supabase.auth.getUser();

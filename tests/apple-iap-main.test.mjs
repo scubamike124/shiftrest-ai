@@ -90,11 +90,22 @@ test('table absent: the signed RevenueCat webhook answers 503 (retry later), log
 // ---- table absent: status, restore, checkout guard --------------------------
 function serverFns({ env = ENV_ON, stripeRows = [], storeError = null, storeRows = [], syncDeps } = {}) {
   const warnings = [];
+  const reads = [];
+  const supabaseAdmin = {
+    from(table) {
+      assert.equal(table, 'store_entitlements');
+      return { select: () => ({ eq: async (key, id) => {
+        reads.push([table, key, id]);
+        return { data: storeError ? null : storeRows, error: storeError };
+      } }) };
+    },
+  };
   const fns = loadTs('src/lib/entitlements/entitlement.functions.ts', {
     modules: {
       '@tanstack/react-start': { createServerFn() { const b = { middleware: () => b, inputValidator: () => b, handler: (fn) => fn }; return b; } },
       '@/integrations/supabase/auth-middleware': { requireSupabaseAuth: {} },
       '@/lib/billing-flags': { paymentsClientToken: () => 'pk_live_x' },
+      '@/integrations/supabase/client.server': { supabaseAdmin },
       './merge': merge,
       './store-sync.server': sync,
       './store-db.server': { storeSyncDeps: async () => syncDeps ?? { env, fetch: async () => Response.json({}), applySnapshot: async () => { throw new sync.StoreNotReadyError(); } } },
@@ -102,16 +113,28 @@ function serverFns({ env = ENV_ON, stripeRows = [], storeError = null, storeRows
     globals: { process: { env }, console: { warn: (m) => warnings.push(m), error() {} } },
   });
   const supabase = {
-    from(t) {
-      const q = { select() { return q; }, eq() { return q; }, then(res, rej) {
-        const r = t === 'subscriptions' ? { data: stripeRows, error: null } : storeError ? { data: null, error: storeError } : { data: storeRows, error: null };
-        return Promise.resolve(r).then(res, rej);
-      } };
-      return q;
+    from(table) {
+      assert.equal(table, 'subscriptions');
+      return { select: () => ({ eq: async (key, id) => {
+        reads.push([table, key, id]);
+        return { data: stripeRows, error: null };
+      } }) };
     },
   };
-  return { fns, warnings, ctx: { context: { userId: USER, supabase } } };
+  return { fns, warnings, reads, ctx: { context: { userId: USER, supabase } } };
 }
+
+test('status uses user-scoped Stripe and backend-only Apple reads, both bound to the verified identity', async () => {
+  for (const enabled of [true, false]) {
+    const { fns, reads, ctx } = serverFns({ env: enabled ? ENV_ON : {}, storeRows: [appleRow()] });
+    const result = await fns.getEntitlementStatus({ ...ctx, data: { userId: 'another-account' } });
+    assert.equal(result.entitlement.hasApple, enabled);
+    const expected = [['subscriptions', 'user_id', USER]];
+    if (enabled) expected.push(['store_entitlements', 'user_id', USER]);
+    assert.deepEqual(reads, expected);
+  }
+});
+
 const stripeActive = { status: 'active', price_id: 'restpilot_monthly', current_period_end: iso(Date.now() + 9 * DAY), cancel_at_period_end: false, environment: 'live' };
 
 test('table absent: status still reports Stripe (and lifetime) access; Apple inert; iapReady false; logged once', async () => {
@@ -156,11 +179,17 @@ test('table absent: restore answers "not available yet" without calling RevenueC
 });
 
 test('table absent: website checkout guard is inert (nothing to collide with); other errors still refuse', async () => {
-  const guard = loadTs('src/lib/entitlements/checkout-guard.ts', { modules: { './merge': merge, './store-sync.server': sync }, globals: { console: quiet } });
-  const sb = (error) => ({ from: () => ({ select: () => ({ eq: async () => ({ data: null, error }) }) }) });
-  assert.equal(await guard.appleSubscriptionBlocksCheckout(sb(MISSING), USER, ENV_ON), null);
-  assert.equal(await guard.appleSubscriptionBlocksCheckout(sb({ code: '57014' }), USER, ENV_ON), guard.APPLE_STATUS_UNAVAILABLE_MESSAGE);
-  assert.equal(await guard.appleSubscriptionBlocksCheckout(sb({ code: '57014' }), USER, {}), null, 'IAP off: never reads');
+  const guard = (error) => loadTs('src/lib/entitlements/checkout-guard.ts', {
+    modules: { './merge': merge, './store-sync.server': sync,
+      '@/integrations/supabase/client.server': { supabaseAdmin: {
+        from: () => ({ select: () => ({ eq: async () => ({ data: null, error }) }) }),
+      } },
+    }, globals: { console: quiet },
+  });
+  assert.equal(await guard(MISSING).appleSubscriptionBlocksCheckout(USER, ENV_ON), null);
+  const failed = guard({ code: '57014' });
+  assert.equal(await failed.appleSubscriptionBlocksCheckout(USER, ENV_ON), failed.APPLE_STATUS_UNAVAILABLE_MESSAGE);
+  assert.equal(await failed.appleSubscriptionBlocksCheckout(USER, {}), null, 'IAP off: never reads');
 });
 
 // ---- duplicate prevention: past_due Stripe blocks an App Store purchase ------
@@ -442,4 +471,39 @@ test('account switches during identification and fallback reads discard the old 
       assert.equal(statuses.length, change === 'unchanged' ? 1 : 0, action + ' ' + change);
     }
   }
+});
+
+test('backend store adapter applies snapshots via RPC and records webhook IDs idempotently', async () => {
+  const snapshot = { user_id: USER, environment: 'live' };
+  const seen = new Set();
+  const supabaseAdmin = {
+    async rpc(name, args) {
+      assert.equal(name, 'apply_store_entitlement');
+      assert.deepEqual(args, { _snapshot: snapshot });
+      return { data: true, error: null };
+    },
+    from(table) {
+      assert.equal(table, 'store_webhook_events');
+      return {
+        select: () => ({ eq: (key, id) => {
+          assert.equal(key, 'event_id');
+          return { maybeSingle: async () => ({ data: seen.has(id) ? { event_id: id } : null, error: null }) };
+        } }),
+        async upsert(row, opts) {
+          assert.deepEqual(opts, { onConflict: 'event_id', ignoreDuplicates: true });
+          seen.add(row.event_id);
+          return { error: null };
+        },
+      };
+    },
+  };
+  const mod = loadTs('src/lib/entitlements/store-db.server.ts', { modules: {
+    'node:process': { default: { env: ENV_ON } }, './store-sync.server': sync,
+    '@/integrations/supabase/client.server': { supabaseAdmin },
+  } });
+  const deps = await mod.storeSyncDeps();
+  assert.equal(await deps.isProcessed('evt'), false);
+  assert.equal(await deps.applySnapshot(snapshot), true);
+  await deps.markProcessed('evt', 'RENEWAL');
+  assert.equal(await deps.isProcessed('evt'), true);
 });

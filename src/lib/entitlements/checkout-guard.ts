@@ -27,7 +27,6 @@ interface StoreReader {
 
 /** Returns an error message when checkout must be refused, or null to proceed. */
 export async function appleSubscriptionBlocksCheckout(
-  supabase: unknown,
   userId: string,
   vars: Record<string, string | undefined>,
   now = Date.now(),
@@ -36,7 +35,8 @@ export async function appleSubscriptionBlocksCheckout(
   if (appleEnvironments.length === 0) return null;
   let result: { data: unknown; error: unknown };
   try {
-    result = await (supabase as StoreReader)
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    result = await (supabaseAdmin as unknown as StoreReader)
       .from("store_entitlements")
       .select("environment, plan, period_type, expires_at, grace_expires_at, will_renew")
       .eq("user_id", userId);

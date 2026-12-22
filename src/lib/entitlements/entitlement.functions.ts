@@ -72,7 +72,10 @@ async function readStatus(
   let storeReady = false;
   const apple = appleEnvironmentsFrom(env);
   if (apple.length) {
-    const store = await (supabase as unknown as StoreReader)
+    // Store rows are backend-only. Scope the service read to the verified
+    // middleware identity. Stripe above stays on the user's RLS client.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const store = await (supabaseAdmin as unknown as StoreReader)
       .from("store_entitlements")
       .select(
         "environment, plan, period_type, expires_at, grace_expires_at, will_renew, management_url",
