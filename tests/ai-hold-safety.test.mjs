@@ -50,3 +50,43 @@ test("memory extraction must independently reserve funds, even after a successfu
   assert.deepEqual(admin.rpcCalls, ["reserve_ai_budget"]);
   assert.equal(calls, 0);
 });
+
+test("only a missing migration uses the existing strict budget gate, and only until rollout", async () => {
+  let clock = 1000;
+  const { checkAIBudget } = makeLoader(
+    { "@supabase/supabase-js": {} },
+    { setTimeout, clearTimeout, Date: { now: () => clock }, console: { error() {} } },
+  )("src/lib/ai/log.server.ts");
+  const calls = [];
+  const missing = {
+    code: "PGRST202",
+    message: "Could not find the function public.reserve_ai_budget in the schema cache",
+  };
+  let error = { code: "42501", message: "denied" };
+  let data = false;
+  const admin = {
+    rpc: async (name) => {
+      calls.push(name);
+      return name === "reserve_ai_budget" ? { data, error } : { data, error: null };
+    },
+  };
+  const check = (hold = { units: 100 }) => checkAIBudget(admin, USER, hold);
+  assert.equal(await check(), "unavailable");
+  assert.deepEqual(calls.splice(0), ["reserve_ai_budget"]);
+  error = missing;
+  assert.equal(await check(), "exhausted");
+  assert.deepEqual(calls.splice(0), ["reserve_ai_budget", "has_ai_budget"]);
+  data = true;
+  const old = { units: 100 };
+  assert.equal(await check(old), "ok");
+  assert.equal(old.id, undefined);
+  assert.deepEqual(calls.splice(0), ["has_ai_budget"]);
+  clock += 61_000;
+  error = null;
+  const current = { units: 100 };
+  assert.equal(await check(current), "ok");
+  assert.ok(current.id);
+  error = missing;
+  assert.equal(await check(), "unavailable");
+  assert.deepEqual(calls, ["reserve_ai_budget", "reserve_ai_budget"]);
+});
