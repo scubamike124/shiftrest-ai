@@ -8,10 +8,21 @@ export type AllowanceStoreDeps = {
   fetchSnapshot: () => Promise<AllowanceSnapshot>;
   /** Run `fn` after `ms`. Defaults to setTimeout; tests pass their own. */
   schedule?: (fn: () => void, ms: number) => unknown;
+  /** Clock in ms. Defaults to Date.now; tests pass their own. */
+  now?: () => number;
 };
 
-/** Re-reads after a paid call: soon, then again once a streamed reply has been logged. */
-export const AFTER_USE_DELAYS_MS = [1500, 6000, 15000] as const;
+/**
+ * Re-reads after a paid call. A spoken reply makes several paid calls in a row (one per
+ * audio chunk), so usage notifications are COALESCED: one read once things go quiet
+ * (QUICK_MS after the last notification, but never later than MAX_WAIT_MS after the first
+ * one of a burst), and one more LATE_MS after the last notification, once a streamed reply
+ * has been logged. Meter reads caused by usage are also capped per minute.
+ */
+export const QUICK_MS = 1500;
+export const LATE_MS = 15000;
+export const MAX_WAIT_MS = 8000;
+export const MAX_USAGE_READS_PER_MINUTE = 6;
 
 export function createAllowanceStore(deps: AllowanceStoreDeps) {
   const schedule =
@@ -20,6 +31,10 @@ export function createAllowanceStore(deps: AllowanceStoreDeps) {
   let token = 0;
   let view: MeterView = { status: "checking", snapshot: null };
   const listeners = new Set<() => void>();
+  const now = deps.now ?? (() => Date.now());
+  let useGen = 0;
+  let burstStart: number | null = null;
+  let recentReads: number[] = [];
 
   const set = (next: MeterView) => {
     view = next;
@@ -59,13 +74,36 @@ export function createAllowanceStore(deps: AllowanceStoreDeps) {
       if (next) void refresh();
     },
     refresh,
-    /** A paid call just ended or was refused: stop showing the old number, re-read now and again shortly. */
+    /**
+     * A paid call just ended or was refused: stop showing the old number and re-read, but
+     * coalesced (see QUICK_MS): a burst of notifications causes one quick read and one late
+     * read, never one batch per notification.
+     */
     markUsed() {
       if (!userId) return;
-      set({ status: "checking", snapshot: null });
-      AFTER_USE_DELAYS_MS.forEach((ms, i) => {
-        schedule(() => void refresh({ quiet: i > 0 }), ms);
-      });
+      if (view.status !== "checking") set({ status: "checking", snapshot: null });
+      const t = now();
+      if (burstStart === null) burstStart = t;
+      const gen = ++useGen;
+      const forUser = userId;
+      const run = (quiet: boolean) => {
+        if (gen !== useGen || forUser !== userId) return; // a newer notification (or account) owns the read
+        const at = now();
+        recentReads = recentReads.filter((x) => at - x < 60_000);
+        if (recentReads.length >= MAX_USAGE_READS_PER_MINUTE) {
+          // Over the cap: look again once the oldest read leaves the minute.
+          schedule(() => run(quiet), 60_000 - (at - recentReads[0]) + 1);
+          return;
+        }
+        recentReads.push(at);
+        void refresh({ quiet });
+      };
+      const wait = Math.max(0, Math.min(QUICK_MS, burstStart + MAX_WAIT_MS - t));
+      schedule(() => {
+        if (gen === useGen) burstStart = null;
+        run(false);
+      }, wait);
+      schedule(() => run(true), LATE_MS);
     },
   };
 }

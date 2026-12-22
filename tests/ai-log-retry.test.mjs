@@ -91,3 +91,87 @@ test("a first-try success makes exactly one insert; a row without a hold is retr
   assert.equal(noHold.inserts.length, 2);
   assert.equal("reservation_id" in noHold.inserts[0].row, false);
 });
+
+// ---- review follow-up: the settle trigger raises before the unique index is consulted -------
+
+const MISSING = { code: "P0001", message: "Missing AI reservation" };
+
+function setupVerify({ rowExists, selectFails = false, slow = false }) {
+  const errors = [];
+  const { logAIRequest } = makeLoader(
+    { "@supabase/supabase-js": {} },
+    {
+      // the 2 s retry budget is shortened for the test clock
+      setTimeout: (fn, ms) => setTimeout(fn, ms >= 1000 ? 20 : ms),
+      clearTimeout,
+      console: { error: (...a) => errors.push(a), warn() {} },
+    },
+  )("src/lib/ai/log.server.ts");
+  const calls = { insert: 0, select: 0 };
+  const admin = {
+    from: () => ({
+      insert: async () => {
+        calls.insert++;
+        if (calls.insert === 1) return { error: { code: "08006", message: "lost response" } };
+        if (slow) return new Promise(() => {});
+        return { error: MISSING };
+      },
+      select: () => ({
+        eq: () => ({
+          limit: async () => {
+            calls.select++;
+            if (selectFails) return { data: null, error: { message: "down" } };
+            return { data: rowExists ? [{ id: 1 }] : [], error: null };
+          },
+        }),
+      }),
+    }),
+  };
+  return { logAIRequest, admin, calls, errors };
+}
+
+test("retry saw 'Missing AI reservation' and a row with this reservation_id exists: recorded, no error log", async () => {
+  const t = setupVerify({ rowExists: true });
+  await t.logAIRequest(t.admin, row, hold());
+  assert.equal(t.calls.insert, 2);
+  assert.equal(t.calls.select, 1, "verified with one cheap select");
+  assert.equal(t.errors.length, 0);
+});
+
+test("retry saw 'Missing AI reservation' and no row exists: the structured error is logged", async () => {
+  const t = setupVerify({ rowExists: false });
+  await assert.doesNotReject(t.logAIRequest(t.admin, row, hold()));
+  assert.equal(t.errors.length, 1);
+  assert.match(JSON.stringify(t.errors[0]), /Missing AI reservation/);
+});
+
+test("a failing verification select is not treated as recorded", async () => {
+  const t = setupVerify({ rowExists: true, selectFails: true });
+  await t.logAIRequest(t.admin, row, hold());
+  assert.equal(t.errors.length, 1);
+});
+
+test("the retry never holds the response open longer than the short budget", async () => {
+  const t = setupVerify({ rowExists: false, slow: true });
+  const started = Date.now();
+  await t.logAIRequest(t.admin, row, hold());
+  assert.ok(Date.now() - started < 500, "returned after the (test-shortened) budget, not never");
+  assert.equal(t.errors.length, 1);
+  const { LOG_RETRY_BUDGET_MS } = makeLoader({ "@supabase/supabase-js": {} })("src/lib/ai/log.server.ts");
+  assert.ok(LOG_RETRY_BUDGET_MS <= 2000);
+});
+
+test("'Missing AI reservation' on the first attempt is retried, and only the retry is verified with a select", async () => {
+  const errors = [];
+  const { logAIRequest } = makeLoader({ "@supabase/supabase-js": {} }, { setTimeout, clearTimeout, console: { error: (...a) => errors.push(a), warn() {} } })("src/lib/ai/log.server.ts");
+  const calls = { insert: 0, select: 0 };
+  const admin = {
+    from: () => ({
+      insert: async () => (calls.insert++, { error: MISSING }),
+      select: () => ({ eq: () => ({ limit: async () => (calls.select++, { data: [], error: null }) }) }),
+    }),
+  };
+  await logAIRequest(admin, row, hold());
+  assert.deepEqual(calls, { insert: 2, select: 1 });
+  assert.equal(errors.length, 1);
+});

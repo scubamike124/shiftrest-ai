@@ -1065,10 +1065,14 @@ function CompanionPage() {
 
   // Slice 10 — assistant TTS helper. Delegates to the centralized speak()
   // gate which enforces voice prefs, quiet hours, and cancel-prior policy.
-  async function speakIfEnabled(text: string) {
+  async function speakIfEnabled(text: string, opts: { deviceOnly?: boolean } = {}) {
     const seq = ++speakSeqRef.current;
     speechOutstandingRef.current = true;
-    await speak(text, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
+    await speak(text, {
+      voice: prefs?.voiceId ?? null,
+      source: "assistant_reply",
+      ...(opts.deviceOnly ? { deviceOnly: true } : {}),
+    });
     // speak() resolved: nothing of THIS call is left (a newer call owns the flag now).
     if (seq === speakSeqRef.current) speechOutstandingRef.current = false;
   }
@@ -1451,10 +1455,10 @@ function CompanionPage() {
         // A stream that ends with no text: say so in the chat and aloud (never a
         // blank bubble), and end a hands-free session instead of listening to silence.
         setMessages([...baseMessages, { role: "assistant", content: EMPTY_REPLY_MESSAGE }]);
-        toast.error("No answer came back. Try again.", MIC_TOAST);
         replyFailedRef.current = true;
         track({ event: "voice_turn_failed", stage: "ai" });
-        void speakIfEnabled(EMPTY_REPLY_MESSAGE);
+        // One notice (the chat line), read out by the phone's own voice: no paid TTS request.
+        void speakIfEnabled(EMPTY_REPLY_MESSAGE, { deviceOnly: true });
       }
     } catch (e) {
       if ((e as { name?: string })?.name !== "AbortError") {

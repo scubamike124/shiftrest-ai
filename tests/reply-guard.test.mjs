@@ -18,11 +18,11 @@ test("isEmptyReply: nothing, whitespace and null are empty; any text is not", ()
 test("companion.tsx: an empty finished stream shows, speaks and counts the failure, and ends hands-free", () => {
   const i = page.indexOf('emitDebug("ai-done"');
   assert.ok(i > 0);
-  const block = page.slice(i, i + 900);
+  const block = page.slice(i, page.indexOf("} catch (e)", i));
   assert.match(block, /isEmptyReply\(assistant\)/);
   assert.match(block, /content: EMPTY_REPLY_MESSAGE/);
-  assert.match(block, /toast\.error\(/);
+  assert.doesNotMatch(block, /toast\./, "one notice: the chat line");
   assert.match(block, /replyFailedRef\.current = true/);
-  assert.match(block, /speakIfEnabled\(EMPTY_REPLY_MESSAGE\)/);
+  assert.match(block, /speakIfEnabled\(EMPTY_REPLY_MESSAGE, \{ deviceOnly: true \}\)/);
   assert.ok(page.lastIndexOf("speakChunks(chunker.flush())", i) > 0, "after the chunker flush: a streamed reply is never replaced");
 });

@@ -10,7 +10,10 @@ One consolidated web release (website and the web content the existing TestFligh
 - **Hands-free stops cleanly when the allowance is used up**: the loop ends with no second "something went wrong" message, the microphone is released (the recording indicator goes off), nothing is spoken for the refusal and the paid voice is not requested again.
 - **Faster, cheaper voice.** The "one moment" filler is now a late cue spoken by the phone's own voice only if the reply is more than 2.5 s late (free, no network). The opening greeting uses the paid voice at most once per day per account (the phone's voice otherwise). The usage record is written after the reply starts, not before it. A "Voice timing" panel (open with `?voiceDebug=1` or a 1.5 s long press on the voice status line) shows the time to first sound per turn, median and worst.
 - A reply that finishes with no text no longer leaves a blank bubble and silence: it shows and says a short fallback.
-- Backend: the usage record insert is retried once if it fails (the unique reservation index makes the retry safe), then one structured error is logged and the hold expires by itself.
+- The allowance meter groups the re-reads that follow a spoken reply into one quick read and one later read (at most about 6 a minute), instead of three reads per audio chunk.
+- Alarm announcements and the "no answer" fallback line are read by the phone's own voice, so they never spend allowance; the fallback shows one notice (the chat line).
+- Nothing AI-derived is shared between accounts on one device: the cached Home cards, the Companion action history and the tab's right-now/whisper entries are per account and removed on sign-out or account change, and a refusal's cool-down does not carry over to the next account.
+- Backend: the usage record insert is retried once if it fails (the retry is confirmed against the database, and its wait is capped at 2 s), then one structured error is logged and the hold expires by itself.
 
 ## What did not change
 
