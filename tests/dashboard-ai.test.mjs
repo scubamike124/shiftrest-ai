@@ -239,8 +239,11 @@ test("offline, loading and failed input reads keep paid requests disabled and of
   broken.refresh();
   assert.equal(retries, 1);
   assert.equal(requests, 0);
-  card(ok, failed);
-  assert.equal(enabled, true);
+  const readyCard = card(ok, failed);
+  assert.equal(enabled, false);
+  assert.equal(requests, 0);
+  readyCard.refresh();
+  assert.equal(requests, 1);
   const client = new QueryClient();
   await client.fetchQuery(
     dashboardQuery("insights", "A", async () => "saved", new Date(), "matching"),
@@ -251,5 +254,42 @@ test("offline, loading and failed input reads keep paid requests disabled and of
   assert.equal(enabled, false);
   offline.refresh();
   assert.equal(retries, 3);
-  assert.equal(requests, 0);
+  assert.equal(requests, 1);
+});
+
+test("navigation, schedule changes and invalidations cost zero. Concurrent refreshes share one debit", async () => {
+  const client = new QueryClient();
+  const { dashboardQuery } = setup();
+  const costs = { right_now: 1960, daily_review: 1584, insights: 692, tomorrow_preview: 1936 };
+  let units = 0;
+  const observers = [];
+  for (const [intent, cost] of Object.entries(costs)) {
+    const opts = dashboardQuery(intent, "A", async () => {
+      units += cost;
+      return intent;
+    }, new Date(), "schedule");
+    const observer = new QueryObserver(client, opts);
+    observer.subscribe(() => {})();
+    observer.subscribe(() => {});
+    observers.push(observer);
+    for (const other of ["new schedule", "schedule"]) {
+      observer.setOptions({ ...opts, queryKey: [...opts.queryKey.slice(0, -1), other] });
+    }
+  }
+  await client.invalidateQueries();
+  await client.refetchQueries();
+  client.getQueryCache().onFocus();
+  client.getQueryCache().onOnline();
+  assert.equal(units, 0);
+  for (const o of observers) {
+    const before = units;
+    const [a, b] = await Promise.all([o.refetch({cancelRefetch:false}), o.refetch({cancelRefetch:false})]);
+    assert.equal(a.data, b.data);
+    assert.equal(units - before, costs[a.data]);
+  }
+  assert.equal(units, 6172);
+  await client.invalidateQueries();
+  assert.equal(units, 6172);
+  for (const observer of observers) observer.destroy();
+  client.clear();
 });

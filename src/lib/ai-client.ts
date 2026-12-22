@@ -82,7 +82,9 @@ async function postIntent<T>(payload: Record<string, unknown>, expectedUserId?: 
     if (!res.ok) {
       // Text chosen by the server's `code` (rate limit / allowance / provider
       // busy), so a card never shows a raw "rate_limited" or a wrong reason.
-      throw new Error(aiRefusalText(await readAIRefusal(res), `AI request failed (${res.status})`));
+      throw new AiRefusalError(
+        aiRefusalText(await readAIRefusal(res), `AI request failed (${res.status})`),
+      );
     }
     const json = (await res.json()) as T;
     // Persist on success so the next offline open has something to show.
@@ -96,6 +98,14 @@ async function postIntent<T>(payload: Record<string, unknown>, expectedUserId?: 
       throw new OfflineAiError("You're offline and I don't have a cached version of this yet.");
     }
     throw e;
+  }
+}
+
+/** A refusal the server sent (allowance, rate limit, consent...). `message` is already user-safe. */
+export class AiRefusalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AiRefusalError";
   }
 }
 
