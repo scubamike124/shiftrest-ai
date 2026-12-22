@@ -105,7 +105,10 @@ export function dashboardQuery<T>(
 
   return {
     queryKey,
-    enabled: !!userId,
+    // Only a card's Refresh action may spend allowance. A cache miss,
+    // schedule edit, invalidation or return to Home must remain a read.
+    enabled: false,
+    refetchOnMount: false,
     staleTime: ttl,
     gcTime: ttl,
     retry: false,
@@ -134,7 +137,7 @@ export function useDashboardCard<T>(
 ) {
   const options = dashboardQuery(intent, userId, fetchCard, new Date(), schedule);
   // Reading an account's matching cached result never requires a paid request.
-  const query = useQuery({ ...options, enabled: options.enabled && access.ready });
+  const query = useQuery(options);
   const waiting = !!userId && !access.ready && !access.error && !query.data;
   const inputError = !query.data && access.error;
   return {

@@ -4,14 +4,14 @@ import { aiCoachTip } from "@/lib/ai-client";
 
 /**
  * Lightweight, contextual coach tip card.
- * - Fetches once per mount; user can refresh on demand.
+ * - Only an explicit refresh requests a tip.
  * - Hidden entirely for guests (AI calls require auth + budget).
  */
 export function CoachTipCard({ signedIn, context }: { signedIn: boolean; context?: string }) {
   const { data, isFetching, refetch, error } = useQuery({
     queryKey: ["ai-coach-tip", context ?? ""],
     queryFn: () => aiCoachTip({ context }),
-    enabled: signedIn,
+    enabled: false,
     staleTime: 60 * 60_000,
     retry: 0,
   });
@@ -28,7 +28,7 @@ export function CoachTipCard({ signedIn, context }: { signedIn: boolean; context
           <h3 className="text-sm font-semibold">Coach tip</h3>
         </div>
         <button
-          onClick={() => refetch()}
+          onClick={() => refetch({ cancelRefetch: false })}
           disabled={isFetching}
           className="rounded-lg p-1.5 text-muted-foreground hover:bg-secondary disabled:opacity-50"
           aria-label="Refresh tip"

@@ -48,6 +48,9 @@ export function DailyReviewCard({
         </button>
       </header>
 
+      {!data && !loading && !error && (
+        <p className="mt-3 text-sm text-muted-foreground">Tap refresh for today’s recap using your AI allowance.</p>
+      )}
       {!data && loading && (
         <div className="mt-4 space-y-2">
           <div className="h-6 w-3/4 animate-pulse rounded bg-secondary" />

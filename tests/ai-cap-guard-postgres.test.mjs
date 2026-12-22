@@ -201,3 +201,29 @@ test("parallel holds serialize, charge once, expire and release safely", { skip 
   db.sql(`UPDATE public.ai_log SET created_at=now()-interval '24 hours' WHERE user_id='${uid}'`);
   assert.equal(remaining(), 15000);
 });
+
+test("four dashboard cards cannot reproduce the 6,172-unit overrun with atomic holds", { skip }, async () => {
+  const { randomUUID } = await import("node:crypto");
+  const uid = randomUUID();
+  const ids = Array.from({ length: 4 }, () => randomUUID());
+  db.sql(`INSERT INTO auth.users (id,email) VALUES ('${uid}','cards@example.invalid');
+    INSERT INTO public.user_prefs (user_id,ai_daily_token_cap) VALUES ('${uid}',35000)
+      ON CONFLICT (user_id) DO UPDATE SET ai_daily_token_cap=35000;
+    INSERT INTO public.ai_log (user_id,intent,model,prompt_tokens,completion_tokens,status)
+      VALUES ('${uid}','coach','fixture',31000,117,'ok')`);
+  const remaining = () => db.json(`SELECT public.ai_remaining('${uid}') AS n`)[0].n;
+  const hold = (id) => db.json(`SELECT public.reserve_ai_budget('${uid}','${id}',1800) AS ok`)[0].ok;
+  assert.equal(remaining(), 3883);
+  assert.deepEqual(ids.map(hold), [true, true, null, null]);
+  assert.equal(remaining(), 283);
+  const settle = (id, intent, prompt, response) => db.sql(`INSERT INTO public.ai_log
+    (reservation_id,user_id,intent,model,prompt_tokens,completion_tokens,status)
+    VALUES ('${id}','${uid}','${intent}','fixture',${prompt},${response},'ok')`);
+  settle(ids[0], "right_now", 1598, 362);
+  assert.throws(() => settle(ids[0], "right_now", 1598, 362), /Missing AI reservation/);
+  settle(ids[1], "daily_review", 1321, 263);
+  assert.equal(remaining(), 339);
+  assert.equal(hold(ids[2]), false);
+  assert.equal(hold(ids[3]), false);
+  assert.equal(remaining(), 339);
+});
