@@ -106,6 +106,9 @@ import {
 
 import { DebugHUD } from "@/components/companion/DebugHUD";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
+import { pickGreetingVoice } from "@/lib/companion/greeting-voice";
+import { useVoiceDebug } from "@/components/companion/useVoiceDebug";
+import { VoiceTimingReadout } from "@/components/companion/VoiceTimingReadout";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { useIsNativeApp } from "@/lib/native-app";
@@ -244,6 +247,9 @@ function CompanionPage() {
       cancelled = true;
     };
   }, [signedIn]);
+
+  // Hidden unless the address has ?voiceDebug=1: per-turn voice timings (numbers only).
+  const voiceDebug = useVoiceDebug();
 
   const companionOn = prefs?.assistantMode === "companion";
   const aiName = prefs?.assistantName?.trim() || "RestPilot";
@@ -584,7 +590,15 @@ function CompanionPage() {
       const fire = () => {
         // A delayed unlock must never start the greeting over a microphone turn.
         if (micTapRef.current || micApiRef.current.getState() !== "idle") return;
-        void speak(text, { voice: prefs?.voiceId ?? null, source: "assistant_reply" });
+        // The neural voice (an /api/tts request that spends allowance) speaks the
+        // greeting at most once per local day on this device; later visits that
+        // day use the phone's own voice, which is free. The text is shown anyway.
+        const greetingVoice = pickGreetingVoice(new Date());
+        void speak(text, {
+          voice: prefs?.voiceId ?? null,
+          source: "assistant_reply",
+          deviceOnly: greetingVoice === "device",
+        });
       };
       let done = false;
       const onUnlock = () => {
@@ -1785,6 +1799,10 @@ function CompanionPage() {
             </p>
           ) : null}
         </div>
+
+        {voiceDebug.enabled && (
+          <VoiceTimingReadout onClose={() => voiceDebug.setEnabled(false)} />
+        )}
 
         {voiceSkipped && (
           <button

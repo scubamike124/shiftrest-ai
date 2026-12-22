@@ -31,6 +31,7 @@ import { type BudgetHold, requireAIBudget, logAIRequest, estimateTextTokens } fr
 import { providerFailureResponse } from "@/lib/ai/refusal";
 import { extractAndStoreMemories } from "@/lib/ai/memory-extractor.server";
 import { notifyOwnerAsync } from "@/lib/ops/alert.server";
+import { keepAlive } from "@/lib/api/keep-alive.server";
 import { persistRecommendation } from "@/lib/ai/recommendations.server";
 import { BRIEF_SYSTEM as SHARED_BRIEF_SYSTEM, languageDirective } from "@/lib/ai/prompts.server";
 import { buildTimeDirective } from "@/lib/ai/time-directive";
@@ -288,31 +289,6 @@ async function getUserIdFromAuthHeader(
   return data.user.id;
 }
 
-type WaitUntil = (p: Promise<unknown>) => void;
-
-/**
- * Register background work with the runtime's waitUntil, ONLY on Cloudflare
- * (request.runtime.cloudflare is set by nitro's cloudflare handler, srvx's
- * Cloudflare adapter, or src/server.ts). On plain Node, srvx also provides
- * request.waitUntil but its internal set keeps one settled promise per call, so
- * registering there would retain a promise per streamed turn for the life of
- * the process; the pump simply runs to completion without it.
- */
-function keepAlive(request: Request, work: Promise<unknown>): void {
-  try {
-    const r = request as Request & {
-      waitUntil?: WaitUntil;
-      runtime?: { cloudflare?: { context?: { waitUntil?: WaitUntil } } };
-    };
-    const cf = r.runtime?.cloudflare;
-    if (!cf) return;
-    if (typeof r.waitUntil === "function") r.waitUntil(work);
-    else cf.context?.waitUntil?.(work);
-  } catch (e) {
-    console.warn("waitUntil unavailable", e);
-  }
-}
-
 export const Route = createFileRoute("/api/ai")({
   server: {
     handlers: {
@@ -372,17 +348,21 @@ export const Route = createFileRoute("/api/ai")({
         }
 
         // Explicit permission to share data with third-party AI (Guideline
-        // 5.1.2(i)). Checked before any prompt is built or sent.
+        // 5.1.2(i)) and the per-user rate limit (server-side, cannot be bypassed
+        // by the client). The two checks are independent database round trips,
+        // so they run together; the answer is still decided in the same order
+        // (a missing permission wins over a rate limit), and neither the budget
+        // reservation, any prompt read nor the provider starts until BOTH have
+        // passed. A request refused for consent also counts against the rate
+        // limit, which is the safe direction.
         {
           const { requireAIConsent } = await import("@/lib/ai/consent.server");
-          const refused = await requireAIConsent(userId, admin);
-          if (refused) return refused;
-        }
-
-        // Per-user rate limit (server-side, cannot be bypassed by client).
-        {
           const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
-          const limited = await enforceRateLimit(userId, RATE_LIMITS.ai);
+          const consentCheck = requireAIConsent(userId, admin);
+          const limitCheck = enforceRateLimit(userId, RATE_LIMITS.ai).catch(() => null);
+          const refused = await consentCheck;
+          if (refused) return refused;
+          const limited = await limitCheck;
           if (limited) return limited;
         }
 
@@ -458,9 +438,10 @@ export const Route = createFileRoute("/api/ai")({
             });
 
             const headersAt = Date.now();
-            // Pipe upstream through a TransformStream so logging + memory
-            // extraction complete *before* the response stream closes.
-            // (Fire-and-forget background work is killed on the edge runtime.)
+            // Pipe upstream through a TransformStream so the usage row is written
+            // *before* the response stream closes. Memory extraction runs after it
+            // closes, inside the waitUntil-registered pump (fire-and-forget work
+            // that is not registered is killed on the edge runtime).
             const lastUser = [...trimmed].reverse().find((m) => m.role === "user");
             const userTurn = lastUser?.content ?? "";
             const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -550,6 +531,24 @@ export const Route = createFileRoute("/api/ai")({
                   }
                 }
                 await hold.release?.();
+                if (!completed) {
+                  try {
+                    await reader.cancel();
+                  } catch {
+                    // already closed
+                  }
+                }
+                // Close the reply BEFORE the memory capture. The usage row above
+                // is written first (the turn is already counted), so the listener
+                // gets the end of the reply without waiting for the consent
+                // re-check and the extra AI call below. The pump is registered
+                // with the runtime's waitUntil (keepAlive), so the capture still
+                // finishes on Cloudflare after the response has ended.
+                try {
+                  await writer.close();
+                } catch {
+                  // client may have already disconnected
+                }
                 if (completed && userId) {
                   try {
                     // Re-check: a revoke during the stream stops this extra
@@ -572,22 +571,11 @@ export const Route = createFileRoute("/api/ai")({
                     console.error("coach capture failed", e);
                   }
                 }
-                if (!completed) {
-                  try {
-                    await reader.cancel();
-                  } catch {
-                    // already closed
-                  }
-                }
-                try {
-                  await writer.close();
-                } catch {
-                  // client may have already disconnected
-                }
               }
             })();
             // On Cloudflare the worker may be torn down when the client leaves;
-            // waitUntil keeps it alive until the usage row is written. Only
+            // waitUntil keeps it alive until the usage row is written and the
+            // memory capture (which now runs after the reply has closed). Only
             // registered on Cloudflare (see keepAlive); on Node, and in tests,
             // behaviour is unchanged.
             keepAlive(request, pump);

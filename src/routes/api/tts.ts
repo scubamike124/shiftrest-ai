@@ -13,6 +13,7 @@ import {
   type VoiceProfile,
 } from "@/lib/voice/profile";
 import { notifyOwnerAsync } from "@/lib/ops/alert.server";
+import { keepAlive } from "@/lib/api/keep-alive.server";
 
 type Fallback = {
   fallback: true;
@@ -126,10 +127,18 @@ export const Route = createFileRoute("/api/tts")({
         const auth = await requireUser(request);
         if ("response" in auth) return auth.response;
 
-        // Explicit permission to share data with third-party AI (Guideline 5.1.2(i)).
+        // Explicit permission to share data with third-party AI (Guideline 5.1.2(i))
+        // and the per-user rate limit are independent round trips, so they run
+        // together. The answer is decided in the same order (a missing permission
+        // wins over a rate limit); the budget reservation and the provider call
+        // start only after BOTH have passed. A request refused for consent also
+        // counts against the rate limit, which is the safe direction.
+        const { requireAIConsent } = await import("@/lib/ai/consent.server");
+        const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
+        const consentCheck = requireAIConsent(auth.userId);
+        const limitCheck = enforceRateLimit(auth.userId, RATE_LIMITS.tts).catch(() => null);
         {
-          const { requireAIConsent } = await import("@/lib/ai/consent.server");
-          const refused = await requireAIConsent(auth.userId);
+          const refused = await consentCheck;
           if (refused) return refused;
         }
 
@@ -138,10 +147,10 @@ export const Route = createFileRoute("/api/tts")({
         // first sound). A request refused for consent never reads them. The result
         // is only used after every check has passed; nothing is sent to a provider here.
         const profilePromise = loadUserVoiceProfile(auth.userId);
+        void profilePromise.catch(() => undefined);
 
         {
-          const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
-          const limited = await enforceRateLimit(auth.userId, RATE_LIMITS.tts);
+          const limited = await limitCheck;
           if (limited) return limited;
         }
 
@@ -302,16 +311,27 @@ export const Route = createFileRoute("/api/tts")({
 
           {
             // Accrue against the daily cap (estimate: TTS reports no tokens).
-            await recordAIUsage(
-              auth.userId,
-              {
-                intent: "tts",
-                startedAt,
-                model: "openai/gpt-4o-mini-tts",
-                promptTokens: hold.units,
-              },
-              undefined,
-              hold,
+            // The audio is already coming back, so the usage row is NOT awaited
+            // here: that insert was one database round trip on the way to the
+            // first sound of every clip. Nothing goes unmetered: the call starts
+            // the insert before the response is returned (recordAIUsage hands the
+            // budget hold to the insert synchronously, so the finally below does
+            // not release it), the hold keeps counting against the allowance until
+            // the insert consumes it, and waitUntil keeps the worker alive until
+            // the row is written.
+            keepAlive(
+              request,
+              recordAIUsage(
+                auth.userId,
+                {
+                  intent: "tts",
+                  startedAt,
+                  model: "openai/gpt-4o-mini-tts",
+                  promptTokens: hold.units,
+                },
+                undefined,
+                hold,
+              ),
             );
           }
 
