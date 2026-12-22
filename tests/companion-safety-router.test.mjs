@@ -89,6 +89,26 @@ test("questions that mention a sound or a wake time go to the AI", () => {
     assert.equal(fires(q), false, q);
 });
 
+// Issue #4 (owner's iPhone, 2026-11-15): this exact question was answered with only
+// "Set an alarm for 06:00?" and a Smart Alarms card. A wake-up time inside a question
+// about bedtime or hydration is information for the coach, never an alarm proposal.
+test("bedtime and hydration questions that mention a wake-up time never become an alarm (#4)", () => {
+  for (const q of [
+    "What time should I go to bed if I wanna wake up at 6 AM and use your special drink I should do to be hydrated before I go to bed",
+    "What time should I go to bed if I want to wake up at 6 AM",
+    "If I wake up at 6 AM, how much water should I drink before bed?",
+    "What time should I sleep to wake at 6:00?",
+    "I wake up at 6 AM and want to be hydrated before bed, what should I drink?",
+  ]) {
+    const parsed = parseIntent(q);
+    assert.equal(parsed.intent.kind, "unknown", q);
+    assert.equal(fires(q), false, q);
+  }
+  // Controls: an explicit command still proposes the alarm (the user confirms it).
+  for (const c of ["Set an alarm for 6 AM", "wake me up at 6"])
+    assert.equal(parseIntent(c).intent.kind, "wake_at", c);
+});
+
 test("commands still become actions", () => {
   assert.equal(parseIntent("rain").intent.kind, "play_track");
   assert.equal(parseIntent("play rain").intent.kind, "play_track");
