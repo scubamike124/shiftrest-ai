@@ -27,7 +27,7 @@ const merge = loadTs('src/lib/entitlements/merge.ts');
 const policy = loadTs('src/lib/entitlements/paywall-policy.ts');
 const rc = loadTs('src/lib/entitlements/revenuecat.ts');
 const sync = loadTs('src/lib/entitlements/store-sync.server.ts', { modules: { './revenuecat': rc } });
-const guard = loadTs('src/lib/entitlements/checkout-guard.ts', { modules: { './merge': merge, './store-sync.server': sync }, globals: { console: { warn() {} } } });
+
 
 const ALICE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const BOB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -107,6 +107,15 @@ function serverFns(w, env = w.deps.env) {
       '@tanstack/react-start': { createServerFn() { const b = { middleware: () => b, inputValidator: () => b, handler: (fn) => fn }; return b; } },
       '@/integrations/supabase/auth-middleware': { requireSupabaseAuth: {} },
       '@/lib/billing-flags': { paymentsClientToken: () => '' },
+      '@/integrations/supabase/client.server': { supabaseAdmin: {
+        from(table) {
+          assert.equal(table, 'store_entitlements');
+          return { select: () => ({ eq: async (key, id) => {
+            assert.equal(key, 'user_id');
+            return { data: w.rowsFor(id), error: null };
+          } }) };
+        },
+      } },
       './merge': merge,
       './store-sync.server': sync,
       './store-db.server': { storeSyncDeps: async () => w.deps },
@@ -348,12 +357,15 @@ function checkoutHarness({ env, storeRows = [], storeError = null, webCheckout =
   };
   const supabase = {
     auth: { async getUser() { return { data: { user: { email: 'member@example.test' } } }; } },
+  };
+  const supabaseAdmin = {
     from(t) {
       assert.equal(t, 'store_entitlements'); storeReads++;
-      const q = { select() { return q; }, eq() { return q; }, then(res, rej) { return Promise.resolve({ data: storeError ? null : storeRows, error: storeError }).then(res, rej); } };
+      const q = { select() { return q; }, eq(k, id) { assert.equal(k, 'user_id'); assert.equal(id, ALICE); return q; }, then(res, rej) { return Promise.resolve({ data: storeError ? null : storeRows, error: storeError }).then(res, rej); } };
       return q;
     },
   };
+  const guard = loadTs('src/lib/entitlements/checkout-guard.ts', { modules: { '@/integrations/supabase/client.server': { supabaseAdmin }, './merge': merge, './store-sync.server': sync }, globals: { console: { warn() {} } } });
   function createServerFn() { let v; const b = { middleware() { return b; }, inputValidator(fn) { v = fn; return b; }, handler(fn) { return (a) => fn({ ...a, data: v(a.data) }); } }; return b; }
   const ctx = vm.createContext({ URL, process: { env }, createServerFn, requireSupabaseAuth: {}, createStripeClient: () => stripe,
     ...loadReturnUrlGuard(), getStripeErrorMessage: (e) => e.message, appleSubscriptionBlocksCheckout: guard.appleSubscriptionBlocksCheckout,
