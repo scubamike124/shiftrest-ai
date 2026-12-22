@@ -11,7 +11,8 @@
 // caller shows the tap-to-hear state instead of a generic error.
 
 export type DeviceSpeechResult =
-  | "spoken" // played to the end (or was cancelled by a newer turn)
+  | "spoken" // OS reported completion
+  | "interrupted" // cancelled, interrupted, or missing completion
   | "unsupported" // no speechSynthesis in this webview
   | "blocked" // the OS needs a tap first (not-allowed)
   | "error"; // started badly / never started / no usable voice
@@ -31,7 +32,7 @@ export type DeviceSpeechOptions = {
   makeUtterance?: (text: string) => SpeechSynthesisUtterance;
 };
 
-let activeUtterance: SpeechSynthesisUtterance | null = null;
+let cancelActive: (() => void) | null = null;
 /** iOS loads its voices lazily: the very first utterance of a session may take much longer to start. */
 let deviceHasStarted = false;
 const FIRST_START_TIMEOUT_MS = 8000;
@@ -44,7 +45,9 @@ export function deviceSpeechSupported(synth?: SpeechSynthesis | null): boolean {
 
 export function cancelDeviceSpeech(synth?: SpeechSynthesis | null): void {
   const s = synth ?? (typeof window !== "undefined" ? (window.speechSynthesis ?? null) : null);
-  activeUtterance = null;
+  // WebKit may omit the cancellation event. Retire both watchdogs before
+  // calling cancel(), which affects the entire synthesis queue.
+  cancelActive?.();
   try {
     s?.cancel();
   } catch {
@@ -104,43 +107,41 @@ export function speakOnDevice(
 
     let settled = false;
     let started = false;
+    const cancel = () => finish("interrupted");
     const finish = (r: DeviceSpeechResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(startTimer);
       clearTimeout(endTimer);
-      if (activeUtterance === u) activeUtterance = null;
+      u.onstart = null;
+      u.onend = null;
+      u.onerror = null;
+      if (cancelActive === cancel) cancelActive = null;
       resolve(r);
     };
-    // iOS can accept speak() and then never start (no gesture / audio session busy).
+    const timeout = (result: DeviceSpeechResult) => {
+      if (settled || cancelActive !== cancel) return;
+      finish(result);
+      try {
+        synth.cancel();
+      } catch {
+        /* noop */
+      }
+    };
+    // iOS can silently ignore speak() or lose the completion event.
     const startTimer = setTimeout(
       () => {
-        if (!started) {
-          try {
-            synth.cancel();
-          } catch {
-            /* noop */
-          }
-          finish("blocked");
-        }
+        if (!started) timeout("blocked");
       },
       opts.startTimeoutMs ?? (deviceHasStarted ? START_TIMEOUT_MS : FIRST_START_TIMEOUT_MS),
     );
-    // Hard ceiling so a lost `end` event can never wedge the speech queue.
     const endTimer = setTimeout(
-      () => {
-        // The OS never reported the end: stop the utterance so it cannot talk over the next one.
-        try {
-          synth.cancel();
-        } catch {
-          /* noop */
-        }
-        finish("spoken");
-      },
+      () => timeout("interrupted"),
       Math.min(120_000, 8000 + clean.length * 120),
     );
 
     u.onstart = () => {
+      if (settled || started || cancelActive !== cancel) return;
       started = true;
       deviceHasStarted = true;
       clearTimeout(startTimer);
@@ -153,13 +154,13 @@ export function speakOnDevice(
     u.onend = () => finish("spoken");
     u.onerror = (e: SpeechSynthesisErrorEvent) => {
       const err = (e as { error?: string }).error;
-      if (err === "canceled" || err === "interrupted")
-        finish("spoken"); // superseded by a newer turn
+      if (err === "canceled" || err === "interrupted") finish("interrupted");
       else if (err === "not-allowed") finish("blocked");
       else finish("error");
     };
 
-    activeUtterance = u;
+    if (cancelActive) cancelDeviceSpeech(synth);
+    cancelActive = cancel;
     try {
       synth.speak(u);
     } catch {

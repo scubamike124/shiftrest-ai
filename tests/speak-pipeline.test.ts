@@ -85,7 +85,8 @@ class FakeCtx {
   createBuffer(_c: number, frames: number, sr: number) {
     return { duration: frames / sr, getChannelData: () => new Float32Array(frames), label: "warm" };
   }
-  createMediaElementSource() {
+  createMediaElementSource(audio: FakeAudio) {
+    routed.add(audio);
     return { connect() {} };
   }
   createBufferSource() {
@@ -142,6 +143,8 @@ let resumeCalls = 0;
 let holdEnded = false; // withhold `onended` (frozen/lost) while the audio clock keeps going
 let hangNextPlay = false; // the next <audio>.play() never settles
 const htmlPlays: string[] = [];
+const routed = new WeakSet<FakeAudio>();
+const playedElements: FakeAudio[] = [];
 const corruptLabels = new Set<string>();
 class FakeAudio {
   src = "";
@@ -155,6 +158,7 @@ class FakeAudio {
   load() {}
   play() {
     htmlPlays.push(this.src);
+    playedElements.push(this);
     if (hangNextPlay) {
       hangNextPlay = false;
       return new Promise<void>(() => undefined);
@@ -325,6 +329,7 @@ afterEach(() => {
   calls = [];
   events.length = 0;
   htmlPlays.length = 0;
+  playedElements.length = 0;
   unfreezeCtx();
   holdEnded = false;
   hangNextPlay = false;
@@ -467,11 +472,24 @@ describe("speak.ts pipeline wiring", () => {
   });
 
   test("falls back to plain <audio> playback when the AudioContext cannot run", async () => {
+    const { prepareVoicePlayback } = await import("../src/lib/companion/speak");
+    prepareVoicePlayback();
+    expect(htmlPlays[0]).toMatch(/^data:audio/);
+    // WebKit must be able to decode the entire declared PCM payload.
+    const wav = Uint8Array.from(atob(htmlPlays[0].split(",")[1]), (c) => c.charCodeAt(0));
+    const header = new DataView(wav.buffer);
+    expect(header.getUint32(4, true)).toBe(wav.length - 8);
+    expect(header.getUint32(40, true)).toBe(wav.length - 44);
+    expect(wav.subarray(44).every((sample) => sample === 0)).toBe(true);
+    const primed = playedElements[0];
+    expect(primed.volume).toBe(1);
     ctxState = "suspended";
     clipSeconds = 0.2;
     await speak("Hello there, this is a short reply. And here is another sentence for you.");
     expect(realSources().length).toBe(0);
-    expect(htmlPlays.length).toBe(2);
+    expect(htmlPlays.slice(1)).toEqual(["blob:fake", "blob:fake"]);
+    expect(playedElements.every((element) => element === primed)).toBe(true);
+    expect(routed.has(primed)).toBe(false);
   });
 
   test("every request goes through the provider chain: a cooling-down provider is not called by prefetch", async () => {
@@ -693,7 +711,7 @@ test("an installed WebKit voice cannot bypass the configured audio provider", as
   ];
   try {
     await speak("A microphone reply should use the selected audio provider.");
-    expect(calls.map(c => c.url)).toEqual(["/api/tts"]);
+    expect(calls.map((c) => c.url)).toEqual(["/api/tts"]);
     expect(deviceSpoken).toHaveLength(0);
   } finally {
     window.speechSynthesis.getVoices = original;

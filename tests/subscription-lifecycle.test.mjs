@@ -147,6 +147,7 @@ test('(a) restore: throttled to one RevenueCat lookup per user per 10 seconds, w
   await fns.syncMyStoreEntitlement(ctx);
   const second = await fns.syncMyStoreEntitlement(ctx);
   assert.match(second.error, /try again in a few seconds/);
+  assert.ok(second.retryAfterMs > 0 && second.retryAfterMs <= 10_000);
   assert.deepEqual(w.fetched, [ALICE], 'second call made no RevenueCat request');
   await fns.syncMyStoreEntitlement({ context: { userId: BOB, supabase: w.supabaseFor(BOB) } });
   assert.deepEqual(w.fetched, [ALICE, BOB], 'throttle is per user');

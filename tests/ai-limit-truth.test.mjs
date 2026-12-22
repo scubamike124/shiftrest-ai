@@ -80,7 +80,7 @@ test("source 2, the request rate limiter: 429 rate_limited with retry_after_seco
   assert.equal(res.headers.get("retry-after"), String(json.retry_after_seconds));
   assert.deepEqual(spy.calls, [], "the provider is not called");
   assert.deepEqual(db.aiLog, [], "a rate-limited request debits nothing");
-  assert.ok(!db.rpcCalls.includes("has_ai_budget"), "refused before the budget check");
+  assert.ok(!db.rpcCalls.some(n => n === "has_ai_budget" || n === "reserve_ai_budget"), "refused before the budget check");
 });
 
 test("the limiter still allows the 20th request in a minute and refuses the 21st", async () => {

@@ -1,3 +1,5 @@
+import { normalizeBrief } from "@/lib/ai-brief";
+import type { BudgetHold } from "@/lib/ai/log.server";
 import { createFileRoute } from "@tanstack/react-router";
 
 // Produces a personalized, proactive briefing the dashboard renders on every open.
@@ -31,6 +33,8 @@ export const Route = createFileRoute("/api/insights")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const hold: BudgetHold = { units: 1800 };
+        const startedAt = Date.now();
         try {
           const { requireUser } = await import("@/lib/api/auth.server");
           const auth = await requireUser(request);
@@ -51,7 +55,7 @@ export const Route = createFileRoute("/api/insights")({
 
           {
             const { requireAIBudget } = await import("@/lib/ai/log.server");
-            const overBudget = await requireAIBudget(auth.userId);
+            const overBudget = await requireAIBudget(auth.userId, undefined, hold);
             if (overBudget) return overBudget;
           }
 
@@ -108,29 +112,47 @@ export const Route = createFileRoute("/api/insights")({
             choices?: { message?: { content?: string } }[];
             usage?: { prompt_tokens?: number; completion_tokens?: number };
           };
-          const raw = data.choices?.[0]?.message?.content?.trim() ?? "{}";
-          {
-            // Accrue against the daily cap (provider usage, else estimate).
-            const { recordAIUsage, estimateTextTokens } = await import("@/lib/ai/log.server");
-            await recordAIUsage(auth.userId, {
-              intent: "insights",
-              model: "google/gemini-3-flash-preview",
-              promptTokens:
-                data.usage?.prompt_tokens ?? estimateTextTokens(SYSTEM.length + context.length),
-              completionTokens: data.usage?.completion_tokens ?? estimateTextTokens(raw.length),
-            });
-          }
+          const content = data?.choices?.[0]?.message?.content;
+          const raw = typeof content === "string" ? content.trim() : "";
           // Strip accidental code fences just in case.
           const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
           let parsed: unknown;
           try {
             parsed = JSON.parse(cleaned);
+            const brief = normalizeBrief(parsed);
+            if (
+              !brief ||
+              ![
+                brief.headline,
+                brief.fatigue_note,
+                ...brief.top_actions.flatMap((a) => [a.title, a.detail]),
+              ].some((text) => text.trim())
+            ) {
+              throw new Error("Empty brief");
+            }
+            parsed = brief;
           } catch {
-            console.error("insights parse failure", cleaned.slice(0, 200));
             return new Response(JSON.stringify({ error: "Bad AI response" }), {
               status: 502,
               headers: { "Content-Type": "application/json" },
             });
+          }
+          {
+            // Accrue against the daily cap (provider usage, else estimate).
+            const { recordAIUsage, estimateTextTokens } = await import("@/lib/ai/log.server");
+            await recordAIUsage(
+              auth.userId,
+              {
+                startedAt,
+                intent: "insights",
+                model: "google/gemini-3-flash-preview",
+                promptTokens:
+                  data.usage?.prompt_tokens ?? estimateTextTokens(SYSTEM.length + context.length),
+                completionTokens: data.usage?.completion_tokens ?? estimateTextTokens(raw.length),
+              },
+              undefined,
+              hold,
+            );
           }
           return Response.json(parsed);
         } catch (e) {
@@ -145,6 +167,8 @@ export const Route = createFileRoute("/api/insights")({
             JSON.stringify({ error: e instanceof Error ? e.message : "Unknown" }),
             { status: 500, headers: { "Content-Type": "application/json" } },
           );
+        } finally {
+          await hold.release?.();
         }
       },
     },

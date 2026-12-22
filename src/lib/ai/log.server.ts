@@ -7,6 +7,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, dailyLimitBody } from "./refusal";
 
 type LogRow = {
+  reservation_id?: string;
   user_id: string;
   intent: string;
   model: string;
@@ -26,8 +27,21 @@ function serviceClient(): SupabaseClient | null {
   });
 }
 
-export async function logAIRequest(admin: SupabaseClient, row: LogRow): Promise<void> {
-  const { error } = await admin.from("ai_log").insert(row);
+/** One server-created hold per provider call. The insert trigger consumes it
+ * atomically. Unsettled calls release in finally, orphaned holds expire in SQL. */
+export type BudgetHold = { units: number; id?: string; release?: () => Promise<void> };
+
+export async function logAIRequest(
+  admin: SupabaseClient,
+  row: LogRow,
+  hold?: BudgetHold,
+): Promise<void> {
+  // On an ambiguous DB failure leave the hold to expire rather than opening
+  // the budget back up immediately after a successful provider call.
+  if (hold) hold.release = undefined;
+  const { error } = await admin
+    .from("ai_log")
+    .insert(hold?.id ? { ...row, reservation_id: hold.id } : row);
   if (error) console.error("ai_log insert failed", error);
 }
 
@@ -43,21 +57,41 @@ export const BUDGET_RPC_TIMEOUT_MS = 4000;
 export async function checkAIBudget(
   admin: SupabaseClient,
   userId: string,
+  hold?: BudgetHold,
 ): Promise<"ok" | "exhausted" | "unavailable"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("has_ai_budget timeout")), BUDGET_RPC_TIMEOUT_MS);
     });
+    const id = hold ? crypto.randomUUID() : undefined;
     const { data, error } = await Promise.race([
-      Promise.resolve(admin.rpc("has_ai_budget", { _user_id: userId })),
+      Promise.resolve(
+        hold
+          ? admin.rpc("reserve_ai_budget", { _user_id: userId, _id: id, _units: hold.units })
+          : admin.rpc("has_ai_budget", { _user_id: userId }),
+      ),
       timeout,
     ]);
     if (error) {
       console.error("has_ai_budget rpc failed", error);
       return "unavailable";
     }
-    if (data === true) return "ok";
+    if (data === true) {
+      if (hold && id) {
+        hold.id = id;
+        hold.release = async () => {
+          hold.release = undefined;
+          try {
+            const result = await admin.rpc("release_ai_budget", { _user_id: userId, _id: id });
+            if (result.error) console.error("AI hold release failed", result.error);
+          } catch (e) {
+            console.error("AI hold release failed", e);
+          }
+        };
+      }
+      return "ok";
+    }
     if (data === false) return "exhausted";
     console.error("has_ai_budget returned a non-boolean", typeof data);
     return "unavailable";
@@ -71,7 +105,7 @@ export async function checkAIBudget(
 
 /**
  * Usage accrual for routes whose provider does not report tokens. The daily cap
- * (has_ai_budget) sums ai_log.total_tokens, so every paid call must write a row.
+ * (has_ai_budget) uses settled ai_log units, so every paid call must write a row.
  * Where the provider reports usage we use it; otherwise these conservative
  * token-equivalent estimates apply. One place, so they can be tuned together.
  */
@@ -117,19 +151,24 @@ export async function recordAIUsage(
     startedAt?: number;
   },
   admin?: SupabaseClient | null,
+  hold?: BudgetHold,
 ): Promise<void> {
   try {
     const client = admin ?? serviceClient();
     if (!client) return;
-    await logAIRequest(client, {
-      user_id: userId,
-      intent: row.intent,
-      model: row.model,
-      prompt_tokens: Math.max(0, Math.round(row.promptTokens)),
-      completion_tokens: Math.max(0, Math.round(row.completionTokens ?? 0)),
-      latency_ms: row.startedAt ? Date.now() - row.startedAt : 0,
-      status: "ok",
-    });
+    await logAIRequest(
+      client,
+      {
+        user_id: userId,
+        intent: row.intent,
+        model: row.model,
+        prompt_tokens: Math.max(0, Math.round(row.promptTokens)),
+        completion_tokens: Math.max(0, Math.round(row.completionTokens ?? 0)),
+        latency_ms: row.startedAt ? Date.now() - row.startedAt : 0,
+        status: "ok",
+      },
+      hold,
+    );
   } catch (e) {
     console.error("recordAIUsage failed", e);
   }
@@ -145,9 +184,10 @@ export async function recordAIUsage(
 export async function requireAIBudget(
   userId: string,
   admin?: SupabaseClient | null,
+  hold?: BudgetHold,
 ): Promise<Response | null> {
   const client = admin ?? serviceClient();
-  const budget = client ? await checkAIBudget(client, userId) : "unavailable";
+  const budget = client ? await checkAIBudget(client, userId, hold) : "unavailable";
   if (budget === "ok") return null;
   const json = (status: number, body: Record<string, unknown>, extra?: Record<string, string>) =>
     new Response(JSON.stringify(body), {

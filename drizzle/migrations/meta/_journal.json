@@ -43,6 +43,13 @@
       "when": 1797490203763,
       "tag": "0005_has_role_own_account_only",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797897718230,
+      "tag": "0006_ai_reservations",
+      "breakpoints": true
     }
   ]
 }

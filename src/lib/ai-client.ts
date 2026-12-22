@@ -57,15 +57,18 @@ function localTimePayload(): { localTime?: string; timezone?: string } {
   }
 }
 
-async function postIntent<T>(payload: Record<string, unknown>): Promise<T> {
+async function postIntent<T>(payload: Record<string, unknown>, expectedUserId?: string): Promise<T> {
   const { headers, userId } = await authHeaders();
+  if (expectedUserId !== undefined && userId !== expectedUserId) throw new Error("Session changed");
   const scope = aiCacheScope(payload);
 
+  // Dashboard requests have their own dated, schedule-specific cache. Never
+  // re-stamp an undated offline reply as fresh guidance.
   // Hard offline → skip the doomed fetch and replay the last good answer.
   // Coach voice contract still holds because the cached JSON was produced
   // by the same model/system prompt; the wrapper just adds a "cached" pill.
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    const cached = lsGet<T>(scope, userId);
+    const cached = expectedUserId === undefined ? lsGet<T>(scope, userId) : null;
     if (cached) return cached.value;
     throw new OfflineAiError("You're offline and I don't have a cached version of this yet.");
   }
@@ -83,12 +86,12 @@ async function postIntent<T>(payload: Record<string, unknown>): Promise<T> {
     }
     const json = (await res.json()) as T;
     // Persist on success so the next offline open has something to show.
-    lsSet(scope, userId, json);
+    if (expectedUserId === undefined) lsSet(scope, userId, json);
     return json;
   } catch (e) {
     // Network errors (DNS failure, fetch aborted by offline) — try cache.
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      const cached = lsGet<T>(scope, userId);
+      const cached = expectedUserId === undefined ? lsGet<T>(scope, userId) : null;
       if (cached) return cached.value;
       throw new OfflineAiError("You're offline and I don't have a cached version of this yet.");
     }
@@ -144,8 +147,8 @@ export type RightNowResponse = {
   recommendationId?: string | null;
 };
 
-export function aiRightNow(input: { context?: string } = {}) {
-  return postIntent<RightNowResponse>({ intent: "right_now", context: input.context });
+export function aiRightNow(input: { context?: string; expectedUserId?: string } = {}) {
+  return postIntent<RightNowResponse>({ intent: "right_now", context: input.context }, input.expectedUserId);
 }
 
 export type AdjustPlanResponse = {
@@ -201,11 +204,11 @@ export type TomorrowPreviewResponse = {
   blocks: TomorrowPreviewBlock[];
   recommendationId?: string | null;
 };
-export function aiTomorrowPreview(input: { context?: string } = {}) {
+export function aiTomorrowPreview(input: { context?: string; expectedUserId?: string } = {}) {
   return postIntent<TomorrowPreviewResponse>({
     intent: "tomorrow_preview",
     context: input.context,
-  }).then((r) => normalizeTomorrowPreview(r) as TomorrowPreviewResponse);
+  }, input.expectedUserId).then((r) => normalizeTomorrowPreview(r) as TomorrowPreviewResponse);
 }
 
 export type DailyReviewResponse = {
@@ -220,8 +223,8 @@ export type DailyReviewResponse = {
   tomorrowFocus: string;
   recommendationId?: string | null;
 };
-export function aiDailyReview(input: { context?: string } = {}) {
-  return postIntent<DailyReviewResponse>({ intent: "daily_review", context: input.context }).then(
+export function aiDailyReview(input: { context?: string; expectedUserId?: string } = {}) {
+  return postIntent<DailyReviewResponse>({ intent: "daily_review", context: input.context }, input.expectedUserId).then(
     normalizeDailyReview,
   );
 }

@@ -146,3 +146,58 @@ test(
     assert.equal(ok(), false, "16000 tokens in a 'partial' row exceed the 15000 default cap");
   },
 );
+
+test("parallel holds serialize, charge once, expire and release safely", { skip }, async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { randomUUID } = await import("node:crypto");
+  const uid = randomUUID();
+  const ids = Array.from({ length: 4 }, () => randomUUID());
+  db.sql(`INSERT INTO auth.users (id,email) VALUES ('${uid}','race@example.invalid')`);
+  const reserve = (id) => `SELECT public.reserve_ai_budget('${uid}','${id}',5000)`;
+  for (const role of ["anon", "authenticated"]) {
+    assert.throws(() => as(role, uid, reserve(ids[0]) + ";"), /permission denied/);
+    assert.throws(
+      () => as(role, uid, "SELECT * FROM public.ai_reservations;"),
+      /permission denied/,
+    );
+  }
+  const outcomes = await Promise.all(
+    ids.map(async (id) =>
+      (
+        await promisify(execFile)("psql", [
+          db.url,
+          "-XAtq",
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-c",
+          `BEGIN; SET LOCAL ROLE service_role; ${reserve(id)}; SELECT pg_sleep(0.08); COMMIT;`,
+        ])
+      ).stdout.trim(),
+    ),
+  );
+  assert.deepEqual(outcomes.slice().sort(), ["", "t", "t", "t"]);
+  const [a, b, c] = ids.filter((_, i) => outcomes[i] === "t");
+  const remaining = () => db.json(`SELECT public.ai_remaining('${uid}') AS n`)[0].n;
+  const settle = (id, status, account = uid) =>
+    db.sql(`INSERT INTO public.ai_log
+    (reservation_id,user_id,intent,model,prompt_tokens,completion_tokens,status)
+    VALUES ('${id}','${account}','coach','m',5100,100,'${status}')`);
+  assert.equal(remaining(), 0);
+  assert.throws(() => settle(a, "ok", USER), /Missing AI reservation/);
+  settle(a, "partial");
+  assert.throws(() => settle(a, "ok"), /Missing AI reservation/);
+  assert.deepEqual(
+    db.json(`SELECT allowance_units,total_tokens FROM public.ai_log WHERE reservation_id='${a}'`),
+    [{ allowance_units: 5000, total_tokens: 5200 }],
+  );
+  settle(b, "error");
+  assert.equal(remaining(), 5000);
+  db.sql(`UPDATE public.ai_reservations SET expires_at=now()-interval '1 minute' WHERE id='${c}'`);
+  assert.equal(remaining(), 10000);
+  const last = randomUUID();
+  db.sql(`${reserve(last)}; SELECT public.release_ai_budget('${uid}','${last}');`);
+  assert.equal(remaining(), 10000);
+  db.sql(`UPDATE public.ai_log SET created_at=now()-interval '24 hours' WHERE user_id='${uid}'`);
+  assert.equal(remaining(), 15000);
+});

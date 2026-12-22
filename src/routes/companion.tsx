@@ -81,6 +81,7 @@ import {
   stopSpeaking,
   beginSpeakTurn,
   speakQueued,
+  isReplyPlaying,
   prepareVoicePlayback,
   resumeReplyOutput,
 } from "@/lib/companion/speak";
@@ -629,7 +630,8 @@ function CompanionPage() {
     window.addEventListener("companion:audio-level", onLvl as EventListener);
     const interval = window.setInterval(() => {
       if (voiceStatus !== "speaking") return;
-      if (performance.now() - lastLevelAt > 2500) {
+      // Direct media and device speech do not produce Web Audio levels.
+      if (!speechOutstandingRef.current && !isReplyPlaying() && performance.now() - lastLevelAt > 2500) {
         setVoiceStatus("idle");
       }
     }, 500);

@@ -8,7 +8,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatJSON, FAST_MODEL } from "./gateway.server";
-import { logAIRequest } from "./log.server";
+import { type BudgetHold, logAIRequest, requireAIBudget, estimateTextTokens } from "./log.server";
 
 const EXTRACT_SYSTEM = `You extract durable, factual long-term memories about a shift worker from chat snippets, for an AI sleep/recovery coach.
 
@@ -65,7 +65,10 @@ export async function extractAndStoreMemories(opts: {
   const start = Date.now();
   const snippet = `USER: ${opts.userTurn}\nASSISTANT: ${opts.assistantTurn}`.slice(0, 4000);
 
+  const hold: BudgetHold = { units: estimateTextTokens(EXTRACT_SYSTEM.length + snippet.length) + 400 };
+  if (await requireAIBudget(opts.userId, opts.admin, hold)) return 0;
   let result;
+  let parsed: { memories?: Extracted[] };
   try {
     result = await chatJSON({
       model: FAST_MODEL,
@@ -76,6 +79,8 @@ export async function extractAndStoreMemories(opts: {
         { role: "user", content: snippet },
       ],
     });
+    parsed = JSON.parse(result.text);
+    if (!Array.isArray(parsed?.memories)) throw Error("Invalid memory response");
   } catch (e) {
     await logAIRequest(opts.admin, {
       user_id: opts.userId,
@@ -86,7 +91,7 @@ export async function extractAndStoreMemories(opts: {
       latency_ms: Date.now() - start,
       status: "error",
       error: e instanceof Error ? e.message : "unknown",
-    });
+    }, hold);
     return 0;
   }
 
@@ -94,18 +99,12 @@ export async function extractAndStoreMemories(opts: {
     user_id: opts.userId,
     intent: "memory_extract",
     model: FAST_MODEL,
-    prompt_tokens: result.promptTokens,
-    completion_tokens: result.completionTokens,
+    prompt_tokens: result.promptTokens || estimateTextTokens(EXTRACT_SYSTEM.length + snippet.length),
+    completion_tokens: result.completionTokens || estimateTextTokens(result.text.length),
     latency_ms: Date.now() - start,
     status: "ok",
-  });
+  }, hold);
 
-  let parsed: { memories?: Extracted[] };
-  try {
-    parsed = JSON.parse(result.text || "{}");
-  } catch {
-    return 0;
-  }
   const candidates = (parsed.memories ?? [])
     .filter((m) => m && typeof m.content === "string" && m.content.trim().length >= 4)
     .slice(0, 4);

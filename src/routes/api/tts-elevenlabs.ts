@@ -1,6 +1,8 @@
 // ElevenLabs TTS route — mirrors /api/tts contract (text + voice + mode → MP3)
 // so speak.ts can swap providers behind a flag without UI changes.
 
+import type { BudgetHold } from "@/lib/ai/log.server";
+import { openAudioStream } from "@/lib/ai/tts-stream.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { resolveElevenVoice } from "@/lib/companion/eleven-voices";
 
@@ -36,7 +38,6 @@ function messageFromReason(reason: Fallback["reason"]): string {
   }
 }
 
-
 export const Route = createFileRoute("/api/tts-elevenlabs")({
   server: {
     handlers: {
@@ -61,12 +62,7 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
           if (limited) return limited;
         }
 
-        {
-          const { requireAIBudget } = await import("@/lib/ai/log.server");
-          const overBudget = await requireAIBudget(auth.userId);
-          if (overBudget) return overBudget;
-        }
-
+        let hold: BudgetHold | undefined;
         try {
           const reqBody = (await request.json()) as {
             text?: string;
@@ -74,7 +70,7 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
             mode?: "normal" | "sleep" | "encouraging" | "thinking";
           };
           const text = reqBody.text;
-          if (!text || typeof text !== "string") {
+          if (typeof text !== "string" || !text.trim()) {
             console.warn("[tts-elevenlabs] bad_request reason=missing_text");
             return new Response(JSON.stringify({ error: "text required" }), {
               status: 400,
@@ -98,7 +94,6 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
           // Only the voices RestPilot offers; anything else gets the default.
           const voiceId = resolveElevenVoice(reqBody.voice);
           const mode = reqBody.mode ?? "normal";
-          const textLen = text.length;
 
           // Per-mode prosody presets (Final polish — bedtime tuning).
           // - normal: slower (0.88), softer (style 0.05), more stable (0.72),
@@ -143,19 +138,28 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
                       boost: false,
                     };
 
+          const input = (preset.prefix + text).slice(0, 4000);
+          const textLen = input.length;
+          const { requireAIBudget, recordAIUsage, estimateElevenLabsTokens } =
+            await import("@/lib/ai/log.server");
+          hold = { units: estimateElevenLabsTokens(input.length) };
+          const overBudget = await requireAIBudget(auth.userId, undefined, hold);
+          if (overBudget) return overBudget;
+
           console.log(
             `[tts-elevenlabs] provider_start voice=${voiceId} mode=${mode} textLen=${textLen}`,
           );
           const providerT0 = Date.now();
           // A client that goes away (barge-in, navigation) must stop paid generation,
           // and a provider that never answers must not hang the route: abort upstream on
-          // either. The header timeout is cleared once ElevenLabs starts answering.
+          // either. The timeout ends once the first audio bytes arrive.
           const upstreamCtrl = new AbortController();
           const onClientAbort = () => upstreamCtrl.abort();
           if (request.signal?.aborted) upstreamCtrl.abort();
           request.signal?.addEventListener("abort", onClientAbort, { once: true });
           const headerTimer = setTimeout(() => upstreamCtrl.abort(), 12_000);
           let upstream: Response;
+          let audio: ReadableStream<Uint8Array> | null = null;
           try {
             upstream = await fetch(
               `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?output_format=mp3_44100_128`,
@@ -167,7 +171,7 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
                   "Content-Type": "application/json",
                 },
                 body: JSON.stringify({
-                  text: (preset.prefix + text).slice(0, 4000),
+                  text: input,
                   model_id: "eleven_turbo_v2_5",
                   voice_settings: {
                     stability: preset.stability,
@@ -179,6 +183,7 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
                 }),
               },
             );
+            if (upstream.ok) audio = await openAudioStream(upstream);
           } finally {
             clearTimeout(headerTimer);
           }
@@ -216,18 +221,23 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
             return fallback(reason, messageFromReason(reason));
           }
 
+          if (!audio) return fallback("unavailable", messageFromReason("unavailable"));
           console.log(
             `[tts-elevenlabs] provider_ok voice=${voiceId} mode=${mode} textLen=${textLen} ms=${Date.now() - t0}`,
           );
           {
-            const { recordAIUsage, estimateElevenLabsTokens } = await import("@/lib/ai/log.server");
-            await recordAIUsage(auth.userId, {
-              intent: "tts-elevenlabs",
-              model: "elevenlabs/tts",
-              promptTokens: estimateElevenLabsTokens(textLen),
-            });
+            await recordAIUsage(
+              auth.userId,
+              {
+                intent: "tts-elevenlabs",
+                model: "elevenlabs/tts",
+                promptTokens: hold.units,
+              },
+              undefined,
+              hold,
+            );
           }
-          return new Response(upstream.body, {
+          return new Response(audio, {
             headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" },
           });
         } catch (e) {
@@ -244,6 +254,8 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
             });
           }
           return fallback("unavailable", messageFromReason("unavailable"));
+        } finally {
+          await hold?.release?.();
         }
       },
     },

@@ -55,12 +55,13 @@ import { DEFAULT_PREFS, fetchPrefs, type Prefs, AuthRequiredError } from "@/lib/
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { useNavigate } from "@tanstack/react-router";
-import { useOnlineTransition } from "@/hooks/use-online";
+import { useOnline, useOnlineTransition } from "@/hooks/use-online";
 import {
   hydrateQueryCacheFromSnapshot,
   persistSnapshot,
   reconcileOnReconnect,
 } from "@/lib/offline/snapshot";
+import { dashboardAccess, dashboardSchedule } from "@/lib/dashboard-ai";
 import { getCachedUserIdSync } from "@/lib/offline/cache";
 
 
@@ -100,20 +101,27 @@ function Dashboard() {
     return uid;
   });
 
-  const { data: shifts = [] } = useQuery({
+  const shiftsQuery = useQuery({
     queryKey: ["shifts"],
     queryFn: fetchShifts,
   });
-  const { data: employers = [] } = useQuery({
+  const { data: shifts = [] } = shiftsQuery;
+  const employersQuery = useQuery({
     queryKey: ["employers"],
     queryFn: fetchEmployers,
   });
+  const { data: employers = [] } = employersQuery;
   const defaultEmployer = employers.find((e) => e.isDefault) ?? employers[0];
   const [editing, setEditing] = useState<{ day: number; weekIndex: number } | null>(null);
   const [mounted, setMounted] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [userId, setUserId] = useState<string | null>(() => getCachedUserIdSync());
-  const { data: prefs = DEFAULT_PREFS } = useQuery({ queryKey: ["prefs"], queryFn: fetchPrefs, initialData: DEFAULT_PREFS });
+  const prefsQuery = useQuery({
+    queryKey: ["prefs"],
+    queryFn: fetchPrefs,
+    initialData: DEFAULT_PREFS,
+  });
+  const { data: prefs = DEFAULT_PREFS } = prefsQuery;
 
   useEffect(() => {
     setMounted(true);
@@ -322,12 +330,13 @@ function Dashboard() {
 
   const stability = Math.max(0, 100 - debt.score);
   const getWearableSummaryFn = useServerFn(getWearableSummary);
-  const { data: wearableSummary } = useQuery({
+  const wearableSummaryQuery = useQuery({
     queryKey: ["wearable-summary"],
     queryFn: () => getWearableSummaryFn(),
     enabled: signedIn === true,
     staleTime: 60_000,
   });
+  const { data: wearableSummary } = wearableSummaryQuery;
   // Apple Health (iPhone app only) shapes what this phone shows; the AI context
   // string stays the one computed without it (see computeDeviceInsights).
   const appleHealth = useAppleHealth();
@@ -346,6 +355,23 @@ function Dashboard() {
     [shifts, prefs, today, mounted, employers, wearableSummary, appleHealth.nights],
   );
   const insights = device?.insights ?? null;
+  // Wait for the first complete set of inputs. Keep the same card observers
+  // through routine background refetches so focus alone cannot trigger paid work.
+  const online = useOnline();
+  const [readyUser, setReadyUser] = useState<string | null>(null);
+  const access = dashboardAccess(
+    [shiftsQuery, employersQuery, prefsQuery],
+    wearableSummaryQuery,
+    online,
+    !!userId && readyUser === userId,
+  );
+  const ready = access.ready;
+  useEffect(() => {
+    if (!signedIn || !userId) setReadyUser(null);
+    else if (ready) setReadyUser(userId);
+  }, [ready, signedIn, userId]);
+  const cardUserId = signedIn && insights ? userId : null;
+  const scheduleKey = useMemo(() => dashboardSchedule(shifts, prefs), [shifts, prefs]);
   const recommendations = useMemo(
     () =>
       insights
@@ -394,6 +420,9 @@ function Dashboard() {
         <HomeCard accent className="!p-0">
           <CardBoundary label="AI brief">
             <AIBriefCard
+              userId={cardUserId}
+              scheduleKey={scheduleKey} access={access}
+              hasSession={signedIn === true}
               insights={insights}
               recommendations={recommendations}
               includesAppleHealth={device?.source === "apple-health"}
@@ -437,7 +466,7 @@ function Dashboard() {
 
       <HomeCard accent className="!p-0">
         <CardBoundary label="Right now">
-          <RightNowCard signedIn={signedIn === true} context={insights?.contextString ?? ""} />
+          <RightNowCard userId={cardUserId} scheduleKey={scheduleKey} access={access} signedIn={signedIn === true} context={insights?.contextString ?? ""} />
         </CardBoundary>
       </HomeCard>
 
@@ -612,6 +641,8 @@ function Dashboard() {
           <HomeCard className="!p-0">
             <CardBoundary label="Tomorrow preview">
               <TomorrowPreviewCard
+                userId={cardUserId}
+                scheduleKey={scheduleKey} access={access}
                 signedIn={signedIn === true}
                 context={insights?.contextString ?? ""}
                 enabled={prefs.tomorrowPreviewEnabled}
@@ -621,6 +652,8 @@ function Dashboard() {
           <HomeCard className="!p-0">
             <CardBoundary label="Daily review">
               <DailyReviewCard
+                userId={cardUserId}
+                scheduleKey={scheduleKey} access={access}
                 signedIn={signedIn === true}
                 context={insights?.contextString ?? ""}
                 enabled={prefs.dailyReviewEnabled}
@@ -631,7 +664,7 @@ function Dashboard() {
       )}
 
       <HomeCard className="!p-0">
-        <LongClock shift={todayShift} prefs={prefs} now={mounted ? today : new Date()} />
+        <LongClock userId={cardUserId} scheduleKey={scheduleKey} shift={todayShift} prefs={prefs} now={mounted ? today : new Date()} />
       </HomeCard>
       {mounted && <MultiDayPlan shifts={shifts} prefs={prefs} now={today} />}
 

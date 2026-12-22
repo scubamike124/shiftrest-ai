@@ -30,7 +30,15 @@ mock.module("../src/integrations/supabase/client.ts", () => ({
 
 // RestPilot's route gates (AI consent, per-minute limit, daily allowance, usage debit) are
 // faked here; their own behaviour is covered by ai-consent / ai-limit-truth tests.
-const gate = { consentRefused: false, usage: [] as Array<{ intent: string }> };
+type TestHold = { units: number; release?: () => Promise<void> };
+const gate = {
+  consentRefused: false,
+  refused: false,
+  holds: [] as TestHold[],
+  released: 0,
+  settled: [] as TestHold[],
+  usage: [] as Array<{ intent: string }>,
+};
 mock.module("../src/lib/ai/consent.server.ts", () => ({
   requireAIConsent: async () =>
     gate.consentRefused
@@ -42,12 +50,25 @@ mock.module("../src/lib/ai/consent.server.ts", () => ({
 }));
 mock.module("../src/lib/api/ratelimit.server.ts", () => ({
   enforceRateLimit: async () => null,
-  RATE_LIMITS: { tts: {} },
+  RATE_LIMITS: { tts: {}, stt: {} },
 }));
 mock.module("../src/lib/ai/log.server.ts", () => ({
-  requireAIBudget: async () => null,
-  recordAIUsage: async (_u: string, e: { intent: string }) => void gate.usage.push(e),
-  estimateTtsTokens: () => 1,
+  requireAIBudget: async (_u: string, _admin: unknown, hold: TestHold) => {
+    gate.holds.push(hold);
+    if (gate.refused) return json(429, { code: "daily_limit" });
+    hold.release = async () => {
+      gate.released++;
+    };
+    return null;
+  },
+  recordAIUsage: async (_u: string, e: { intent: string }, _admin: unknown, hold: TestHold) => {
+    gate.usage.push(e);
+    gate.settled.push(hold);
+    delete hold.release;
+  },
+  estimateTtsTokens: (chars: number) => chars,
+  estimateElevenLabsTokens: (chars: number) => 2 * chars,
+  estimateSttTokens: (bytes: number) => bytes,
 }));
 // The client's consent-gated fetch: passes straight through to the faked fetch unless the
 // user has not allowed AI data sharing, in which case NOTHING is sent (as in production).
@@ -92,6 +113,8 @@ beforeEach(() => {
   alerts.length = 0;
   gate.consentRefused = false;
   gate.usage.length = 0;
+  gate.holds.length = gate.settled.length = gate.released = 0;
+  gate.refused = false;
   clientGate.consent = true;
   clientGate.sent = 0;
   console.error = () => undefined;
@@ -101,6 +124,121 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = realFetch;
   Object.assign(console, realLog);
+});
+
+describe("voice budget reservations", () => {
+  const keys = ["LOVABLE_API_KEY", "ELEVENLABS_API_KEY"];
+  const original = keys.map((k) => process.env[k]);
+  beforeEach(() => {
+    for (const key of keys) process.env[key] = "mock";
+  });
+  afterEach(() => {
+    keys.forEach((key, i) => {
+      if (original[i] === undefined) delete process.env[key];
+      else process.env[key] = original[i];
+    });
+  });
+  type VoiceRoute = "tts" | "tts-elevenlabs" | "stt";
+  async function call(name: VoiceRoute, text = "hello") {
+    const mod =
+      name === "tts"
+        ? await import("../src/routes/api/tts.ts")
+        : name === "tts-elevenlabs"
+          ? await import("../src/routes/api/tts-elevenlabs.ts")
+          : await import("../src/routes/api/stt.ts");
+    type Handler = (a: { request: Request }) => Promise<Response>;
+    const handler = (
+      mod.Route as unknown as { options: { server: { handlers: { POST: Handler } } } }
+    ).options.server.handlers.POST;
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(257)]), "speech.wav");
+    return handler({
+      request: new Request("https://app.test/api/" + name, {
+        method: "POST",
+        headers: { authorization: "Bearer tok" },
+        body: name === "stt" ? form : JSON.stringify({ text, mode: "sleep" }),
+      }),
+    });
+  }
+
+  for (const name of ["tts", "tts-elevenlabs", "stt"] as const) {
+    test(name + " refuses an oversized hold before contacting the provider", async () => {
+      gate.refused = true;
+      stubFetch(MP3);
+      expect((await call(name, "x".repeat(5000))).status).toBe(429);
+      expect(gate.holds[0].units).toBe(name === "stt" ? 257 : name === "tts" ? 4000 : 8000);
+      expect(seen.length).toBe(0);
+      expect(gate.usage).toEqual([]);
+    });
+  }
+
+  for (const name of ["tts", "tts-elevenlabs"] as const) {
+    test(name + " settles once after first bytes and streams a delayed tail", async () => {
+      let tail!: ReadableStreamDefaultController<Uint8Array>;
+      let heldAtFetch = 0;
+      stubFetch(() => {
+        heldAtFetch = gate.holds[0].units;
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              tail = c;
+              c.enqueue(new Uint8Array(0));
+              c.enqueue(new Uint8Array([1, 2]));
+            },
+          }),
+          { headers: { "content-type": "audio/mpeg" } },
+        );
+      });
+      const res = await call(name);
+      expect(heldAtFetch).toBe(name === "tts" ? 5 : "[slowly] hello".length * 2);
+      expect(gate.settled.length).toBe(1);
+      expect(gate.settled[0]).toBe(gate.holds[0]);
+      expect(gate.released).toBe(0);
+      tail.enqueue(new Uint8Array([3]));
+      tail.close();
+      expect(Array.from(new Uint8Array(await res.arrayBuffer()))).toEqual([1, 2, 3]);
+    });
+    for (const kind of ["empty", "broken", "json"]) {
+      test(name + " releases without charging on " + kind + " before audio", async () => {
+        stubFetch(() =>
+          kind === "json"
+            ? json(200, { error: "no audio" })
+            : new Response(
+                new ReadableStream({
+                  start(c) {
+                    if (kind === "broken") c.error(new Error("lost connection"));
+                    else c.close();
+                  },
+                }),
+                { headers: { "content-type": "audio/mpeg" } },
+              ),
+        );
+        expect((await call(name)).status).toBe(502);
+        expect(gate.released).toBe(1);
+        expect(gate.usage).toEqual([]);
+      });
+    }
+  }
+
+  test("STT settles the file-size estimate once on a usable transcript", async () => {
+    stubFetch(() => json(200, { text: " ok " }));
+    expect(await (await call("stt")).json()).toEqual({ text: "ok" });
+    expect(gate.usage).toMatchObject([{ promptTokens: 257 }]);
+    expect(gate.settled[0]).toBe(gate.holds[0]);
+    expect(gate.released).toBe(0);
+  });
+  for (const kind of ["blank", "malformed", "failed"]) {
+    test("STT releases without a debit on " + kind + " transcription", async () => {
+      stubFetch(() =>
+        kind === "malformed"
+          ? new Response("bad")
+          : json(kind === "blank" ? 200 : 503, { text: "   " }),
+      );
+      await call("stt");
+      expect(gate.usage).toEqual([]);
+      expect(gate.released).toBe(1);
+    });
+  }
 });
 
 // ---- /api/tts route ------------------------------------------------------------------------------
@@ -170,7 +308,12 @@ describe("/api/tts route: honest status codes", () => {
     stubFetch(() => MP3());
     await (await (await route())({ request: post({ text: "hello there" }) })).arrayBuffer();
     expect(gate.usage).toEqual([
-      { intent: "tts", model: "openai/gpt-4o-mini-tts", promptTokens: 1, startedAt: expect.any(Number) },
+      {
+        intent: "tts",
+        model: "openai/gpt-4o-mini-tts",
+        promptTokens: "hello there".length,
+        startedAt: expect.any(Number),
+      },
     ]);
     gate.consentRefused = true;
     stubFetch(() => MP3());
@@ -550,10 +693,12 @@ describe("speakOnDevice", () => {
     const f = mk(() => undefined);
     expect(await ds.speakOnDevice("hello", { ...f, startTimeoutMs: 20 })).toBe("blocked");
   });
-  test("canceled by a newer turn resolves 'spoken' (not an error)", async () => {
-    const f = mk((u) => u.onerror?.({ error: "interrupted" }));
-    expect(await ds.speakOnDevice("hello", f)).toBe("spoken");
-  });
+  for (const error of ["canceled", "interrupted"]) {
+    test(`OS ${error} does not count as completed speech`, async () => {
+      const f = mk((u) => u.onerror?.({ error }));
+      expect(await ds.speakOnDevice("hello", f)).toBe("interrupted");
+    });
+  }
   test("no speechSynthesis -> 'unsupported'", async () => {
     expect(await ds.speakOnDevice("hello", { synth: null })).toBe("unsupported");
   });
@@ -590,6 +735,30 @@ describe("speakOnDevice", () => {
     expect(startWatchdogs).toEqual([8000, 4000]);
   });
 
+  test("old timers and delayed startup cannot cancel or announce a newer reply", async () => {
+    let cancelled = 0;
+    let starts = 0;
+    const f = mk(() => undefined);
+    f.synth.cancel = () => void (cancelled += 1); // WebKit sends no callback.
+    const t = spyTimers();
+    try {
+      const old = ds.speakOnDevice("old", { ...f, onStart: () => starts++ });
+      ds.cancelDeviceSpeech(f.synth);
+      const current = ds.speakOnDevice("new", f);
+      f.spoken[0].onstart?.();
+      t.armed[0].fn();
+      t.armed[1].fn();
+      expect(starts).toBe(0);
+      expect(cancelled).toBe(1);
+      f.spoken[1].onstart?.();
+      f.spoken[1].onend?.();
+      expect(await old).toBe("interrupted");
+      expect(await current).toBe("spoken");
+    } finally {
+      t.restore();
+    }
+  });
+
   test("when the OS never reports the end, the end timer cancels the utterance", async () => {
     let cancelled = 0;
     const f = mk((u) => u.onstart?.()); // starts, never ends
@@ -605,7 +774,7 @@ describe("speakOnDevice", () => {
     } finally {
       t.restore();
     }
-    expect(await result).toBe("spoken");
+    expect(await result).toBe("interrupted");
     expect(cancelled).toBe(1);
   });
 });
@@ -616,7 +785,7 @@ describe("speak(): provider failure -> device voice -> distinct error states", (
   let events: Status[] = [];
   let degraded: unknown[] = [];
   const audioBehavior = { mode: "ok" as "ok" | "NotAllowedError" | "NotSupportedError" };
-  const deviceBehavior = { mode: "ok" as "ok" | "blocked" | "missing" };
+  const deviceBehavior = { mode: "ok" as "ok" | "blocked" | "missing" | "interrupted" };
   let n = 0;
   let speakMod: typeof import("../src/lib/companion/speak.ts");
   let tf: typeof import("../src/lib/companion/tts-fetch.ts");
@@ -687,7 +856,8 @@ describe("speak(): provider failure -> device voice -> distinct error states", (
             if (deviceBehavior.mode === "blocked") u.onerror?.({ error: "not-allowed" });
             else {
               u.onstart?.();
-              u.onend?.();
+              if (deviceBehavior.mode === "interrupted") u.onerror?.({ error: "interrupted" });
+              else u.onend?.();
             }
           }, 0),
         cancel() {},
@@ -777,6 +947,14 @@ describe("speak(): provider failure -> device voice -> distinct error states", (
     await say("allowance two");
     expect(degraded.map((d) => (d as { cause: string }).cause)).toEqual(["allowance", "allowance"]);
     expect(seen.length).toBe(1); // the second sentence did not hit the route again
+  });
+
+  test("device interruption after start reports playback failure and no fallback success", async () => {
+    stubFetch(() => json(502, { reason: "unavailable" }));
+    deviceBehavior.mode = "interrupted";
+    await say("device interrupted");
+    expect(last()).toEqual({ status: "failed", reason: "playback_error" });
+    expect(degraded).toEqual([]);
   });
 
   test("providers down AND device voice needs a tap -> 'autoplay_blocked'", async () => {
