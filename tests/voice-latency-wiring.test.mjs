@@ -48,8 +48,11 @@ test("companion keeps 2.2 s as the upper bound and the 15 s / 10 s limits", () =
   );
 });
 
-test("no diagnostic switches or device-first speech in the original Companion UI", () => {
-  assert.doesNotMatch(companion, /VoiceTimingReadout|voiceDebug|va-voice-timing|va-local-speech|localLanguage/);
+test("the Companion UI is the original one: the only diagnostic is the ?voiceDebug=1 timing panel, hidden by default", () => {
+  assert.doesNotMatch(companion, /va-voice-timing|va-local-speech|localLanguage/);
+  // The panel renders only when the switch is on (useVoiceDebug: ?voiceDebug=1), never by default.
+  assert.match(companion, /voiceDebug\.enabled && \(\s*<VoiceTimingReadout/);
+  assert.doesNotMatch(companion, /longPress/, "no hidden long-press switch in the Companion");
   assert.match(companion, /<CompanionIntroSheet/);
   assert.match(companion, /<PilotPortrait[\s\S]*?size="xl"/);
 });
