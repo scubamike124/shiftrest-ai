@@ -55,6 +55,7 @@ export type Database = {
       }
       ai_log: {
         Row: {
+          allowance_units: number | null
           completion_tokens: number
           created_at: string
           error: string | null
@@ -63,12 +64,14 @@ export type Database = {
           latency_ms: number | null
           model: string
           prompt_tokens: number
+          reservation_id: string | null
           status: string
           total_tokens: number | null
           user_id: string
         }
         ComputedFields: never
         Insert: {
+          allowance_units?: number | null
           completion_tokens?: number
           created_at?: string
           error?: string | null
@@ -77,11 +80,13 @@ export type Database = {
           latency_ms?: number | null
           model: string
           prompt_tokens?: number
+          reservation_id?: string | null
           status?: string
           total_tokens?: never
           user_id: string
         }
         Update: {
+          allowance_units?: number | null
           completion_tokens?: number
           created_at?: string
           error?: string | null
@@ -90,6 +95,7 @@ export type Database = {
           latency_ms?: number | null
           model?: string
           prompt_tokens?: number
+          reservation_id?: string | null
           status?: string
           total_tokens?: never
           user_id?: string
@@ -335,6 +341,28 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      ai_reservations: {
+        Row: {
+          expires_at: string
+          id: string
+          units: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          expires_at?: string
+          id: string
+          units: number
+          user_id: string
+        }
+        Update: {
+          expires_at?: string
+          id?: string
+          units?: number
+          user_id?: string
+        }
+        Relationships: []
       }
       automation_runs: {
         Row: {
@@ -1910,6 +1938,8 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      ai_remaining: { Args: { _user_id: string }; Returns: number }
+      apply_store_entitlement: { Args: { _snapshot: Json }; Returns: boolean }
       charge_voice_overage: {
         Args: {
           _bucket: number
@@ -1994,6 +2024,14 @@ export type Database = {
           msg_id: number
           read_ct: number
         }[]
+      }
+      release_ai_budget: {
+        Args: { _id: string; _user_id: string }
+        Returns: undefined
+      }
+      reserve_ai_budget: {
+        Args: { _id: string; _units: number; _user_id: string }
+        Returns: boolean
       }
     }
     Enums: {

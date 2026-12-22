@@ -57,6 +57,13 @@
       "when": 1797898372234,
       "tag": "0007_store_server_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797898576078,
+      "tag": "0008_apply_pending_0006_0007",
+      "breakpoints": true
     }
   ]
 }
