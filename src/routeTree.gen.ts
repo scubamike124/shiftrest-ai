@@ -47,6 +47,7 @@ import { Route as ApiAiRouteImport } from './routes/api/ai'
 import { Route as ApiBriefRouteImport } from './routes/api/brief'
 import { Route as ApiCoachRouteImport } from './routes/api/coach'
 import { Route as ApiInsightsRouteImport } from './routes/api/insights'
+import { Route as ApiStorekitRouteImport } from './routes/api/storekit'
 import { Route as ApiSttRouteImport } from './routes/api/stt'
 import { Route as ApiSwapRouteImport } from './routes/api/swap'
 import { Route as ApiTtsRouteImport } from './routes/api/tts'
@@ -91,6 +92,7 @@ import { Route as ApiPublicHooksAiLearnRouteImport } from './routes/api/public/h
 import { Route as ApiPublicHooksDispatchAlarmsRouteImport } from './routes/api/public/hooks/dispatch-alarms'
 import { Route as ApiPublicHooksNotifyRouteImport } from './routes/api/public/hooks/notify'
 import { Route as ApiPublicHooksSubscriptionLifecycleRouteImport } from './routes/api/public/hooks/subscription-lifecycle'
+import { Route as ApiPublicIapAppleRouteImport } from './routes/api/public/iap/apple'
 import { Route as ApiPublicIapRevenuecatRouteImport } from './routes/api/public/iap/revenuecat'
 import { Route as ApiPublicPaymentsWebhookRouteImport } from './routes/api/public/payments/webhook'
 import { Route as ApiPublicWearablesCronRouteImport } from './routes/api/public/wearables/cron'
@@ -289,6 +291,11 @@ const ApiCoachRoute = ApiCoachRouteImport.update({
 const ApiInsightsRoute = ApiInsightsRouteImport.update({
   id: '/api/insights',
   path: '/api/insights',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiStorekitRoute = ApiStorekitRouteImport.update({
+  id: '/api/storekit',
+  path: '/api/storekit',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiSttRoute = ApiSttRouteImport.update({
@@ -514,6 +521,11 @@ const ApiPublicHooksSubscriptionLifecycleRoute =
     path: '/api/public/hooks/subscription-lifecycle',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicIapAppleRoute = ApiPublicIapAppleRouteImport.update({
+  id: '/api/public/iap/apple',
+  path: '/api/public/iap/apple',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicIapRevenuecatRoute = ApiPublicIapRevenuecatRouteImport.update({
   id: '/api/public/iap/revenuecat',
   path: '/api/public/iap/revenuecat',
@@ -609,6 +621,7 @@ export interface FileRoutesByFullPath {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/storekit': typeof ApiStorekitRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
   '/api/tts': typeof ApiTtsRoute
@@ -653,6 +666,7 @@ export interface FileRoutesByFullPath {
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
+  '/api/public/iap/apple': typeof ApiPublicIapAppleRoute
   '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
@@ -701,6 +715,7 @@ export interface FileRoutesByTo {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/storekit': typeof ApiStorekitRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
   '/api/tts': typeof ApiTtsRoute
@@ -744,6 +759,7 @@ export interface FileRoutesByTo {
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
+  '/api/public/iap/apple': typeof ApiPublicIapAppleRoute
   '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
@@ -795,6 +811,7 @@ export interface FileRoutesById {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/storekit': typeof ApiStorekitRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
   '/api/tts': typeof ApiTtsRoute
@@ -839,6 +856,7 @@ export interface FileRoutesById {
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
+  '/api/public/iap/apple': typeof ApiPublicIapAppleRoute
   '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
@@ -890,6 +908,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/storekit'
     | '/api/stt'
     | '/api/swap'
     | '/api/tts'
@@ -934,6 +953,7 @@ export interface FileRouteTypes {
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
+    | '/api/public/iap/apple'
     | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
@@ -982,6 +1002,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/storekit'
     | '/api/stt'
     | '/api/swap'
     | '/api/tts'
@@ -1025,6 +1046,7 @@ export interface FileRouteTypes {
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
+    | '/api/public/iap/apple'
     | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
@@ -1075,6 +1097,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/storekit'
     | '/api/stt'
     | '/api/swap'
     | '/api/tts'
@@ -1119,6 +1142,7 @@ export interface FileRouteTypes {
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
+    | '/api/public/iap/apple'
     | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
@@ -1170,6 +1194,7 @@ export interface RootRouteChildren {
   ApiBriefRoute: typeof ApiBriefRoute
   ApiCoachRoute: typeof ApiCoachRoute
   ApiInsightsRoute: typeof ApiInsightsRoute
+  ApiStorekitRoute: typeof ApiStorekitRoute
   ApiSttRoute: typeof ApiSttRoute
   ApiSwapRoute: typeof ApiSwapRoute
   ApiTtsRoute: typeof ApiTtsRoute
@@ -1193,6 +1218,7 @@ export interface RootRouteChildren {
   ApiPublicHooksDispatchAlarmsRoute: typeof ApiPublicHooksDispatchAlarmsRoute
   ApiPublicHooksNotifyRoute: typeof ApiPublicHooksNotifyRoute
   ApiPublicHooksSubscriptionLifecycleRoute: typeof ApiPublicHooksSubscriptionLifecycleRoute
+  ApiPublicIapAppleRoute: typeof ApiPublicIapAppleRoute
   ApiPublicIapRevenuecatRoute: typeof ApiPublicIapRevenuecatRoute
   ApiPublicPaymentsWebhookRoute: typeof ApiPublicPaymentsWebhookRoute
   ApiPublicWearablesCronRoute: typeof ApiPublicWearablesCronRoute
@@ -1471,6 +1497,13 @@ declare module '@tanstack/react-router' {
       path: '/api/insights'
       fullPath: '/api/insights'
       preLoaderRoute: typeof ApiInsightsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/storekit': {
+      id: '/api/storekit'
+      path: '/api/storekit'
+      fullPath: '/api/storekit'
+      preLoaderRoute: typeof ApiStorekitRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/stt': {
@@ -1781,6 +1814,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicHooksSubscriptionLifecycleRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/iap/apple': {
+      id: '/api/public/iap/apple'
+      path: '/api/public/iap/apple'
+      fullPath: '/api/public/iap/apple'
+      preLoaderRoute: typeof ApiPublicIapAppleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/iap/revenuecat': {
       id: '/api/public/iap/revenuecat'
       path: '/api/public/iap/revenuecat'
@@ -1970,6 +2010,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBriefRoute: ApiBriefRoute,
   ApiCoachRoute: ApiCoachRoute,
   ApiInsightsRoute: ApiInsightsRoute,
+  ApiStorekitRoute: ApiStorekitRoute,
   ApiSttRoute: ApiSttRoute,
   ApiSwapRoute: ApiSwapRoute,
   ApiTtsRoute: ApiTtsRoute,
@@ -1994,6 +2035,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicHooksNotifyRoute: ApiPublicHooksNotifyRoute,
   ApiPublicHooksSubscriptionLifecycleRoute:
     ApiPublicHooksSubscriptionLifecycleRoute,
+  ApiPublicIapAppleRoute: ApiPublicIapAppleRoute,
   ApiPublicIapRevenuecatRoute: ApiPublicIapRevenuecatRoute,
   ApiPublicPaymentsWebhookRoute: ApiPublicPaymentsWebhookRoute,
   ApiPublicWearablesCronRoute: ApiPublicWearablesCronRoute,

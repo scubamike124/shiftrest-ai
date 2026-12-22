@@ -98,7 +98,7 @@ async function readStatus(
     ? (storeRows.find((r) => typeof r.management_url === "string")?.management_url ??
       APPLE_SUBSCRIPTIONS_URL)
     : null;
-  const iapReady = storeReady && !!env.REVENUECAT_SECRET_API_KEY && !!env.REVENUECAT_WEBHOOK_SECRET;
+  const iapReady = env.IAP_PROVIDER !== "storekit2" && storeReady && !!env.REVENUECAT_SECRET_API_KEY && !!env.REVENUECAT_WEBHOOK_SECRET;
   return { entitlement, appleManagementUrl, iapReady };
 }
 
@@ -125,7 +125,7 @@ export const syncMyStoreEntitlement = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }): Promise<EntitlementStatus> => {
     const env = serverEnv();
-    if (env.IAP_ENABLED !== "true") return { error: IAP_UNAVAILABLE };
+    if (env.IAP_ENABLED !== "true" || env.IAP_PROVIDER === "storekit2") return { error: IAP_UNAVAILABLE };
     const now = Date.now();
     const previous = lastSync.get(context.userId) ?? 0;
     if (now - previous < SYNC_INTERVAL_MS) {

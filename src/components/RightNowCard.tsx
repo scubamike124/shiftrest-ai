@@ -116,15 +116,16 @@ export function RightNowCard({
         <button
           onClick={refresh}
           disabled={loading}
-          aria-label="Refresh"
+          aria-label="Refresh" aria-description="Refreshing uses your AI allowance."
           className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
       </header>
+      <p className="mt-2 text-xs text-muted-foreground">Refreshing uses your AI allowance.</p>
 
       {!data && !loading && !error && (
-        <p className="mt-3 text-sm text-muted-foreground">Tap refresh for your next step using your AI allowance.</p>
+        <p className="mt-3 text-sm text-muted-foreground">Tap refresh for your next step.</p>
       )}
       {!data && loading && (
         <div className="relative z-10 mt-4 space-y-3">

@@ -313,7 +313,7 @@ test('app paywall: committed env files leave the RevenueCat key unset (inert by 
 });
 
 // ---- Profile: Apple subscribers ----------------------------------------------
-function subscriptionState({ key, stripeRow = null, status }) {
+function subscriptionState({ key, direct = false, stripeRow = null, status }) {
   let serverCalls = 0;
   const supabase = {
     auth: { async getSession() { return { data: { session: { user: { id: USER } } } }; } },
@@ -322,7 +322,7 @@ function subscriptionState({ key, stripeRow = null, status }) {
   const mod = loadTs('src/lib/subscription.ts', { modules: {
     '@/integrations/supabase/client': { supabase },
     '@/lib/stripe': { getStripeEnvironment: () => 'live', isPaymentsConfigured: () => true },
-    '@/lib/billing-flags': { revenueCatIosKey: () => key },
+    '@/lib/billing-flags': { directAppleEnabled: () => direct, revenueCatIosKey: () => key },
     '@/lib/entitlements/entitlement.functions': { getEntitlementStatus: async () => { serverCalls++; return status; } },
   } });
   return mod.getSubscriptionState().then((s) => ({ s, serverCalls }));
@@ -517,4 +517,11 @@ test('identity checks reject invalid IDs and detect a changed SDK account before
   calls.push(['Purchases','logIn',{appUserID:'other'}]);
   await assert.rejects(mod.identify(USER), /mismatch/);
   assert.equal(calls.at(-1)[1], 'getAppUserID');
+});
+
+test('Profile reads verified direct Apple access without a RevenueCat key', async () => {
+  const {s, serverCalls} = await subscriptionState({key:null, direct:true, status:appleOnly()});
+  assert.equal(serverCalls,1);
+  assert.equal(s.source,'apple');
+  assert.equal(s.isPremium,true);
 });

@@ -44,3 +44,8 @@ export function revenueCatIosKey(): string | null {
   const key = import.meta.env.VITE_REVENUECAT_IOS_API_KEY as string | undefined;
   return typeof key === "string" && /^appl_[A-Za-z0-9]+$/.test(key) ? key : null;
 }
+
+// No private material in the build. The server independently gates reconciliation.
+export function directAppleEnabled(): boolean {
+  return import.meta.env.VITE_STOREKIT_RESTORE === "true" && !revenueCatIosKey();
+}

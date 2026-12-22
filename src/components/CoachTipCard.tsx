@@ -31,11 +31,12 @@ export function CoachTipCard({ signedIn, context }: { signedIn: boolean; context
           onClick={() => refetch({ cancelRefetch: false })}
           disabled={isFetching}
           className="rounded-lg p-1.5 text-muted-foreground hover:bg-secondary disabled:opacity-50"
-          aria-label="Refresh tip"
+          aria-label="Refresh tip" aria-description="Refreshing uses your AI allowance."
         >
           <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
         </button>
       </header>
+      <p className="mt-2 text-xs text-muted-foreground">Refreshing uses your AI allowance.</p>
       <p className="mt-3 text-sm leading-relaxed">
         {error
           ? "Couldn't load a fresh tip — try again in a moment."

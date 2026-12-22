@@ -20,6 +20,7 @@
     "test": "node --test tests/*.test.mjs && bun test tests/voice-fallback.test.ts && bun test tests/speak-pipeline.test.ts && bun test tests/signup-flow.test.ts && bun test tests/hands-free-loop.test.ts && bun test tests/mic-recorder.test.ts && bun test tests/native-recognition.test.ts && bun test tests/voice-timing.test.ts && bun test tests/voice-endpointing.test.ts && bun test tests/consent-gate.test.ts && bun test tests/auth-routing.test.tsx && bun test tests/auth-email-diagnostics.test.ts && bun test tests/spam-note.test.tsx"
   },
   "dependencies": {
+    "@apple/app-store-server-library": "4.0.0",
     "@fontsource/instrument-serif": "^5.2.8",
     "@fontsource/work-sans": "^5.2.8",
     "@hookform/resolvers": "^5.2.2",

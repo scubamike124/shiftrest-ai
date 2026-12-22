@@ -282,5 +282,5 @@ export function appleEnvironmentsFrom(
   vars: Record<string, string | undefined>,
 ): BillingEnvironment[] {
   if (vars.IAP_ENABLED !== "true") return [];
-  return vars.IAP_HONOR_SANDBOX === "true" ? ["live", "sandbox"] : ["live"];
+  return vars.IAP_PROVIDER !== "storekit2" && vars.IAP_HONOR_SANDBOX === "true" ? ["live", "sandbox"] : ["live"];
 }

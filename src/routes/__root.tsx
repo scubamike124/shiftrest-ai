@@ -32,6 +32,7 @@ import { migrateLocalPrefsIfNeeded } from "../lib/prefs";
 import { ensureDefaultEmployer } from "../lib/employers";
 import { installDebugNetworkProbe } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
+import { StoreKitRestore } from "@/components/native/StoreKitRestore";
 import { StoreEntitlementResync } from "@/components/subscription/StoreEntitlementResync";
 import { NativeAppBridge } from "../components/native/NativeAppBridge";
 import { installAppUrlListener } from "@/lib/native/app-return";
@@ -246,6 +247,7 @@ function RootComponent() {
           scroll under it instead of under the clock. */}
       <div aria-hidden="true" data-status-bar-scrim className="status-bar-scrim" />
       {signedIn && <StoreEntitlementResync />}
+      {signedIn && <StoreKitRestore observe />}
       {surface === "marketing" && (
         <div className="flex min-h-dvh w-full flex-col overflow-x-clip">
           <SiteHeader signedIn={signedIn} />

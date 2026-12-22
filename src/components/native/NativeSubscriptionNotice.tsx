@@ -1,3 +1,4 @@
+import { StoreKitRestore, storeKitAvailable } from "./StoreKitRestore";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { getSubscriptionState } from "@/lib/subscription";
@@ -19,7 +20,7 @@ export function NativeSubscriptionNotice() {
     : null;
   return (
     <main className="flex flex-col gap-4 px-5 pt-12 pb-6">
-      <h1 className="text-2xl font-bold">{NATIVE_PURCHASE_UNAVAILABLE}</h1>
+      <h1 className="text-2xl font-bold">{storeKitAvailable() ? "Your subscription" : NATIVE_PURCHASE_UNAVAILABLE}</h1>
       {plan ? (
         <section className="rounded-2xl border border-primary/30 bg-primary/10 p-4">
           <p className="text-sm font-semibold">Your plan: {plan}</p>
@@ -36,6 +37,7 @@ export function NativeSubscriptionNotice() {
           You can keep using RestPilot&apos;s free features here.
         </p>
       )}
+      <StoreKitRestore />
       <Link
         to="/dashboard"
         className="mt-2 text-sm font-medium text-primary underline-offset-4 hover:underline"

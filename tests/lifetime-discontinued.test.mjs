@@ -126,7 +126,7 @@ test('a newer non-premium row cannot hide an existing lifetime entitlement', asy
     const supabase = { auth: { async getSession() { return { data: { session: { user: { id: 'u1' } } } }; } }, from: () => q };
     const ctx = vm.createContext({ supabase, getStripeEnvironment: () => 'live', isPaymentsConfigured: () => true,
       // Apple IAP not set up for this build: the Stripe rows alone decide.
-      revenueCatIosKey: () => null, getEntitlementStatus: async () => { throw new Error('must not be called without the RevenueCat key'); } });
+      directAppleEnabled: () => false, revenueCatIosKey: () => null, getEntitlementStatus: async () => { throw new Error('must not be called without the RevenueCat key'); } });
     const { getSubscriptionState } = vm.runInContext(`${source}\n({getSubscriptionState})`, ctx);
     return getSubscriptionState();
   };

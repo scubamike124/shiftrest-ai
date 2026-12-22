@@ -123,7 +123,7 @@ export function AIBriefCard({
         <button
           onClick={refresh}
           disabled={!userId || isFetching}
-          aria-label="Refresh brief"
+          aria-label="Refresh brief" aria-description="Refreshing uses your AI allowance."
           className="flex h-7 w-7 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground active:scale-95 disabled:opacity-50 hit-area"
         >
           {isFetching ? (
@@ -133,6 +133,7 @@ export function AIBriefCard({
           )}
         </button>
       </header>
+      <p className="mt-2 text-xs text-muted-foreground">Refreshing uses your AI allowance.</p>
 
       {/* Fatigue + Recovery strip */}
       <div className="relative z-10 mt-4 grid grid-cols-2 gap-3">
@@ -239,7 +240,7 @@ export function AIBriefCard({
           </div>
         )}
         {hasSession && !data && !isFetching && !isError && (
-          <p className="text-sm text-muted-foreground">Tap refresh for your brief using your AI allowance.</p>
+          <p className="text-sm text-muted-foreground">Tap refresh for your brief.</p>
         )}
         {hasSession !== false && isLoading && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">

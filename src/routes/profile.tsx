@@ -41,6 +41,7 @@ import {
 } from "@/lib/prefs";
 import { scheduleNextWindDown } from "@/lib/notify";
 import { mondayIso } from "@/lib/schedule";
+import { StoreKitRestore } from "@/components/native/StoreKitRestore";
 import { getSubscriptionState } from "@/lib/subscription";
 import { createPortalSession } from "@/lib/billing.functions";
 import { useIsNativeApp } from "@/lib/native-app";
@@ -478,6 +479,8 @@ function Profile() {
           <ChevronRight className="relative h-5 w-5 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-primary" />
         </Link>
       )}
+
+      {inNativeApp && <StoreKitRestore />}
 
       <section className="rounded-2xl border border-border bg-card p-4">
         {userEmail ? (

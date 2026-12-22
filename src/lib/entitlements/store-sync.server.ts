@@ -24,7 +24,7 @@ import {
 type Env = Record<string, string | undefined>;
 
 export function iapServerEnabled(env: Env): boolean {
-  return env.IAP_ENABLED === "true";
+  return env.IAP_ENABLED === "true" && env.IAP_PROVIDER !== "storekit2";
 }
 
 export interface StoreSyncDeps {
@@ -112,7 +112,7 @@ function emptySnapshot(s: StoreSnapshot): StoreSnapshot {
 
 /** Read at most `max` bytes of the body, aborting the stream beyond that,
  *  whatever Content-Length says (or omits). Returns null when too large. */
-async function readBodyCapped(request: Request, max: number): Promise<string | null> {
+export async function readBodyCapped(request: Request, max: number): Promise<string | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > max) return null;
   if (!request.body) return "";
