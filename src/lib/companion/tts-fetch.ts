@@ -94,7 +94,22 @@ export function isTtsProviderCoolingDown(p: TtsProviderName, now = Date.now()): 
   const t = blockedUntil[p];
   return t !== undefined && now < t;
 }
+/**
+ * The user's own allowance was refused by ANY AI route (STT, reply, TTS). Cools both TTS
+ * providers down for the allowance window so no spoken reply asks /api/tts again (the
+ * on-device voice is used instead), and lets the page stop listening instead of recording
+ * an utterance the next request would refuse. Ends by itself; nothing to renew.
+ */
+export function noteAllowanceRejected(now = Date.now()): void {
+  for (const p of ["openai", "elevenlabs"] as const) coolDown(p, "allowance", now, now);
+}
+/** True while a recent allowance refusal still holds (see noteAllowanceRejected). */
+export function isAllowanceCoolingDown(now = Date.now()): boolean {
+  return now < allowanceUntil;
+}
+let allowanceUntil = 0;
 export function resetTtsProviderHealth(): void {
+  allowanceUntil = 0;
   delete blockedUntil.openai;
   delete blockedUntil.elevenlabs;
   delete lastReason.openai;
@@ -128,6 +143,7 @@ function coolDown(p: TtsProviderName, reason: TtsFailureReason, now: number, sta
     transient && (failStreak[p] ?? 1) < 2 ? Math.min(full, FIRST_FAILURE_COOLDOWN_MS) : full;
   blockedUntil[p] = Math.max(blockedUntil[p] ?? 0, now + ms);
   lastReason[p] = reason;
+  if (reason === "allowance") allowanceUntil = Math.max(allowanceUntil, now + ms);
 }
 
 /**

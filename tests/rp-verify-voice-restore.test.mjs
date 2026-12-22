@@ -79,8 +79,8 @@ test("handleSend: each assistant reply it writes is spoken, narrated by an actio
 
 test("a tap-to-talk turn is sent through handleSend with the microphone flag and a loop-aware reply wait", () => {
   assert.match(page, /await handleSendRef\.current\(undefined, heard, true\)/);
-  assert.match(page, /loop\.replyDone\(speechOutstandingRef\.current, !replyFailedRef\.current\)/);
-  assert.match(page, /replyFailedRef\.current = false;\s*await handleSendRef/, "the failure flag is cleared per turn");
+  assert.match(page, /loop\.replyDone\(speechOutstandingRef\.current, !replyFailedRef\.current, replyFailReasonRef\.current\)/);
+  assert.match(page, /replyFailedRef\.current = false;\s*replyFailReasonRef\.current = "error";\s*await handleSendRef/, "the failure flag is cleared per turn");
 });
 
 test("TTS failure is visible: failed status raises the badge, the reason text and a tap-to-hear retry", () => {

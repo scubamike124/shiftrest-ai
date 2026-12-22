@@ -569,3 +569,53 @@ describe("speech while a reopen is still opening the mic (review: Bugbot)", () =
     expect(r.log.stops).toEqual(["error"]);
   });
 });
+
+describe("allowance rejection (the user's own AI allowance is used up)", () => {
+  test("an exhausted allowance is a hard stop at the gate: the mic is never reopened", async () => {
+    expect(evaluateGate({ ...OK, allowanceExhausted: true } as GateSnapshot)).toEqual({
+      kind: "stop",
+      reason: "allowance",
+    });
+    // it wins over a busy assistant, like crisis, and does not hide a crisis card
+    expect(evaluateGate({ ...OK, allowanceExhausted: true, speaking: true } as GateSnapshot)).toEqual({
+      kind: "stop",
+      reason: "allowance",
+    });
+    expect(evaluateGate({ ...OK, allowanceExhausted: true, crisisCard: true } as GateSnapshot)).toEqual({
+      kind: "stop",
+      reason: "crisis",
+    });
+    const r = rig({ allowanceExhausted: true } as Partial<GateSnapshot>);
+    r.loop.start();
+    r.loop.captureEnded("silence");
+    await r.advance(HANDS_FREE_SETTLE_MS);
+    expect(r.log.stops).toEqual(["allowance"]);
+    expect(r.log.listens).toBe(0);
+  });
+
+  test("a refused reply ends the session as 'allowance', not as a generic error", async () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false, false, "allowance" as HandsFreeStopReason);
+    expect(r.log.stops).toEqual(["allowance"]);
+    expect(r.loop.lastStopReason).toBe("allowance");
+    // nothing is left running: no reopen, no watchdog, no guard timer
+    expect(r.pending.size).toBe(0);
+    await r.advance(HANDS_FREE_MAX_REPLY_WAIT_MS + HANDS_FREE_MAX_LISTEN_MS);
+    expect(r.log.listens).toBe(0);
+    expect(r.log.stops).toEqual(["allowance"]);
+  });
+
+  test("a failed reply with no reason is still 'error' (unchanged)", () => {
+    const r = rig();
+    r.loop.start();
+    r.loop.captureEnded("speech");
+    r.loop.replyDone(false, false);
+    expect(r.log.stops).toEqual(["error"]);
+  });
+
+  test("no second 'something went wrong' message: the refusal itself was already shown once", () => {
+    expect(stopMessage("allowance" as HandsFreeStopReason)).toBeNull();
+  });
+});
