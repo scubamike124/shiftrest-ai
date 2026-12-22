@@ -105,6 +105,7 @@ import {
 } from "@/components/companion/CompanionQuickGrid";
 
 import { DebugHUD } from "@/components/companion/DebugHUD";
+import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
@@ -1690,6 +1691,9 @@ function CompanionPage() {
           )}
         </span>
       </div>
+
+      {/* Server-side AI allowance, re-read after each reply and on foreground. */}
+      <AllowanceMeter className="mb-3" poll />
 
       {/* First-launch Companion intro (auto-shown once per device). */}
       <CompanionIntroSheet />

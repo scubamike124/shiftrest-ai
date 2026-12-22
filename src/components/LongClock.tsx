@@ -216,10 +216,17 @@ export function LongClock({
   );
 
   // Live link to RightNowCard: highlight the coach's recommended window.
-  const { data: rightNow } = useQuery<RightNowResponse>({
+  const { data: savedRightNow, dataUpdatedAt: rightNowAt } = useQuery<RightNowResponse>({
     queryKey: dashboardKey("right_now", userId, new Date(), scheduleKey),
     enabled: false,
   });
+  // The card keeps its last result for days (shown with its age); the clock only
+  // highlights a window the coach produced during the current hour.
+  const rightNow =
+    savedRightNow && rightNowAt && new Date(rightNowAt).toDateString() + new Date(rightNowAt).getHours() ===
+      new Date().toDateString() + new Date().getHours()
+      ? savedRightNow
+      : undefined;
   const highlight = useMemo(() => readCoachHighlight(rightNow), [rightNow]);
   const highlightSegs = useMemo(
     () => (highlight ? splitWrap(highlight.startMin, highlight.endMin) : []),

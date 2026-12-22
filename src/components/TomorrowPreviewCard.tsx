@@ -29,7 +29,7 @@ export function TomorrowPreviewCard({
   context: string;
   enabled?: boolean;
 }) {
-  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+  const { data, isFetching: loading, error, refresh, updatedText, refreshError } = useDashboardCard(
     "tomorrow_preview",
     signedIn && enabled ? userId : null,
     (id) => aiTomorrowPreview({ context, expectedUserId: id }),
@@ -83,6 +83,12 @@ export function TomorrowPreviewCard({
         </div>
       )}
 
+      {data && (updatedText || refreshError) && (
+        <p className=" mt-2 break-words text-[11px] text-muted-foreground" aria-live="polite">
+          {updatedText}
+          {refreshError ? ` ${refreshError}` : ""}
+        </p>
+      )}
       {data && (
         <div className="mt-3 space-y-3">
           <div className="flex flex-wrap items-center gap-2">

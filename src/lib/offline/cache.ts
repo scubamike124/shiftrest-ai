@@ -16,7 +16,8 @@
 const V = "v1";
 const NS = `rpai:offline:${V}`;
 
-export type Wrapped<T> = { savedAt: number; value: T };
+/** `uid` is the account the value was saved for; a stored value whose uid is not the reader's is never returned. */
+export type Wrapped<T> = { savedAt: number; value: T; uid?: string };
 
 function safeWindow(): Storage | null {
   if (typeof window === "undefined") return null;
@@ -38,9 +39,24 @@ export function lsGet<T>(scope: string, userId: string | null | undefined): Wrap
     const raw = ls.getItem(fullKey(scope, userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Wrapped<T>;
-    if (typeof parsed?.savedAt !== "number") return null;
+    // Anything that is not a well-formed entry for THIS account is dropped, not trusted.
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.savedAt !== "number" ||
+      !Number.isFinite(parsed.savedAt) ||
+      (parsed.uid !== undefined && parsed.uid !== (userId ?? "anon"))
+    ) {
+      ls.removeItem(fullKey(scope, userId));
+      return null;
+    }
     return parsed;
   } catch {
+    try {
+      ls.removeItem(fullKey(scope, userId));
+    } catch {
+      /* ignore */
+    }
     return null;
   }
 }
@@ -49,7 +65,7 @@ export function lsSet<T>(scope: string, userId: string | null | undefined, value
   const ls = safeWindow();
   if (!ls) return;
   try {
-    const wrapped: Wrapped<T> = { savedAt: Date.now(), value };
+    const wrapped: Wrapped<T> = { savedAt: Date.now(), value, uid: userId ?? "anon" };
     ls.setItem(fullKey(scope, userId), JSON.stringify(wrapped));
   } catch {
     // Quota / private-mode / disabled storage — silent. Offline cache is
@@ -80,6 +96,29 @@ export function clearAllForUser(userId: string | null | undefined): void {
     for (let i = 0; i < ls.length; i += 1) {
       const k = ls.key(i);
       if (k && k.startsWith(`${NS}:`) && k.endsWith(suffix)) drop.push(k);
+    }
+    drop.forEach((k) => ls.removeItem(k));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Remove every signed-in user's entries except `keepUserId`'s. Anonymous
+ * entries are not another account's and are left alone (sign-out clears them
+ * with clearAllForUser(null)). Called on sign-out (keep nobody) and on sign-in.
+ */
+export function purgeOtherUsers(keepUserId: string | null | undefined): void {
+  const ls = safeWindow();
+  if (!ls) return;
+  try {
+    const drop: string[] = [];
+    for (let i = 0; i < ls.length; i += 1) {
+      const k = ls.key(i);
+      if (!k || !k.startsWith(`${NS}:`)) continue;
+      const owner = k.slice(k.lastIndexOf(":") + 1);
+      if (owner === "anon" || owner === keepUserId) continue;
+      drop.push(k);
     }
     drop.forEach((k) => ls.removeItem(k));
   } catch {

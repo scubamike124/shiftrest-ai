@@ -35,6 +35,9 @@ import { useSession } from "@/hooks/use-session";
 import { StoreEntitlementResync } from "@/components/subscription/StoreEntitlementResync";
 import { NativeAppBridge } from "../components/native/NativeAppBridge";
 import { installAppUrlListener } from "@/lib/native/app-return";
+import { supabase } from "@/integrations/supabase/client";
+import { installOfflineCacheGuard } from "@/lib/offline/cache-guard";
+import { getCachedUserIdSync } from "@/lib/offline/cache";
 
 const LOVABLE_PUBLISH_MARKER = "publish-verify-marker-2026-07-06-alpha7q3";
 if (typeof window !== "undefined") (window as unknown as Record<string, string>).__LOVABLE_PUBLISH_MARKER = LOVABLE_PUBLISH_MARKER;
@@ -170,6 +173,10 @@ function RootComponent() {
   const signedIn = authReady && hasSession && hasAccessToken;
 
   installDebugNetworkProbe();
+
+  // Cached dashboard cards belong to one account: purge other accounts' entries
+  // on sign-out and on every sign-in (see lib/offline/cache-guard.ts).
+  useEffect(() => installOfflineCacheGuard(supabase.auth, getCachedUserIdSync()), []);
 
   // Password-recovery return from the email link into the iOS app (no-op on the website).
   useEffect(() => installAppUrlListener(window as never), []);

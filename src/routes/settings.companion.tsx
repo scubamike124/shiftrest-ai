@@ -8,6 +8,7 @@ import { cloneElement, useEffect, useId, useMemo, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronUp, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
+import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -296,6 +297,8 @@ function CompanionSettings() {
           </p>
         </div>
       </header>
+
+      <AllowanceMeter />
 
       <Link
         to="/settings/skills"

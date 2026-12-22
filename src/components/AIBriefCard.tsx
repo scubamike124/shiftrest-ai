@@ -83,7 +83,7 @@ export function AIBriefCard({
   includesAppleHealth?: boolean;
 }) {
   const context = insights.contextString;
-  const { data, isLoading, isError, error, refresh, isFetching } = useDashboardCard(
+  const { data, isLoading, isError, error, refresh, isFetching, updatedText } = useDashboardCard(
     "insights",
     context ? userId : null,
     (id) => fetchBrief(context, id),
@@ -251,6 +251,10 @@ export function AIBriefCard({
           <div className="rounded-xl border border-amber/40 bg-amber/10 p-3 text-xs text-amber">
             {error instanceof Error ? error.message : "Brief unavailable."}
           </div>
+        )}
+
+        {data && updatedText && (
+          <p className="mb-2 break-words text-[11px] text-muted-foreground">{updatedText}</p>
         )}
 
         {data && (
