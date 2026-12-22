@@ -8,7 +8,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
  * Retention exceptions (not deleted on user request):
  *   - subscriptions: kept in canceled state for tax/accounting records.
  *   - legal_acceptances: kept as legally-required audit log.
- *   - notification_log / ai_log: aggregate operational logs (retained briefly).
+ *   - notification_log / ai_log / ai_reservations: aggregate operational logs (retained briefly).
  */
 const USER_TABLES = [
   "shifts",

@@ -70,10 +70,20 @@ function markAudioUnlocked() {
   }
 }
 
+// Keep this element independent. A MediaElementAudioSourceNode would route
+// even the fallback through the very AudioContext that failed to resume.
 let primedAudio: HTMLAudioElement | null = null;
+function directAudio(): HTMLAudioElement {
+  if (!primedAudio) {
+    primedAudio = new Audio();
+    primedAudio.preload = "auto";
+    primedAudio.setAttribute("playsinline", "true");
+  }
+  return primedAudio;
+}
 
 const SILENT_WAV =
-  "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+  "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 /**
  * Best-effort iOS/Safari audio unlock. Call synchronously inside a user tap
@@ -86,31 +96,20 @@ export function prepareVoicePlayback(): void {
     if (levelCtx && levelCtx.state === "suspended") {
       void levelCtx.resume().catch(() => undefined);
     }
-    if (!primedAudio) {
-      primedAudio = new Audio();
-      primedAudio.preload = "auto";
-      primedAudio.setAttribute("playsinline", "true");
-      primedAudio.crossOrigin = "anonymous";
-    }
-    // Wire the primed element into the graph ONCE under the gesture so the
-    // very first reply already routes through Gain → Compressor.
-    wireElementIntoGraph(primedAudio);
-    const audio = primedAudio;
+    if (htmlUrl) return; // Never replace an active reply with the unlock clip.
+    const audio = directAudio();
     audio.src = SILENT_WAV;
-    audio.volume = 0;
+    audio.volume = 1; // The samples are silent. Prime actual unmuted playback.
     void audio
       .play()
       .then(() => {
-        if (audio.src === SILENT_WAV || audio.currentSrc === SILENT_WAV) {
+        if (audio.src === SILENT_WAV) {
           audio.pause();
           audio.currentTime = 0;
         }
-        audio.volume = 1;
         markAudioUnlocked();
       })
-      .catch(() => {
-        audio.volume = 1;
-      });
+      .catch(() => undefined);
   } catch {
     /* best effort only */
   }
@@ -179,7 +178,6 @@ let levelShaper: WaveShaperNode | null = null;
 let levelMakeup: GainNode | null = null;
 let graphWired = false;
 let levelRaf = 0;
-const sourcedAudios = new WeakSet<HTMLAudioElement>();
 
 // Pre-shaper drive — pushes the soft-clip into useful range.
 // Bumped slightly (1.15 → 1.20) to compensate for ElevenLabs speaker_boost
@@ -292,18 +290,6 @@ function ensureAudioGraph(): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-function wireElementIntoGraph(audio: HTMLAudioElement): void {
-  if (!ensureAudioGraph() || !levelCtx || !levelGain) return;
-  if (sourcedAudios.has(audio)) return;
-  try {
-    const src = levelCtx.createMediaElementSource(audio);
-    src.connect(levelGain);
-    sourcedAudios.add(audio);
-  } catch {
-    /* element may already be sourced in another context — best effort */
   }
 }
 
@@ -547,15 +533,7 @@ function decodeAudioBuffer(ctx: AudioContext, data: ArrayBuffer): Promise<AudioB
 }
 
 function runHtml(p: Extract<Playable, { kind: "html" }>, h: Hooks, gen: number, done: () => void) {
-  ensureAudioGraph();
-  if (!primedAudio) {
-    primedAudio = new Audio();
-    primedAudio.preload = "auto";
-    primedAudio.setAttribute("playsinline", "true");
-    primedAudio.crossOrigin = "anonymous";
-  }
-  wireElementIntoGraph(primedAudio);
-  const audio = primedAudio;
+  const audio = directAudio();
   audio.volume = p.atten;
   const url = URL.createObjectURL(p.blob);
   htmlUrl = url;
@@ -574,6 +552,9 @@ function runHtml(p: Extract<Playable, { kind: "html" }>, h: Hooks, gen: number, 
     finished = true;
     clearTimeout(wd.start);
     clearTimeout(wd.end);
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
     release();
     fn();
     done();
@@ -597,14 +578,7 @@ function runHtml(p: Extract<Playable, { kind: "html" }>, h: Hooks, gen: number, 
       h.onStart();
       const d = audio.duration;
       wd.end = setTimeout(
-        () => {
-          try {
-            audio.pause();
-          } catch {
-            /* noop */
-          }
-          finish(() => h.onEnd());
-        },
+        () => finish(() => h.onError(new Error("audio end timeout"))),
         (Number.isFinite(d) && d > 0 ? d * 1000 : 60_000) + 3000,
       );
     })
@@ -636,6 +610,8 @@ function runDevice(
         new CustomEvent("companion:voice-degraded", { detail: { via: "device", cause: p.cause } }),
       );
       h.onEnd();
+    } else if (result === "interrupted") {
+      h.onError(new Error("Device speech interrupted"));
     } else if (result === "blocked") {
       // The OS needs a tap (same as <audio>).
       h.onError(new DOMException("device voice needs a tap", "NotAllowedError"));
@@ -888,6 +864,7 @@ type SpeechQueue = GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>;
 let turnId = 0;
 let activeQueue: SpeechQueue | null = null;
 let speakingNow = false;
+export const isReplyPlaying = () => speakingNow;
 
 function createQueue(): SpeechQueue {
   const q: SpeechQueue = new GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>(

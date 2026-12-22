@@ -54,7 +54,7 @@ function makeLoader(stubs, globals, mutate = (_rel, src) => src) {
       if (!target) throw new Error(`unexpected import "${spec}" in ${rel}`);
       return load(target);
     };
-    vm.runInNewContext(js, { module, exports: module.exports, require: req, ...globals });
+    vm.runInNewContext(js, { crypto, module, exports: module.exports, require: req, ...globals });
     return module.exports;
   }
   return load;

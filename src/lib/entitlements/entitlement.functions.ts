@@ -23,7 +23,7 @@ export type EntitlementStatus =
        *  nobody is charged by Apple without an entitlement sync. */
       iapReady: boolean;
     }
-  | { error: string };
+  | { error: string; retryAfterMs?: number };
 
 const APPLE_SUBSCRIPTIONS_URL = "https://apps.apple.com/account/subscriptions";
 const UNAVAILABLE = "Subscription status is unavailable. Please try again.";
@@ -95,8 +95,7 @@ async function readStatus(
     ? (storeRows.find((r) => typeof r.management_url === "string")?.management_url ??
       APPLE_SUBSCRIPTIONS_URL)
     : null;
-  const iapReady =
-    storeReady && !!env.REVENUECAT_SECRET_API_KEY && !!env.REVENUECAT_WEBHOOK_SECRET;
+  const iapReady = storeReady && !!env.REVENUECAT_SECRET_API_KEY && !!env.REVENUECAT_WEBHOOK_SECRET;
   return { entitlement, appleManagementUrl, iapReady };
 }
 
@@ -127,7 +126,10 @@ export const syncMyStoreEntitlement = createServerFn({ method: "POST" })
     const now = Date.now();
     const previous = lastSync.get(context.userId) ?? 0;
     if (now - previous < SYNC_INTERVAL_MS) {
-      return { error: "Still checking with the App Store. Please try again in a few seconds." };
+      return {
+        error: "Still checking with the App Store. Please try again in a few seconds.",
+        retryAfterMs: SYNC_INTERVAL_MS - (now - previous),
+      };
     }
     lastSync.set(context.userId, now);
     if (lastSync.size > 10_000) lastSync.clear();

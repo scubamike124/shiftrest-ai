@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDashboardCard, type DashboardAccess } from "@/lib/dashboard-ai";
 import { SafetyNote } from "@/components/legal/SafetyNote";
 import { Link } from "@tanstack/react-router";
 import { Sparkles, AlertCircle, Clock, ArrowRight, RefreshCw, Info } from "lucide-react";
@@ -17,37 +17,6 @@ function fmtWindow(w?: { startIso: string; endIso: string }): string | null {
     return `${f(s)} – ${f(e)}`;
   } catch {
     return null;
-  }
-}
-
-const CACHE_KEY = "rp_rightnow_v1";
-const CACHE_TTL_MIN = 15;
-
-type CachedShape = { at: number; hour: number; ctx: string; data: RightNowResponse };
-
-function readCache(currentHour: number, ctxFingerprint: string): RightNowResponse | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as CachedShape;
-    if (c.hour !== currentHour || c.ctx !== ctxFingerprint) return null;
-    if (Date.now() - c.at > CACHE_TTL_MIN * 60_000) return null;
-    return c.data;
-  } catch {
-    return null;
-  }
-}
-
-function writeCache(currentHour: number, ctxFingerprint: string, data: RightNowResponse) {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify({ at: Date.now(), hour: currentHour, ctx: ctxFingerprint, data } satisfies CachedShape),
-    );
-  } catch {
-    /* quota — ignore */
   }
 }
 
@@ -88,44 +57,25 @@ function resolveCta(data: RightNowResponse): CtaTarget {
 
 
 export function RightNowCard({
+  userId,
+  scheduleKey,
+  access,
   signedIn,
   context,
 }: {
+  userId: string | null;
+  scheduleKey: string;
+  access: DashboardAccess;
   signedIn: boolean;
   context: string;
 }) {
-  const hour = useMemo(() => new Date().getHours(), []);
-  const ctxFingerprint = useMemo(() => context.slice(0, 200), [context]);
-  const [data, setData] = useState<RightNowResponse | null>(() => readCache(hour, ctxFingerprint));
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function load(force = false) {
-    if (!signedIn) return;
-    if (!force) {
-      const cached = readCache(hour, ctxFingerprint);
-      if (cached) {
-        setData(cached);
-        return;
-      }
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await aiRightNow({ context });
-      setData(res);
-      writeCache(hour, ctxFingerprint, res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load coach guidance.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (signedIn && !data) load(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, ctxFingerprint]);
+  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+    "right_now",
+    signedIn ? userId : null,
+    (id) => aiRightNow({ context, expectedUserId: id }),
+    scheduleKey,
+    access,
+  );
 
   if (!signedIn) {
     return (
@@ -164,7 +114,7 @@ export function RightNowCard({
           </p>
         </div>
         <button
-          onClick={() => load(true)}
+          onClick={refresh}
           disabled={loading}
           aria-label="Refresh"
           className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
@@ -184,9 +134,9 @@ export function RightNowCard({
 
       {error && !data && (
         <div className="relative z-10 mt-4 text-sm text-muted-foreground">
-          <p>{error}</p>
+          <p>{error.message}</p>
           <button
-            onClick={() => load(true)}
+            onClick={refresh}
             className="hit-area mt-2 text-sm font-semibold text-primary"
           >
             Try again

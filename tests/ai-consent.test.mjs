@@ -36,6 +36,7 @@ function makeLoader(stubs, globals) {
   function load(rel) {
     if (cache.has(rel)) return cache.get(rel).exports;
     const js = ts.transpileModule(read(rel), {
+      fileName: rel,
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.CommonJS,
@@ -51,7 +52,7 @@ function makeLoader(stubs, globals) {
       if (!target) throw new Error(`unexpected import "${spec}" in ${rel}`);
       return load(target);
     };
-    vm.runInNewContext(js, {
+    vm.runInNewContext(js, { crypto,
       module,
       exports: module.exports,
       require: req,
@@ -161,7 +162,7 @@ function upstreamSpy() {
     }
     if (u.includes("/audio/transcriptions")) return Response.json({ text: "hello there" });
     return Response.json({
-      choices: [{ message: { content: JSON.stringify({ ok: true, tip: "Rest." }) } }],
+      choices: [{ message: { content: JSON.stringify({ ok: true, tip: "Rest.", headline: "Rest.", verdict: "skip_it", cost: "high", risks: [], naps: [], summary: "Rest." }) } }],
       usage: { prompt_tokens: 1, completion_tokens: 1 },
     });
   };

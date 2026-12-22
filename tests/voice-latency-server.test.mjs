@@ -307,8 +307,8 @@ for (const [file, makeReq] of ROUTES) {
     const consentEnd = first(ev, "consent", "end").at;
     const rateStart = first(ev, "rate_limit_hit", "start").at;
     const rateEnd = first(ev, "rate_limit_hit", "end").at;
-    const budgetStart = first(ev, "has_ai_budget", "start").at;
-    const budgetEnd = first(ev, "has_ai_budget", "end").at;
+    const budgetStart = first(ev, "reserve_ai_budget", "start").at;
+    const budgetEnd = first(ev, "reserve_ai_budget", "end").at;
     assert.ok(rateStart >= consentEnd, "rate limit starts after consent finished");
     assert.ok(budgetStart >= rateEnd, "budget starts after the rate limit finished");
     assert.ok(
@@ -331,7 +331,7 @@ test("a refused request stops the chain: no later gate, no provider", async () =
       `${file}: no rate limit after a consent refusal`,
     );
     assert.ok(
-      !first(t.ev, "has_ai_budget", "start"),
+      !first(t.ev, "reserve_ai_budget", "start"),
       `${file}: no budget check after a consent refusal`,
     );
     // rate limited: no budget check
@@ -341,7 +341,7 @@ test("a refused request stops the chain: no later gate, no provider", async () =
     assert.equal(res.status, 429, file);
     assert.deepEqual(spy.calls, [], file);
     assert.ok(
-      !first(t.ev, "has_ai_budget", "start"),
+      !first(t.ev, "reserve_ai_budget", "start"),
       `${file}: no budget check after a rate limit`,
     );
     // over budget: no provider
@@ -374,7 +374,7 @@ test("the voice profile overlaps the budget check only after consent and rate li
     } else {
       assert.equal(starts.length, 1);
       assert.ok(starts[0].at >= first(ev, "rate_limit_hit", "end").at);
-      assert.ok(starts[0].at < first(ev, "has_ai_budget", "end").at);
+      assert.ok(starts[0].at < first(ev, "reserve_ai_budget", "end").at);
     }
     assert.equal(spy.calls.length, Object.keys(opts).length ? 0 : 1);
   }
@@ -398,7 +398,7 @@ test("/api/tts: with consent, the voice settings are read while the rate-limit a
   const voiceStart = first(ev, "voice", "start").at;
   assert.ok(voiceStart >= first(ev, "consent", "end").at, "after consent");
   assert.ok(
-    voiceStart < first(ev, "has_ai_budget", "end").at,
+    voiceStart < first(ev, "reserve_ai_budget", "end").at,
     "overlapping the checks, not after them",
   );
 });

@@ -8,11 +8,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
 import { AIError, DEFAULT_CHAT_MODEL, chatJSON } from "@/lib/ai/gateway.server";
-import { logAIRequest } from "@/lib/ai/log.server";
+import {
+  type BudgetHold,
+  estimateTextTokens,
+  logAIRequest,
+  requireAIBudget,
+} from "@/lib/ai/log.server";
 import { BRIEF_SYSTEM, languageDirective } from "@/lib/ai/prompts.server";
 import { buildTimeDirective } from "@/lib/ai/time-directive";
 import { notifyOwnerAsync } from "@/lib/ops/alert.server";
-
 
 type Fallback = {
   fallback: true;
@@ -27,7 +31,6 @@ function fallback(reason: Fallback["reason"], message: string): Response {
 function reasonFromStatus(status: number): Fallback["reason"] {
   if (status === 402) return "credits";
   if (status === 429) return "rate_limit";
-  if (status === 500 && false) return "config"; // placeholder
   return "unavailable";
 }
 
@@ -51,21 +54,6 @@ function getAdmin() {
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-}
-
-async function userIdFromAuth(
-  admin: ReturnType<typeof getAdmin>,
-  authHeader: string | null,
-): Promise<string | null> {
-  if (!admin || !authHeader) return null;
-  const token = authHeader.replace(/^Bearer\s+/i, "");
-  if (!token) return null;
-  try {
-    const { data } = await admin.auth.getUser(token);
-    return data.user?.id ?? null;
-  } catch {
-    return null;
-  }
 }
 
 export const Route = createFileRoute("/api/brief")({
@@ -92,13 +80,6 @@ export const Route = createFileRoute("/api/brief")({
           if (limited) return limited;
         }
 
-        {
-          const { requireAIBudget } = await import("@/lib/ai/log.server");
-          const overBudget = await requireAIBudget(auth.userId);
-          if (overBudget) return overBudget;
-        }
-
-
         let plan: string | undefined;
         let localTime: string | undefined;
         let timezone: string | undefined;
@@ -112,16 +93,16 @@ export const Route = createFileRoute("/api/brief")({
           localTime = typeof body?.localTime === "string" ? body.localTime : undefined;
           timezone = typeof body?.timezone === "string" ? body.timezone : undefined;
         } catch {
-          return new Response(
-            JSON.stringify({ error: "Invalid JSON body" }),
-            { status: 400, headers: { "Content-Type": "application/json" } },
-          );
+          return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
         }
         if (!plan) {
-          return new Response(
-            JSON.stringify({ error: "plan required" }),
-            { status: 400, headers: { "Content-Type": "application/json" } },
-          );
+          return new Response(JSON.stringify({ error: "plan required" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
         }
 
         if (!process.env.LOVABLE_API_KEY) {
@@ -139,23 +120,28 @@ export const Route = createFileRoute("/api/brief")({
         // conversational surface.
         const timeDirective = buildTimeDirective({ localTime, timezone }).directive;
 
+        const hold: BudgetHold = { units: 1800 };
         try {
+          const userId = auth.userId;
+          const overBudget = await requireAIBudget(userId, undefined, hold);
+          if (overBudget) return overBudget;
+
           // Load language pref up front so the briefing is generated directly in
           // the user's chosen language (no English-first then translate).
           const admin = getAdmin();
-          const userId = await userIdFromAuth(
-            admin,
-            request.headers.get("authorization"),
-          );
+          if (!admin) return fallback("config", messageFromReason("config"));
           let language = "en-US";
           let accent: string | null = null;
-          if (admin && userId) {
+          {
             const { data } = await admin
               .from("user_prefs")
               .select("voice_language, voice_accent")
               .eq("user_id", userId)
               .maybeSingle();
-            const row = data as { voice_language?: string | null; voice_accent?: string | null } | null;
+            const row = data as {
+              voice_language?: string | null;
+              voice_accent?: string | null;
+            } | null;
             language = row?.voice_language || "en-US";
             accent = row?.voice_accent || null;
           }
@@ -173,10 +159,11 @@ export const Route = createFileRoute("/api/brief")({
             `[brief] provider_done ms=${Date.now() - providerT0} prompt_tokens=${result.promptTokens ?? "-"} completion_tokens=${result.completionTokens ?? "-"} chars=${result.text?.length ?? 0}`,
           );
 
-
-
-
-          if (!result.text) {
+          if (
+            !result.text?.trim() ||
+            !/\p{L}/u.test(result.text) ||
+            /^(?:null|undefined)$/i.test(result.text.trim())
+          ) {
             console.error("[brief] empty model response");
             notifyOwnerAsync({
               severity: "error",
@@ -186,20 +173,19 @@ export const Route = createFileRoute("/api/brief")({
             return fallback("unavailable", messageFromReason("unavailable"));
           }
 
-          // Best-effort usage log; never block the response on it.
-          // (admin + userId already resolved above.)
-
-          if (admin && userId) {
-            logAIRequest(admin, {
+          await logAIRequest(
+            admin,
+            {
               user_id: userId,
               intent: "brief",
               model: DEFAULT_CHAT_MODEL,
-              prompt_tokens: result.promptTokens,
-              completion_tokens: result.completionTokens,
+              prompt_tokens: result.promptTokens || estimateTextTokens(system.length + plan.length),
+              completion_tokens: result.completionTokens || estimateTextTokens(result.text.length),
               latency_ms: Date.now() - started,
               status: "ok",
-            }).catch((e) => console.error("[brief] log failed", e));
-          }
+            },
+            hold,
+          );
 
           return Response.json({ script: result.text });
         } catch (e) {
@@ -229,6 +215,8 @@ export const Route = createFileRoute("/api/brief")({
             });
           }
           return fallback(reason, messageFromReason(reason));
+        } finally {
+          await hold.release?.();
         }
       },
     },

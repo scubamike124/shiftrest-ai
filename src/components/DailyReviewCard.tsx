@@ -1,67 +1,34 @@
-import { useEffect, useState } from "react";
+import { useDashboardCard, type DashboardAccess } from "@/lib/dashboard-ai";
 import { Sun, RefreshCw, TrendingUp, TrendingDown, Minus, CheckCircle2, AlertCircle, Target } from "lucide-react";
-import { aiDailyReview, type DailyReviewResponse } from "@/lib/ai-client";
+import { aiDailyReview } from "@/lib/ai-client";
 import { FeedbackChips } from "./FeedbackChips";
 import { RecommendationActions, WhyButton } from "./ai/trust";
-
-const CACHE_KEY = "rp_daily_review_v1";
-
-type Cached = { day: string; data: DailyReviewResponse };
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function readCache(): DailyReviewResponse | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as Cached;
-    if (c.day !== today()) return null;
-    return c.data;
-  } catch { return null; }
-}
-function writeCache(data: DailyReviewResponse) {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ day: today(), data } satisfies Cached));
-  } catch { /* ignore */ }
-}
 
 const TREND_ICON = { up: TrendingUp, flat: Minus, down: TrendingDown, unknown: Minus };
 const TREND_TONE = { up: "text-emerald-300", flat: "text-slate-300", down: "text-rose-300", unknown: "text-muted-foreground" };
 
 export function DailyReviewCard({
+  userId,
+  scheduleKey,
+  access,
   signedIn,
   context,
   enabled = true,
 }: {
+  userId: string | null;
+  scheduleKey: string;
+  access: DashboardAccess;
   signedIn: boolean;
   context: string;
   enabled?: boolean;
 }) {
-  const [data, setData] = useState<DailyReviewResponse | null>(() => readCache());
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function load(force = false) {
-    if (!signedIn || !enabled) return;
-    if (!force && readCache()) { setData(readCache()); return; }
-    setLoading(true); setError(null);
-    try {
-      const res = await aiDailyReview({ context });
-      setData(res);
-      writeCache(res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't load today's recap.");
-    } finally { setLoading(false); }
-  }
-
-  useEffect(() => {
-    if (signedIn && enabled && !data) load(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, enabled]);
+  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+    "daily_review",
+    signedIn && enabled ? userId : null,
+    (id) => aiDailyReview({ context, expectedUserId: id }),
+    scheduleKey,
+    access,
+  );
 
   if (!signedIn || !enabled) return null;
 
@@ -74,7 +41,7 @@ export function DailyReviewCard({
           </span>
           <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-amber-300">Today's recap</p>
         </div>
-        <button onClick={() => load(true)} disabled={loading} aria-label="Refresh recap"
+        <button onClick={refresh} disabled={loading} aria-label="Refresh recap"
           className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -89,9 +56,9 @@ export function DailyReviewCard({
       )}
       {error && !data && (
         <div className="mt-4 text-sm text-muted-foreground">
-          <p>{error}</p>
+          <p>{error.message}</p>
           <button
-            onClick={() => load(true)}
+            onClick={refresh}
             className="hit-area mt-2 text-sm font-semibold text-primary"
           >
             Try again

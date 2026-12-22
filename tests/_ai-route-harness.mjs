@@ -29,6 +29,7 @@ export function makeLoader(stubs = {}, globals = {}) {
   function load(rel) {
     if (cache.has(rel)) return cache.get(rel).exports;
     const js = ts.transpileModule(read(rel), {
+      fileName: rel,
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.CommonJS,
@@ -44,7 +45,7 @@ export function makeLoader(stubs = {}, globals = {}) {
       if (!target) throw new Error(`unexpected import "${spec}" in ${rel}`);
       return load(target);
     };
-    vm.runInNewContext(js, { module, exports: module.exports, require: req, ...globals });
+    vm.runInNewContext(js, { crypto, module, exports: module.exports, require: req, ...globals });
     return module.exports;
   }
   return load;
@@ -88,7 +89,7 @@ export function fakeDb({ consent = GRANTED, budgetOk = true, rateCount = 1 } = {
     async rpc(name) {
       const n = String(name ?? "");
       rpcCalls.push(n);
-      if (n === "has_ai_budget") return { data: budgetOk, error: null };
+      if (n === "has_ai_budget" || n === "reserve_ai_budget") return { data: budgetOk, error: null };
       if (n === "rate_limit_hit") return { data: rateCount, error: null };
       return { data: true, error: null };
     },
@@ -159,7 +160,7 @@ export function provider({
     }
     if (!wantsStream) {
       return Response.json({
-        choices: [{ message: { content: JSON.stringify({ tip: "Rest.", memories: [] }) } }],
+        choices: [{ message: { content: JSON.stringify({ tip: "Rest.", headline: "Rest.", verdict: "skip_it", cost: "high", risks: [], naps: [], summary: "Rest.", memories: [] }) } }],
         usage,
       });
     }

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { dashboardKey } from "@/lib/dashboard-ai";
+import type { RightNowResponse } from "@/lib/ai-client";
+import { useMemo, useState } from "react";
 import { SafetyNote } from "@/components/legal/SafetyNote";
 import { Sun, Moon, Coffee, Briefcase, Sparkles, AlarmClock, Wind, Info } from "lucide-react";
 import type { Shift } from "@/lib/shifts";
@@ -22,29 +25,19 @@ const BAND_INTENT_MAP: Record<string, string[]> = {
   commute: ["commute"],
 };
 
-const RIGHT_NOW_CACHE_KEY = "rp_rightnow_v1";
-
 type CoachHighlight = { startMin: number; endMin: number; label: string } | null;
 
-function readCoachHighlight(): CoachHighlight {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(RIGHT_NOW_CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as { data?: { timeWindow?: { startIso: string; endIso: string }; action?: string } };
-    const w = c.data?.timeWindow;
-    if (!w?.startIso || !w?.endIso) return null;
-    const s = new Date(w.startIso);
-    const e = new Date(w.endIso);
-    if (isNaN(s.getTime()) || isNaN(e.getTime())) return null;
-    return {
-      startMin: s.getHours() * 60 + s.getMinutes(),
-      endMin: e.getHours() * 60 + e.getMinutes(),
-      label: c.data?.action ?? "Coach window",
-    };
-  } catch {
-    return null;
-  }
+function readCoachHighlight(data?: RightNowResponse): CoachHighlight {
+  const w = data?.timeWindow;
+  if (!w?.startIso || !w?.endIso) return null;
+  const s = new Date(w.startIso);
+  const e = new Date(w.endIso);
+  if (isNaN(s.getTime()) || isNaN(e.getTime())) return null;
+  return {
+    startMin: s.getHours() * 60 + s.getMinutes(),
+    endMin: e.getHours() * 60 + e.getMinutes(),
+    label: data?.action ?? "Coach window",
+  };
 }
 
 /**
@@ -81,10 +74,14 @@ function fmtTime(m: number): string {
 }
 
 export function LongClock({
+  userId,
+  scheduleKey,
   shift,
   prefs,
   now,
 }: {
+  userId: string | null;
+  scheduleKey: string;
   shift?: Shift;
   prefs: Prefs;
   now: Date;
@@ -219,15 +216,11 @@ export function LongClock({
   );
 
   // Live link to RightNowCard: highlight the coach's recommended window.
-  const [highlight, setHighlight] = useState<CoachHighlight>(null);
-  useEffect(() => {
-    setHighlight(readCoachHighlight());
-    const handler = (e: StorageEvent) => {
-      if (e.key === RIGHT_NOW_CACHE_KEY) setHighlight(readCoachHighlight());
-    };
-    window.addEventListener("storage", handler);
-    return () => window.removeEventListener("storage", handler);
-  }, []);
+  const { data: rightNow } = useQuery<RightNowResponse>({
+    queryKey: dashboardKey("right_now", userId, new Date(), scheduleKey),
+    enabled: false,
+  });
+  const highlight = useMemo(() => readCoachHighlight(rightNow), [rightNow]);
   const highlightSegs = useMemo(
     () => (highlight ? splitWrap(highlight.startMin, highlight.endMin) : []),
     [highlight],

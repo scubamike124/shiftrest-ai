@@ -248,7 +248,8 @@ test('restore: calls restorePurchases; the screen then asks the server to sync (
   const src = read('src/components/subscription/NativeSubscription.tsx');
   const onRestore = src.slice(src.indexOf('async function onRestore'));
   assert.ok(onRestore.indexOf('await restore()') < onRestore.indexOf('afterStoreChange('));
-  assert.match(src, /const next = await syncMyStoreEntitlement\(\);/);
+  assert.match(src, /await confirmStoreChange\(\s*action,\s*\(\) => syncMyStoreEntitlement\(\)/);
+  assert.match(onRestore, /await afterStoreChange\("restore"\)/);
 });
 
 test('cancellation: the app sends Apple subscribers to Apple\'s own management (no in-app cancel, no website link)', () => {
@@ -363,4 +364,82 @@ test('voice: unchanged with IAP off, for lifetime / active Stripe, and when the 
     assert.equal((await v.state()).isTrial, false, status); assert.equal(v.storeReads, 0);
   }
   assert.equal((await voice({ env: ENV_ON, store: { data: null, error: MISSING } }).state()).isTrial, false, 'missing table: no Apple trial, no error');
+});
+
+test('isolated repair matches the reviewed Stripe and Apple check and changes nothing else', () => {
+  const original = read('supabase/pending-migrations/20261115120000_store_entitlements.sql');
+  const repair = read('supabase/pending-migrations/20261221230000_restore_apple_subscription_check.sql');
+  assert.equal(repair.replace(/^--.*$/gm, '').trim(), original.slice(original.indexOf('CREATE OR REPLACE FUNCTION public.has_active_subscription')).trim());
+});
+
+const { confirmStoreChange } = loadTs('src/lib/entitlements/store-confirmation.ts');
+const sameUser = async () => true;
+const apple = { entitlement: { active: true, hasApple: true } };
+const cooldown = { error: 'Please wait', retryAfterMs: 1300 };
+
+test('purchase and restore success require confirmed Apple access, including when Stripe is active', async () => {
+  for (const active of [false, true]) {
+    const sync = async () => ({ entitlement: { active, hasApple: false } });
+    assert.match((await confirmStoreChange('restore', sync, sameUser)).message, /No active App Store/);
+    assert.match((await confirmStoreChange('purchase', sync, sameUser)).message, /awaiting confirmation/);
+  }
+  assert.match((await confirmStoreChange('purchase', async () => apple, sameUser)).message, /Premium is active/);
+});
+
+test('restore waits out a foreground sync and retries the lookup only once', async () => {
+  for (const second of [apple, cooldown]) {
+    const results = [cooldown, second];
+    const waits = [];
+    const result = await confirmStoreChange('restore', async () => results.shift(), sameUser, async ms => waits.push(ms));
+    assert.deepEqual(waits, [1300]);
+    assert.equal(result.message, second === apple ? 'Purchases restored.' : cooldown.error);
+    assert.equal(result.status, second);
+  }
+});
+
+test('restore skips retries on other errors and discards results after an account switch', async () => {
+  const failure = { error: 'Unavailable' };
+  assert.equal((await confirmStoreChange('restore', async () => failure, sameUser, assert.fail)).message, failure.error);
+  let count = 0;
+  const sync = async () => { count++; return cooldown; };
+  assert.equal(await confirmStoreChange('restore', sync, async () => false, async () => {}), null);
+  assert.equal(count, 1);
+  assert.equal(await confirmStoreChange('restore', async () => apple, async () => false), null);
+});
+
+// Exercise the component's actual async handlers with a controlled session and SDK.
+test('account switches during identification and fallback reads discard the old action', async () => {
+  const { stripTypeScriptTypes } = await import('node:module');
+  const src = read('src/components/subscription/NativeSubscription.tsx');
+  const body = src.slice(src.indexOf('  const userId = account?.id;'), src.indexOf('  const [status, setStatus]'))
+    + src.slice(src.indexOf('  async function afterStoreChange'), src.indexOf('  const appleUrl ='));
+  for (const action of ['onRestore', 'onBuy']) {
+    for (const change of ['session', 'generation', 'fallback', 'unchanged']) {
+      const account = { id: USER };
+      const currentAccount = { current: account };
+      let id = USER;
+      let sheets = 0;
+      const statuses = [];
+      const sheet = async () => { sheets++; return 'purchased'; };
+      const deps = {
+        account, currentAccount, useCallback: fn => fn, busy: null, storeUser: USER, packages: { monthly: {} },
+        supabase: { auth: { getSession: async () => ({ data: { session: { user: { id } } } }) } },
+        identify: async () => {
+          if (change === 'session') id = 'other';
+          if (change === 'generation') currentAccount.current = { id: USER };
+        },
+        getEntitlementStatus: async () => {
+          if (change === 'fallback' && sheets) currentAccount.current = { id: USER };
+          return { iapReady: true, entitlement: { active: false } };
+        },
+        restore: sheet, purchase: sheet, confirmStoreChange,
+        syncMyStoreEntitlement: async () => ({ error: 'temporarily unavailable' }),
+        setStatus: s => statuses.push(s), setBusy() {}, setMessage() {}, queryClient: { invalidateQueries() {} },
+      };
+      const handlers = new Function(...Object.keys(deps), stripTypeScriptTypes(body) + '\nreturn { onBuy, onRestore };')(...Object.values(deps));
+      await handlers[action]('monthly');
+      assert.equal(sheets, ['session', 'generation'].includes(change) ? 0 : 1, action + ' ' + change);
+      assert.equal(statuses.length, change === 'unchanged' ? 1 : 0, action + ' ' + change);
+    }
+  }
 });

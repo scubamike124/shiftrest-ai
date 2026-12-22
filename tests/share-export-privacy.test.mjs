@@ -70,6 +70,7 @@ test("every table with a user_id -> auth.users column is in the data export", ()
   // Operational logs/counters, not user content (see the retention note in account.functions.ts).
   const notExported = new Set([
     "ai_log",
+    "ai_reservations", // operational holds only, no user content
     "notification_log",
     "rate_limit_counter",
     "email_send_log",

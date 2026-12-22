@@ -1,3 +1,5 @@
+import type { BudgetHold } from "@/lib/ai/log.server";
+import { openAudioStream } from "@/lib/ai/tts-stream.server";
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -40,21 +42,31 @@ function fallback(reason: Fallback["reason"], message: string): Response {
   );
 }
 
-/** Max wait for the provider's response headers (the audio body then streams through). */
-const UPSTREAM_HEADERS_TIMEOUT_MS = 12_000;
+/** Max wait for the provider's initial audio (the audio body then streams through). */
+const UPSTREAM_START_TIMEOUT_MS = 12_000;
 
 function messageFromReason(reason: Fallback["reason"]): string {
   switch (reason) {
-    case "credits":    return "Voice playback is paused for now. Try again later.";
-    case "rate_limit": return "Voice playback is busy. Try again in a moment.";
-    case "config":     return "Voice playback isn't configured on the server yet.";
-    default:           return "Voice playback is temporarily unavailable.";
+    case "credits":
+      return "Voice playback is paused for now. Try again later.";
+    case "rate_limit":
+      return "Voice playback is busy. Try again in a moment.";
+    case "config":
+      return "Voice playback isn't configured on the server yet.";
+    default:
+      return "Voice playback is temporarily unavailable.";
   }
 }
 
 const VALID_VOICE_IDS = new Set(VOICE_OPTIONS.map((v) => v.id));
 const VALID_PERSONALITIES = new Set<PersonalityKey>([
-  "calm","friendly","professional","motivational","companion","coach","energetic",
+  "calm",
+  "friendly",
+  "professional",
+  "motivational",
+  "companion",
+  "coach",
+  "energetic",
 ]);
 
 /**
@@ -72,7 +84,9 @@ async function loadUserVoiceProfile(userId: string): Promise<VoiceProfile> {
     });
     const { data } = await supa
       .from("user_prefs")
-      .select("voice_id, voice_language, voice_accent, voice_personality, voice_speed, voice_instructions")
+      .select(
+        "voice_id, voice_language, voice_accent, voice_personality, voice_speed, voice_instructions",
+      )
       .eq("user_id", userId)
       .maybeSingle();
     if (!data) return DEFAULT_VOICE_PROFILE;
@@ -85,7 +99,9 @@ async function loadUserVoiceProfile(userId: string): Promise<VoiceProfile> {
       voice_instructions: string | null;
     };
     return {
-      voiceId: VALID_VOICE_IDS.has(row.voice_id ?? "") ? (row.voice_id as string) : DEFAULT_VOICE_PROFILE.voiceId,
+      voiceId: VALID_VOICE_IDS.has(row.voice_id ?? "")
+        ? (row.voice_id as string)
+        : DEFAULT_VOICE_PROFILE.voiceId,
       language: row.voice_language || DEFAULT_VOICE_PROFILE.language,
       accent: row.voice_accent || null,
       personality: VALID_PERSONALITIES.has(row.voice_personality as PersonalityKey)
@@ -129,12 +145,7 @@ export const Route = createFileRoute("/api/tts")({
           if (limited) return limited;
         }
 
-        {
-          const { requireAIBudget } = await import("@/lib/ai/log.server");
-          const overBudget = await requireAIBudget(auth.userId);
-          if (overBudget) return overBudget;
-        }
-
+        let hold: BudgetHold | undefined;
         try {
           const body = (await request.json()) as {
             text?: string;
@@ -148,7 +159,7 @@ export const Route = createFileRoute("/api/tts")({
             mode?: SpeakMode;
           };
           const text = body.text;
-          if (!text || typeof text !== "string") {
+          if (typeof text !== "string" || !text.trim()) {
             return new Response(JSON.stringify({ error: "text required" }), {
               status: 400,
               headers: { "Content-Type": "application/json" },
@@ -164,6 +175,13 @@ export const Route = createFileRoute("/api/tts")({
             });
             return fallback("config", messageFromReason("config"));
           }
+
+          const input = text.slice(0, 4000);
+          const { requireAIBudget, recordAIUsage, estimateTtsTokens } =
+            await import("@/lib/ai/log.server");
+          hold = { units: estimateTtsTokens(input.length) };
+          const overBudget = await requireAIBudget(auth.userId, undefined, hold);
+          if (overBudget) return overBudget;
 
           const profile = await profilePromise;
 
@@ -185,11 +203,14 @@ export const Route = createFileRoute("/api/tts")({
 
           const instructions = buildInstructions(merged, mode);
 
-          // Bound the wait for headers only; clear the timer once they arrive so
+          // Bound the wait for initial audio and clear the timer so
           // the streamed audio body is never cut mid-sentence.
           const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), UPSTREAM_HEADERS_TIMEOUT_MS);
+          if (request.signal?.aborted) ctrl.abort();
+          request.signal?.addEventListener("abort", () => ctrl.abort(), { once: true });
+          const timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
           let upstream: Response;
+          let audio: ReadableStream<Uint8Array> | null = null;
           try {
             upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
               method: "POST",
@@ -199,7 +220,7 @@ export const Route = createFileRoute("/api/tts")({
               },
               body: JSON.stringify({
                 model: "openai/gpt-4o-mini-tts",
-                input: text.slice(0, 4000),
+                input,
                 voice: merged.voiceId,
                 response_format: "mp3",
                 speed: merged.speed,
@@ -207,6 +228,7 @@ export const Route = createFileRoute("/api/tts")({
               }),
               signal: ctrl.signal,
             });
+            if (upstream.ok) audio = await openAudioStream(upstream);
           } finally {
             clearTimeout(timer);
           }
@@ -267,13 +289,7 @@ export const Route = createFileRoute("/api/tts")({
           // relayed as "audio/mpeg" — the client would cache it and fail to decode it.
           // Nothing is debited for it (the usage record below is only reached on audio).
           const upstreamType = (upstream.headers.get("content-type") || "").toLowerCase();
-          const notAudio =
-            (upstreamType !== "" &&
-              !upstreamType.startsWith("audio/") &&
-              !upstreamType.startsWith("application/octet-stream")) ||
-            upstream.headers.get("content-length") === "0" ||
-            !upstream.body;
-          if (notAudio) {
+          if (!audio) {
             console.error("[tts] upstream 200 but not audio", upstreamType || "(no content-type)");
             notifyOwnerAsync({
               severity: "error",
@@ -286,16 +302,20 @@ export const Route = createFileRoute("/api/tts")({
 
           {
             // Accrue against the daily cap (estimate: TTS reports no tokens).
-            const { recordAIUsage, estimateTtsTokens } = await import("@/lib/ai/log.server");
-            await recordAIUsage(auth.userId, {
-              intent: "tts",
-              startedAt,
-              model: "openai/gpt-4o-mini-tts",
-              promptTokens: estimateTtsTokens(Math.min(text.length, 4000)),
-            });
+            await recordAIUsage(
+              auth.userId,
+              {
+                intent: "tts",
+                startedAt,
+                model: "openai/gpt-4o-mini-tts",
+                promptTokens: hold.units,
+              },
+              undefined,
+              hold,
+            );
           }
 
-          return new Response(upstream.body, {
+          return new Response(audio, {
             headers: {
               "Content-Type": "audio/mpeg",
               "Cache-Control": "no-store",
@@ -312,6 +332,8 @@ export const Route = createFileRoute("/api/tts")({
             meta: { error: e instanceof Error ? e.message : String(e) },
           });
           return fallback("unavailable", messageFromReason("unavailable"));
+        } finally {
+          await hold?.release?.();
         }
       },
     },

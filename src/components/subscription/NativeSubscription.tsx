@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { NativeSubscriptionNotice } from "@/components/native/NativeSubscriptionNotice";
@@ -8,6 +8,7 @@ import {
   syncMyStoreEntitlement,
   type EntitlementStatus,
 } from "@/lib/entitlements/entitlement.functions";
+import { confirmStoreChange } from "@/lib/entitlements/store-confirmation";
 import { decidePaywall, type ManagePath } from "@/lib/entitlements/paywall-policy";
 import type { Entitlement, EntitlementSource } from "@/lib/entitlements/merge";
 import type { AppStorePlan, RevenueCatPackage } from "@/lib/entitlements/revenuecat";
@@ -100,8 +101,8 @@ function ManageRow({
     <div className="rounded-2xl border border-border bg-card p-4 text-sm">
       <p className="font-semibold">Billed through the RestPilot website</p>
       <p className="mt-1 text-muted-foreground">
-        Your subscription is billed through your RestPilot web account. Billing changes
-        aren&apos;t available in the app.
+        Your subscription is billed through your RestPilot web account. Billing changes aren&apos;t
+        available in the app.
       </p>
     </div>
   );
@@ -145,7 +146,15 @@ function PurchaseTerms() {
 }
 
 export function NativeSubscription() {
-  const [userId, setUserId] = useState<string | null | undefined>(undefined);
+  // Each account transition gets a new identity, including A → B → A.
+  const [account, setAccount] = useState<{ id: string | null }>();
+  const currentAccount = useRef(account);
+  const userId = account?.id;
+  const isCurrent = useCallback(() => !!account && currentAccount.current === account, [account]);
+  async function stillSignedIn() {
+    const { data, error } = await supabase.auth.getSession();
+    return !error && !!userId && data.session?.user.id === userId && isCurrent();
+  }
   const [status, setStatus] = useState<EntitlementStatus | null>(null);
   const [storefront, setStorefront] = useState<string | null>(null);
   const [packages, setPackages] = useState<Packages>({});
@@ -161,22 +170,36 @@ export function NativeSubscription() {
   const canIap = iapAvailable() && iapReady;
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setUserId(data.session?.user.id ?? null));
-    const { data } = supabase.auth.onAuthStateChange((_e, session) =>
-      setUserId(session?.user.id ?? null),
-    );
-    return () => data.subscription.unsubscribe();
+    // INITIAL_SESSION also supplies the initial identity without a racing read.
+    const { data } = supabase.auth.onAuthStateChange((_e, session) => {
+      const id = session?.user.id ?? null;
+      if (currentAccount.current?.id === id) return;
+      currentAccount.current = { id };
+      setAccount(currentAccount.current);
+      setBusy(null);
+      setStatus(null);
+      setMessage(null);
+      setStoreUser(null);
+      setStorefront(null);
+      setPackages({});
+    });
+    return () => {
+      currentAccount.current = undefined;
+      data.subscription.unsubscribe();
+    };
   }, []);
 
   const [plansAttempt, setPlansAttempt] = useState(0);
   const refresh = useCallback(async () => {
     setStatus(null);
     try {
-      setStatus(await getEntitlementStatus());
+      const next = await getEntitlementStatus();
+      if (isCurrent()) setStatus(next);
     } catch {
-      setStatus({ error: "Subscription status is unavailable. Please try again." });
+      if (isCurrent())
+        setStatus({ error: "Subscription status is unavailable. Please try again." });
     }
-  }, []);
+  }, [isCurrent]);
 
   useEffect(() => {
     if (userId) void refresh();
@@ -192,21 +215,23 @@ export function NativeSubscription() {
     (async () => {
       try {
         await identify(userId);
-        if (!current) return;
+        if (!current || !isCurrent()) return;
         setStoreUser(userId);
-        setStorefront(await getStorefront());
+        const country = await getStorefront();
+        if (!current || !isCurrent()) return;
+        setStorefront(country);
         const loaded = await loadPackages();
-        if (!current) return;
+        if (!current || !isCurrent()) return;
         setPackages(loaded);
         setPlansState("ready");
       } catch {
-        if (current) setPlansState("error");
+        if (current && isCurrent()) setPlansState("error");
       }
     })();
     return () => {
       current = false;
     };
-  }, [userId, canIap, plansAttempt]);
+  }, [userId, canIap, plansAttempt, isCurrent]);
 
   if (userId === undefined)
     return <p className="px-5 py-16 text-center text-muted-foreground">Loading…</p>;
@@ -243,31 +268,34 @@ export function NativeSubscription() {
     entitlement,
   });
 
-  async function afterStoreChange(note: string) {
+  async function afterStoreChange(action: "purchase" | "restore") {
     try {
-      const next = await syncMyStoreEntitlement();
-      if ("error" in next) {
-        // Keep showing the plan (e.g. a throttled sync); re-read status without syncing.
-        setMessage(next.error);
-        setStatus(await getEntitlementStatus());
-        return;
-      }
+      const result = await confirmStoreChange(
+        action,
+        () => syncMyStoreEntitlement(),
+        stillSignedIn,
+      );
+      if (!result || !isCurrent()) return;
+      const next = "error" in result.status ? await getEntitlementStatus() : result.status;
+      if (!(await stillSignedIn())) return;
+      setMessage(result.message);
       setStatus(next);
-      setMessage(note);
       void queryClient.invalidateQueries({ queryKey: ["subscription-state"] });
     } catch {
+      if (!isCurrent()) return;
       setMessage("Couldn't confirm with the App Store yet. Tap Restore purchases in a minute.");
     }
   }
 
   async function onBuy(plan: AppStorePlan) {
     const pkg = packages[plan];
-    if (!pkg || busy || !userId || storeUser !== userId) return;
+    if (!pkg || busy || !userId || storeUser !== userId || !isCurrent()) return;
     setBusy("purchase");
     setMessage(null);
     try {
       // Double-billing guard: re-check right before opening the App Store sheet.
       const latest = await getEntitlementStatus();
+      if (!(await stillSignedIn())) return;
       if (
         !("entitlement" in latest) ||
         !latest.iapReady ||
@@ -285,30 +313,35 @@ export function NativeSubscription() {
         return;
       }
       await identify(userId); // no-op when already this user; never buy as someone else
+      if (!(await stillSignedIn())) return;
       const result = await purchase(pkg);
-      if (result === "cancelled") return;
-      await afterStoreChange("Thank you — RestPilot Premium is active.");
+      if (result === "cancelled" || !(await stillSignedIn())) return;
+      await afterStoreChange("purchase");
     } catch {
+      if (!isCurrent()) return;
       setMessage(
-        "The purchase didn't complete. You have not been charged by RestPilot for this attempt.",
+        "We couldn't confirm the purchase. Check your App Store subscriptions before trying again.",
       );
     } finally {
-      setBusy(null);
+      if (isCurrent()) setBusy(null);
     }
   }
 
   async function onRestore() {
-    if (busy || !userId || storeUser !== userId) return;
+    if (busy || !userId || storeUser !== userId || !isCurrent()) return;
     setBusy("restore");
     setMessage(null);
     try {
       await identify(userId);
+      if (!(await stillSignedIn())) return;
       await restore();
-      await afterStoreChange("Purchases restored.");
+      if (!(await stillSignedIn())) return;
+      await afterStoreChange("restore");
     } catch {
+      if (!isCurrent()) return;
       setMessage("Restore didn't complete. Check your connection and try again.");
     } finally {
-      setBusy(null);
+      if (isCurrent()) setBusy(null);
     }
   }
 
@@ -368,7 +401,10 @@ export function NativeSubscription() {
 
       {decision.view === "billing_issue" && (
         <>
-          <section role="alert" className="rounded-2xl border border-destructive/40 bg-destructive/10 p-5 text-sm">
+          <section
+            role="alert"
+            className="rounded-2xl border border-destructive/40 bg-destructive/10 p-5 text-sm"
+          >
             <p className="font-semibold">Payment problem with your RestPilot web subscription</p>
             <p className="mt-1 text-muted-foreground">
               It can still renew once the payment is fixed, so a second subscription can&apos;t be

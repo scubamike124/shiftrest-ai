@@ -1,3 +1,4 @@
+import type { BudgetHold } from "@/lib/ai/log.server";
 import { createFileRoute } from "@tanstack/react-router";
 
 const SYSTEM = `You are RestPilot AI's recovery analyst. Evaluate whether a shift worker should accept a proposed extra shift, weighing it against their current week and recovery state.
@@ -25,6 +26,8 @@ export const Route = createFileRoute("/api/swap")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const hold: BudgetHold = { units: 1800 };
+        const startedAt = Date.now();
         try {
           const { requireUser } = await import("@/lib/api/auth.server");
           const auth = await requireUser(request);
@@ -45,12 +48,12 @@ export const Route = createFileRoute("/api/swap")({
 
           {
             const { requireAIBudget } = await import("@/lib/ai/log.server");
-            const overBudget = await requireAIBudget(auth.userId);
+            const overBudget = await requireAIBudget(auth.userId, undefined, hold);
             if (overBudget) return overBudget;
           }
 
           const { context } = (await request.json()) as { context?: string };
-          if (!context) {
+          if (!context || typeof context !== "string") {
             return new Response(JSON.stringify({ error: "context required" }), {
               status: 400,
               headers: { "Content-Type": "application/json" },
@@ -102,27 +105,55 @@ export const Route = createFileRoute("/api/swap")({
             choices?: { message?: { content?: string } }[];
             usage?: { prompt_tokens?: number; completion_tokens?: number };
           };
-          const raw = data.choices?.[0]?.message?.content?.trim() ?? "{}";
-          {
-            // Accrue against the daily cap (provider usage, else estimate).
-            const { recordAIUsage, estimateTextTokens } = await import("@/lib/ai/log.server");
-            await recordAIUsage(auth.userId, {
-              intent: "swap",
-              model: "google/gemini-3-flash-preview",
-              promptTokens:
-                data.usage?.prompt_tokens ?? estimateTextTokens(SYSTEM.length + context.length),
-              completionTokens: data.usage?.completion_tokens ?? estimateTextTokens(raw.length),
-            });
-          }
+          const content = data?.choices?.[0]?.message?.content;
+          const raw = typeof content === "string" ? content.trim() : "";
           const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
           let parsed: unknown;
           try {
             parsed = JSON.parse(cleaned);
+            const swap = parsed as Record<string, unknown>;
+            if (
+              typeof swap.verdict !== "string" ||
+              !["take_it", "take_with_caveats", "skip_it"].includes(swap.verdict) ||
+              typeof swap.cost !== "string" ||
+              !["low", "medium", "high"].includes(swap.cost) ||
+              typeof swap.summary !== "string" ||
+              !swap.summary.trim() ||
+              !Array.isArray(swap.risks) ||
+              !swap.risks.every((risk) => typeof risk === "string") ||
+              !Array.isArray(swap.naps) ||
+              !swap.naps.every(
+                (nap) =>
+                  typeof nap?.time === "string" &&
+                  Number.isFinite(nap.duration_min) &&
+                  typeof nap.why === "string",
+              ) ||
+              (swap.verdict_label != null && typeof swap.verdict_label !== "string") ||
+              (swap.cost_reason != null && typeof swap.cost_reason !== "string")
+            )
+              throw new Error("Invalid swap response");
           } catch {
             return new Response(JSON.stringify({ error: "Bad AI response" }), {
               status: 502,
               headers: { "Content-Type": "application/json" },
             });
+          }
+          {
+            // Accrue against the daily cap (provider usage, else estimate).
+            const { recordAIUsage, estimateTextTokens } = await import("@/lib/ai/log.server");
+            await recordAIUsage(
+              auth.userId,
+              {
+                startedAt,
+                intent: "swap",
+                model: "google/gemini-3-flash-preview",
+                promptTokens:
+                  data.usage?.prompt_tokens ?? estimateTextTokens(SYSTEM.length + context.length),
+                completionTokens: data.usage?.completion_tokens ?? estimateTextTokens(raw.length),
+              },
+              undefined,
+              hold,
+            );
           }
           return Response.json(parsed);
         } catch (e) {
@@ -137,6 +168,8 @@ export const Route = createFileRoute("/api/swap")({
             JSON.stringify({ error: e instanceof Error ? e.message : "Unknown" }),
             { status: 500, headers: { "Content-Type": "application/json" } },
           );
+        } finally {
+          await hold.release?.();
         }
       },
     },

@@ -27,7 +27,7 @@ import {
   loadAssistantProfile,
   DEFAULT_ASSISTANT_PROFILE,
 } from "@/lib/ai/context.server";
-import { requireAIBudget, logAIRequest, estimateTextTokens } from "@/lib/ai/log.server";
+import { type BudgetHold, requireAIBudget, logAIRequest, estimateTextTokens } from "@/lib/ai/log.server";
 import { providerFailureResponse } from "@/lib/ai/refusal";
 import { extractAndStoreMemories } from "@/lib/ai/memory-extractor.server";
 import { notifyOwnerAsync } from "@/lib/ops/alert.server";
@@ -396,7 +396,11 @@ export const Route = createFileRoute("/api/ai")({
         void voiceProfile?.catch(() => {});
 
         // Budget gate
-        const budgetRefusal = await requireAIBudget(userId, admin);
+        // Reserve against concurrent automatic cards before contacting the provider.
+        // Settle using actual usage. Speech delivery runs in a separate stream.
+        const hold: BudgetHold = { units: body.intent === "coach" ? 2200 : 1800 };
+        let streaming = false;
+        const budgetRefusal = await requireAIBudget(userId, admin, hold);
         if (budgetRefusal) return budgetRefusal;
 
         try {
@@ -461,6 +465,7 @@ export const Route = createFileRoute("/api/ai")({
             const userTurn = lastUser?.content ?? "";
             const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 
+            streaming = true;
             const pump = (async () => {
               const reader = upstream.body!.getReader();
               const writer = writable.getWriter();
@@ -539,11 +544,12 @@ export const Route = createFileRoute("/api/ai")({
                       completion_tokens: reported ? usage!.c : estimateTextTokens(assistant.length),
                       latency_ms: Date.now() - started,
                       status: completed ? "ok" : "partial",
-                    });
+                    }, hold);
                   } catch (e) {
                     console.error("coach usage log failed", e);
                   }
                 }
+                await hold.release?.();
                 if (completed && userId) {
                   try {
                     // Re-check: a revoke during the stream stops this extra
@@ -617,16 +623,17 @@ export const Route = createFileRoute("/api/ai")({
               ],
             });
 
+            if (!result.text.trim()) return jsonError(502, "AI returned an empty script");
             if (userId) {
               await logAIRequest(admin, {
                 user_id: userId,
                 intent: "brief",
                 model: DEFAULT_CHAT_MODEL,
-                prompt_tokens: result.promptTokens,
-                completion_tokens: result.completionTokens,
+                prompt_tokens: result.promptTokens || estimateTextTokens(briefSystem.length + body.plan.length),
+                completion_tokens: result.completionTokens || estimateTextTokens(result.text.length),
                 latency_ms: Date.now() - started,
                 status: "ok",
-              });
+              }, hold);
             }
             return Response.json({ script: result.text });
           }
@@ -768,25 +775,30 @@ export const Route = createFileRoute("/api/ai")({
                 { role: "user", content: userPayload },
               ],
             });
-            if (userId) {
-              await logAIRequest(admin, {
-                user_id: userId,
-                intent: body.intent,
-                model: DEFAULT_CHAT_MODEL,
-                prompt_tokens: result.promptTokens,
-                completion_tokens: result.completionTokens,
-                latency_ms: Date.now() - started,
-                status: "ok",
-              });
-            }
             // Parse defensively — strip code fences if the model wrapped them.
             const raw = result.text.trim().replace(/^```(?:json)?\n?|\n?```$/g, "");
             let parsed: Record<string, unknown>;
             try {
               parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.keys(parsed).length)
+                return jsonError(502, "AI returned malformed JSON");
             } catch {
               return jsonError(502, "AI returned malformed JSON");
             }
+
+            // Discard unusable automatic cards before persisting or settling.
+            const field = (key: string) => typeof parsed[key] === "string" && parsed[key].trim().length > 0;
+            if (
+              (body.intent === "right_now" &&
+                (!field("action") || !field("why") || !field("ctaLabel") ||
+                  !["now", "soon", "later"].includes(String(parsed.urgency)) ||
+                  !["/plan", "/events", "/coach", "/dashboard"].includes(String(parsed.ctaRoute)))) ||
+              (body.intent === "daily_review" &&
+                (!field("headline") || !field("tomorrowFocus") ||
+                  !Array.isArray(parsed.wins) || !Array.isArray(parsed.drains))) ||
+              (body.intent === "tomorrow_preview" &&
+                (!field("headline") || !field("summary") || !Array.isArray(parsed.blocks)))
+            ) return jsonError(502, "AI returned an incomplete card");
 
             // Smart-alarm safety net: if the model returned the exact target
             // time (or an out-of-window time) when windowMin > 0, snap to the
@@ -847,6 +859,17 @@ export const Route = createFileRoute("/api/ai")({
                 patternId,
               });
             }
+            if (userId) {
+              await logAIRequest(admin, {
+                user_id: userId,
+                intent: body.intent,
+                model: DEFAULT_CHAT_MODEL,
+                prompt_tokens: result.promptTokens || estimateTextTokens(system.length + timeDirective.length + intentSystem.length + IMPACT_CONTRACT.length + userPayload.length),
+                completion_tokens: result.completionTokens || estimateTextTokens(result.text.length),
+                latency_ms: Date.now() - started,
+                status: "ok",
+              }, hold);
+            }
             return Response.json({ ...parsed, recommendationId });
           }
 
@@ -901,13 +924,15 @@ export const Route = createFileRoute("/api/ai")({
               latency_ms: Date.now() - started,
               status: "error",
               error: msg,
-            });
+            }, hold);
           }
           // Provider rate limit / credits / auth / outage: a retryable 503 (or
           // 502 for a request the provider rejected) with its own code, so the
           // client says "the AI service is busy" and never "your limit".
           if (upstreamFailure) return providerFailureResponse(status);
           return jsonError(status, msg, "ai_internal_error");
+        } finally {
+          if (!streaming) await hold.release?.();
         }
       },
     },

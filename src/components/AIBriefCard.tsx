@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDashboardCard, type DashboardAccess } from "@/lib/dashboard-ai";
 import { SafetyNote } from "@/components/legal/SafetyNote";
-import { useQuery } from "@tanstack/react-query";
 import {
   Sun,
   Coffee,
@@ -44,10 +43,10 @@ const REC_ICONS: Record<Recommendation["kind"], typeof Sun> = {
   recovery: Sparkles,
 };
 
-async function fetchBrief(context: string): Promise<AIBrief> {
+async function fetchBrief(context: string, userId: string): Promise<AIBrief> {
   const { data: sessionData } = await supabase.auth.getSession();
   const token = sessionData.session?.access_token;
-  if (!token) throw new Error("Sign in to load your brief");
+  if (!token || sessionData.session?.user.id !== userId) throw new Error("Sign in to load your brief");
   const resp = await aiFetchBackground("/api/insights", {
     method: "POST",
     headers: {
@@ -66,40 +65,31 @@ async function fetchBrief(context: string): Promise<AIBrief> {
 }
 
 export function AIBriefCard({
+  userId,
+  scheduleKey,
+  access,
+  hasSession,
   insights,
   recommendations = [],
   includesAppleHealth = false,
 }: {
+  userId: string | null;
+  scheduleKey: string;
+  access: DashboardAccess;
+  hasSession: boolean;
   insights: Insights;
   recommendations?: Recommendation[];
   /** Fatigue and recovery below include Apple Health measurements (on this phone only). */
   includesAppleHealth?: boolean;
 }) {
   const context = insights.contextString;
-  const [hasSession, setHasSession] = useState<boolean | null>(null);
-  useEffect(() => {
-    let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (mounted) setHasSession(!!data.session);
-    });
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
-      setHasSession(!!session);
-    });
-    return () => {
-      mounted = false;
-      sub.subscription.unsubscribe();
-    };
-  }, []);
-  // Cache by context string so the AI cost is paid once per day shape.
-  const queryKey = useMemo(() => ["ai-brief", context], [context]);
-
-  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey,
-    queryFn: () => fetchBrief(context),
-    staleTime: 1000 * 60 * 60 * 4, // 4 hours
-    retry: 1,
-    enabled: !!context && hasSession === true,
-  });
+  const { data, isLoading, isError, error, refresh, isFetching } = useDashboardCard(
+    "insights",
+    context ? userId : null,
+    (id) => fetchBrief(context, id),
+    scheduleKey,
+    access,
+  );
 
   const fatigueColor =
     insights.fatigueToday.band === "extreme"
@@ -131,8 +121,8 @@ export function AIBriefCard({
           </p>
         </div>
         <button
-          onClick={() => refetch()}
-          disabled={isFetching}
+          onClick={refresh}
+          disabled={!userId || isFetching}
           aria-label="Refresh brief"
           className="flex h-7 w-7 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground active:scale-95 disabled:opacity-50 hit-area"
         >

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useDashboardCard, type DashboardAccess } from "@/lib/dashboard-ai";
 import { CalendarClock, RefreshCw, Sparkles, Moon, Sun, Coffee, Bed, Car, Heart, Bell } from "lucide-react";
-import { aiTomorrowPreview, type TomorrowPreviewResponse, type TomorrowPreviewBlock } from "@/lib/ai-client";
+import { aiTomorrowPreview, type TomorrowPreviewBlock } from "@/lib/ai-client";
 import { FeedbackChips } from "./FeedbackChips";
 import { ConfidenceBadge, RecommendationActions, WhyButton } from "./ai/trust";
 
@@ -14,67 +14,28 @@ const KIND_ICON: Record<TomorrowPreviewBlock["kind"], typeof Bed> = {
   recovery: Heart,
 };
 
-const CACHE_KEY = "rp_tomorrow_v1";
-const TTL_MIN = 180;
-
-type Cached = { at: number; ctxHash: string; data: TomorrowPreviewResponse };
-
-function readCache(ctx: string): TomorrowPreviewResponse | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const c = JSON.parse(raw) as Cached;
-    if (c.ctxHash !== ctx.slice(0, 200)) return null;
-    if (Date.now() - c.at > TTL_MIN * 60_000) return null;
-    return c.data;
-  } catch {
-    return null;
-  }
-}
-function writeCache(ctx: string, data: TomorrowPreviewResponse) {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), ctxHash: ctx.slice(0, 200), data } satisfies Cached));
-  } catch { /* ignore */ }
-}
-
 export function TomorrowPreviewCard({
+  userId,
+  scheduleKey,
+  access,
   signedIn,
   context,
   enabled = true,
 }: {
+  userId: string | null;
+  scheduleKey: string;
+  access: DashboardAccess;
   signedIn: boolean;
   context: string;
   enabled?: boolean;
 }) {
-  const [data, setData] = useState<TomorrowPreviewResponse | null>(() => readCache(context));
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function load(force = false) {
-    if (!signedIn || !enabled) return;
-    if (!force) {
-      const cached = readCache(context);
-      if (cached) { setData(cached); return; }
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await aiTomorrowPreview({ context });
-      setData(res);
-      writeCache(context, res);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't load tomorrow's plan.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (signedIn && enabled && !data) load(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, enabled]);
+  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+    "tomorrow_preview",
+    signedIn && enabled ? userId : null,
+    (id) => aiTomorrowPreview({ context, expectedUserId: id }),
+    scheduleKey,
+    access,
+  );
 
   if (!signedIn || !enabled) return null;
 
@@ -90,7 +51,7 @@ export function TomorrowPreviewCard({
           </p>
         </div>
         <button
-          onClick={() => load(true)}
+          onClick={refresh}
           disabled={loading}
           aria-label="Refresh tomorrow"
           className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary/60 text-muted-foreground transition hover:text-foreground disabled:opacity-50 hit-area"
@@ -109,9 +70,9 @@ export function TomorrowPreviewCard({
 
       {error && !data && (
         <div className="mt-4 text-sm text-muted-foreground">
-          <p>{error}</p>
+          <p>{error.message}</p>
           <button
-            onClick={() => load(true)}
+            onClick={refresh}
             className="hit-area mt-2 text-sm font-semibold text-primary"
           >
             Try again
