@@ -1,6 +1,11 @@
--- Review only. Apply once after 0007, before enabling the direct Apple provider.
--- Keep the current backend-only tables, session status reader and live allowance rules.
-begin;
+-- Drizzle supplies the transaction. Stop on any pre-existing live entitlement.
+lock table public.store_entitlements, public.store_webhook_events in access exclusive mode;
+do $precondition$
+begin
+  if exists (select 1 from public.store_entitlements where environment = 'live') then
+    raise exception 'Review existing live Apple ownership before switching writers';
+  end if;
+end $precondition$;
 alter table public.store_entitlements
   drop constraint store_entitlements_provider_check,
   add constraint store_entitlements_provider_check check (provider in ('revenuecat','storekit2')),
@@ -63,4 +68,5 @@ begin
 end $$;
 revoke all on function public.apply_verified_apple_status(uuid,text,jsonb,uuid) from public,anon,authenticated;
 grant execute on function public.apply_verified_apple_status(uuid,text,jsonb,uuid) to service_role;
-commit;
+
+notify pgrst, 'reload schema';

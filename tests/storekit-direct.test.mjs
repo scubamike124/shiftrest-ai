@@ -200,7 +200,7 @@ test("grace is bounded and billing retry, expiry, revocation and upgrade do not 
     false,
   );
 });
-test("pending migration isolates owners, deduplicates and orders updates, refuses browser writes and honors revocation", (t) => {
+test("tracked migration isolates owners, deduplicates and orders updates, refuses browser writes and honors revocation", (t) => {
   const db = startMigratedDatabase();
   if (db.skip) return t.skip(db.skip);
   t.after(() => db.stop());
@@ -208,13 +208,22 @@ test("pending migration isolates owners, deduplicates and orders updates, refuse
     "drizzle/migrations/0002_store_entitlements.sql",
     "drizzle/migrations/0003_retire_store_entitlements.sql",
     "drizzle/migrations/0007_store_server_sync.sql",
-    "supabase/pending-migrations/20261222010000_storekit2.sql",
+    "drizzle/migrations/0008_apply_pending_0006_0007.sql",
   ]) {
     db.sql(fs.readFileSync(f, "utf8"));
   }
   db.sql(
     `insert into auth.users(id,email) values ('${user}','apple@example.invalid'),('${other}','other@example.invalid')`,
   );
+  const migrate = "begin;\n" + fs.readFileSync("drizzle/migrations/0009_storekit2.sql", "utf8") + "\ncommit;";
+  db.sql(`insert into public.store_entitlements(user_id,environment,snapshot_at) values ('${user}','live',now())`);
+  assert.throws(() => db.sql(migrate), /Review existing live Apple ownership/);
+  assert.equal(
+    db.json("select has_function_privilege('service_role','public.apply_store_entitlement(jsonb)','execute') as ok")[0].ok,
+    true,
+  );
+  db.sql(`delete from public.store_entitlements where user_id='${user}'`);
+  db.sql(migrate);
   const apply = (who, time, active, id = randomUUID()) =>
     `select public.apply_verified_apple_status('${who}','789','${JSON.stringify({ ...apple.snapshot(tx, renewal, 1, now), snapshot_at: new Date(time).toISOString(), active })}','${id}') as ok`;
   const write = (...args) => db.json(apply(...args))[0].ok;

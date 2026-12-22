@@ -64,6 +64,13 @@
       "when": 1797898576078,
       "tag": "0008_apply_pending_0006_0007",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797904800000,
+      "tag": "0009_storekit2",
+      "breakpoints": true
     }
   ]
 }
