@@ -234,3 +234,9 @@ test('sandbox purchases are stored only while IAP_HONOR_SANDBOX=true (otherwise 
     assert.equal(sandbox.snapshot_at, new Date(REQUEST_MS).toISOString(), 'still ordered, so it also clears older rows');
   }
 });
+
+test('missing subscriptions and ambiguous environments cannot write live or clearing snapshots', () => {
+  for (const subscriptions of [null, [], ...[undefined, null, 'true', 0].map(is_sandbox => ({restpilot_monthly: sub({is_sandbox})}))]) {
+    assert.throws(() => rc.snapshotsFromSubscriber(USER, subscriber(subscriptions)));
+  }
+});

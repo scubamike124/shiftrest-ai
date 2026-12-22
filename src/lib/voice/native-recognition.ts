@@ -97,11 +97,12 @@ export class LocalMic {
       if (this.turn === t) this.cancel("error");
     }, 60000);
     try {
-      const { available, retry } = await this.call<{ available: boolean; retry?: boolean }>(
+      const { available, retry, denied } = await this.call<{ available: boolean; retry?: boolean; denied?: boolean }>(
         "prepare",
-        { locale },
+        { id: t.id, locale },
       );
       if (!this.valid(t)) return;
+      if (denied) return this.cancel("denied");
       if (retry) return this.cancel("error");
       if (!available) {
         this.cancel();

@@ -86,7 +86,8 @@ export function snapshotsFromSubscriber(userId: string, body: unknown): StoreSna
   }
   const snapshotAt = new Date(requestMs).toISOString();
   const subscriber = body.subscriber;
-  const subscriptions = isObject(subscriber.subscriptions) ? subscriber.subscriptions : {};
+  if (!isObject(subscriber.subscriptions)) throw new Error("Malformed subscription list");
+  const subscriptions = subscriber.subscriptions;
   const managementUrl = safeManagementUrl(subscriber.management_url);
 
   const out: StoreSnapshot[] = [];
@@ -95,7 +96,8 @@ export function snapshotsFromSubscriber(userId: string, body: unknown): StoreSna
     for (const [productId, sub] of Object.entries(subscriptions)) {
       if (!isObject(sub) || planForProduct(productId) === null) continue;
       if (sub.store !== "app_store") continue;
-      if ((sub.is_sandbox === true) !== (environment === "sandbox")) continue;
+      if (typeof sub.is_sandbox !== "boolean") throw new Error("Unknown subscription environment");
+      if (sub.is_sandbox !== (environment === "sandbox")) continue;
       if (sub.refunded_at) continue;
       const expires = isoOrNull(sub.expires_date);
       if (!expires) continue;

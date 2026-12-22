@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { LocalMic, type Recognizer } from "../src/lib/voice/native-recognition";
 
-function setup() {
+function setup(denied = false) {
   let time = 1,
     permission = true,
     available = true,
@@ -11,7 +11,7 @@ function setup() {
     replies: string[] = [];
   const call = async (method: string) => {
     events.push(method);
-    if (method === "prepare") return { available };
+    if (method === "prepare") return { available, denied };
     if (method === "poll")
       return { partial, frames: Array.from({ length: 10 }, () => ({ ms: 10, rms })) };
     if (method === "finish") return { text: "Final message" };
@@ -57,7 +57,7 @@ test("local tap submits one final transcript and no WAV", async () => {
   expect(s.events).toEqual(["prepare", "begin", "finish"]);
   expect(s.replies).toEqual(["Final message"]);
 });
-test("denial before recording keeps the original web path available", async () => {
+test("unavailable recognizer before recording keeps the original web path available", async () => {
   const s = setup();
   s.unavailable();
   expect(await s.start()).toBe("fallback");
@@ -128,4 +128,12 @@ test("a system prompt that requires another tap cannot silently switch to cloud 
   ).toBeUndefined();
   expect(mic.state).toBe("error");
   expect(calls).toEqual(["prepare", "discard"]);
+});
+
+test("denying native permission never starts capture or selects web upload", async () => {
+  const s = setup(true);
+  s.unavailable();
+  expect(await s.start()).toBeUndefined();
+  expect(s.mic.state).toBe("denied");
+  expect(s.events).toEqual(["prepare", "discard"]);
 });

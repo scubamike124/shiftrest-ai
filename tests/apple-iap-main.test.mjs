@@ -219,6 +219,7 @@ function bridge({ key = 'appl_TestPublicKey123', platform = 'ios', plugin = true
     async nativePromise(p, method, opts) {
       calls.push([p, method, opts]);
       if (fail?.[method]) throw fail[method];
+      if (method === 'getAppUserID') return { appUserID: calls.findLast(c => ['configure','logIn'].includes(c[1]))?.[2].appUserID };
       if (method === 'isConfigured') return { isConfigured: calls.some((c) => c[1] === 'configure') };
       if (method === 'getOfferings') return { current: { availablePackages: [
         { identifier: '$rc_monthly', product: { identifier: 'restpilot_monthly', priceString: '$7.99', introPrice: { price: 0 } } },
@@ -254,7 +255,7 @@ test('purchase: identify as the signed-in user, load Monthly and Annual, buy; a 
   const pkgs = await mod.loadPackages();
   assert.deepEqual(Object.keys(pkgs).sort(), ['annual', 'monthly']);
   assert.equal(await mod.purchase(pkgs.annual), 'purchased');
-  assert.deepEqual(calls.map((c) => c[1]), ['isConfigured', 'configure', 'getOfferings', 'purchasePackage']);
+  assert.deepEqual(calls.map((c) => c[1]), ['isConfigured', 'configure', 'getAppUserID', 'getOfferings', 'purchasePackage']);
   assert.deepEqual(calls[1][2], { apiKey: 'appl_TestPublicKey123', appUserID: USER });
   const cancelled = bridge({ fail: { purchasePackage: { code: '1', userCancelled: true } } });
   assert.equal(await cancelled.mod.purchase(pkgs.monthly), 'cancelled');
@@ -266,7 +267,7 @@ test('purchase: switching RestPilot accounts logs the App Store SDK into the new
   const { mod, calls } = bridge();
   await mod.identify(USER);
   await mod.identify('22222222-2222-4222-8222-222222222222');
-  assert.deepEqual(calls.at(-1), ['Purchases', 'logIn', { appUserID: '22222222-2222-4222-8222-222222222222' }]);
+  assert.deepEqual(calls.at(-2), ['Purchases', 'logIn', { appUserID: '22222222-2222-4222-8222-222222222222' }]);
 });
 
 test('restore: calls restorePurchases; the screen then asks the server to sync (user from the session only)', async () => {
@@ -506,4 +507,14 @@ test('backend store adapter applies snapshots via RPC and records webhook IDs id
   assert.equal(await deps.applySnapshot(snapshot), true);
   await deps.markProcessed('evt', 'RENEWAL');
   assert.equal(await deps.isProcessed('evt'), true);
+});
+
+test('identity checks reject invalid IDs and detect a changed SDK account before reuse', async () => {
+  const { mod, calls } = bridge();
+  await assert.rejects(mod.identify('invalid'), /Invalid/);
+  assert.equal(calls.length, 0);
+  await mod.identify(USER);
+  calls.push(['Purchases','logIn',{appUserID:'other'}]);
+  await assert.rejects(mod.identify(USER), /mismatch/);
+  assert.equal(calls.at(-1)[1], 'getAppUserID');
 });

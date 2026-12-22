@@ -16,7 +16,7 @@
 import { isNativeApp } from "@/lib/native-app";
 import { revenueCatIosKey } from "@/lib/billing-flags";
 import type { Surface } from "./paywall-policy";
-import { packagesByPlan, type AppStorePlan, type RevenueCatPackage } from "./revenuecat";
+import { isAppUserId, packagesByPlan, type AppStorePlan, type RevenueCatPackage } from "./revenuecat";
 
 type NativeBridge = {
   nativePromise?: (plugin: string, method: string, options?: unknown) => Promise<unknown>;
@@ -78,7 +78,15 @@ let identifyQueue: Promise<void> = Promise.resolve();
  *  wins, and a caller awaiting identify(x) resumes only once the SDK is x. */
 export function identify(userId: string): Promise<void> {
   const run = identifyQueue.then(async () => {
-    if (configuredFor === userId) return;
+    if (!isAppUserId(userId)) throw new Error("Invalid app user id");
+    const verify = async () => {
+      const identity = await call<{ appUserID?: unknown }>("getAppUserID");
+      if (identity?.appUserID !== userId) {
+        configuredFor = null;
+        throw new Error("Store account mismatch");
+      }
+    };
+    if (configuredFor === userId) return verify();
     // The native SDK outlives page reloads; configure once, then switch users.
     const state =
       configuredFor === null
@@ -89,6 +97,7 @@ export function identify(userId: string): Promise<void> {
     } else {
       await call("configure", { apiKey: sdkKey(), appUserID: userId });
     }
+    await verify();
     configuredFor = userId;
   });
   identifyQueue = run.catch(() => undefined);
