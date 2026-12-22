@@ -286,6 +286,7 @@ function CompanionPage() {
     stop: micStop,
     cancel: micCancel,
     getState: micGetState,
+    nativeListening,
     error: micError,
     release: micRelease,
   } = useCompanionMic(
@@ -718,6 +719,7 @@ function CompanionPage() {
           micBusy: ["requesting", "listening", "encoding"].includes(micApiRef.current.getState()),
         }),
       // If the loop stops while the recorder is still opening, openCapture closes it again.
+      nativeListening,
       listen: () => {
         captureGenRef.current = pttGenRef.current;
         return openCapture(loopRef.current!, micApiRef.current, (blob, meta) =>

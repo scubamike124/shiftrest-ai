@@ -38,11 +38,11 @@ function setup(denied = false) {
     unavailable: () => {
       available = false;
     },
-    frame: async (n: number, voice: boolean, words: string) => {
+    frame: async (n: number, voice: boolean, words: string, step = 100) => {
       rms = voice ? 0.05 : 0.001;
       partial = words;
       for (let i = 0; i < n; i++) {
-        time += 100;
+        time += step;
         await Bun.sleep(85);
       }
     },
@@ -101,7 +101,9 @@ test("late final after cancellation cannot reach a new conversation", async () =
   const replies: string[] = [];
   await mic.start(() => replies.push("old"), "en-US");
   const pending = mic.stop();
+  expect(mic.capturePending).toBe(true);
   mic.cancel();
+  expect(mic.capturePending).toBe(false);
   await mic.start(() => replies.push("new"), "en-US");
   finish({ text: "old" });
   await pending;
@@ -136,4 +138,24 @@ test("denying native permission never starts capture or selects web upload", asy
   expect(await s.start()).toBeUndefined();
   expect(s.mic.state).toBe("denied");
   expect(s.events).toEqual(["prepare", "discard"]);
+});
+
+test("quiet partials get a full pause after revisions without the no-speech wait", async () => {
+  const s = setup();
+  await s.start();
+  await s.frame(4, false, "quiet", 500);
+  await s.frame(4, false, "quiet voice", 500);
+  expect(s.mic.state).toBe("listening");
+  await s.frame(2, false, "quiet voice", 500);
+  expect(s.replies).toEqual(["Final message"]);
+});
+
+test("a continuous utterance crosses 16 seconds without discard", async () => {
+  const s = setup();
+  await s.start();
+  for (let i = 0; i < 18; i++) await s.frame(1, true, "word " + i, 1000);
+  expect(s.mic.state).toBe("listening");
+  await s.mic.stop();
+  expect(s.replies).toEqual(["Final message"]);
+  expect(s.events).not.toContain("discard");
 });

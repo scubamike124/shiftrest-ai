@@ -24,6 +24,7 @@ export function useCompanionMic(web: ReturnType<typeof useMicRecorder>, allowed:
     level: view?.level ?? web.level,
     reserved: view ? view.state === "listening" : web.reserved,
     getState,
+    nativeListening: () => native.current?.capturePending === true,
     async start(cb: NonNullable<Parameters<typeof web.start>[0]>) {
       if (["requesting", "listening", "encoding"].includes(getState())) return;
       const bridge = appleSpeech();

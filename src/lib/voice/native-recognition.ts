@@ -30,6 +30,8 @@ export function appleSpeech(): Recognizer | null {
     cap.nativePromise(plugin, method, options) as Promise<T>;
 }
 
+// Leave time for Apple finalization before the native 58s safety stop.
+const captureLimitMs = 55000;
 type Capture = {
   id: string;
   endpoint: Endpointer;
@@ -43,6 +45,9 @@ type Frame = { rms: number; ms: number };
 export class LocalMic {
   private turn?: Capture;
   state: MicState = "idle";
+  get capturePending() {
+    return this.state === "listening" || this.state === "encoding";
+  }
   constructor(
     private call: Recognizer,
     private allowed: () => boolean,
@@ -86,7 +91,7 @@ export class LocalMic {
           silenceMs: 2200,
           threshold: 0.012,
           noSpeechMs: 10000,
-          maxMs: 15000,
+          maxMs: captureLimitMs,
         },
         this.now(),
       ),
@@ -120,14 +125,14 @@ export class LocalMic {
       clearTimeout(t.watchdog);
       t.watchdog = setTimeout(() => {
         if (this.turn === t) this.cancel("error");
-      }, 17000);
+      }, captureLimitMs + 4000);
       t.endpoint = new Endpointer(
         {
           ...ENDPOINT_DEFAULTS,
           silenceMs: 2200,
           threshold: 0.012,
           noSpeechMs: 10000,
-          maxMs: 15000,
+          maxMs: captureLimitMs,
         },
         this.now(),
       );
@@ -160,10 +165,19 @@ export class LocalMic {
         level = Math.max(level, rms);
         end = t.endpoint.push(rms, now, ms).end;
       }
+      // A transcript below the RMS threshold is still evidence of speech.
+      // Require the full pause window after every revision and fresh frames.
+      if (
+        !t.endpoint.hasVoice &&
+        frames.length &&
+        partial.trim() &&
+        now - t.lastUpdate >= 2200
+      )
+        return await this.stop("silence");
       if (end === "max_length") return this.cancel("error");
       if (end === "no_speech" && !partial) return await this.stop("no_speech");
       // A recently revised transcript can mean quiet speech below the RMS floor.
-      if (end && now - t.lastUpdate >= t.endpoint.windowMs()) return await this.stop("silence");
+      if (end === "silence" && now - t.lastUpdate >= t.endpoint.windowMs()) return await this.stop("silence");
       this.change("listening", Math.min(1, level * 6));
       this.schedule(t);
     } catch {
@@ -176,7 +190,7 @@ export class LocalMic {
     clearTimeout(t.poll);
     this.change("encoding");
     const stopped = this.now();
-    const end = t.endpoint.hasVoice ? t.endpoint.lastVoiceAt : stopped;
+    const end = t.endpoint.hasVoice ? t.endpoint.lastVoiceAt : t.lastUpdate || stopped;
     voiceTiming.beginTurn("tap", end);
     voiceTiming.annotate({ endReason: reason });
     voiceTiming.mark("recorder_stopped", stopped);

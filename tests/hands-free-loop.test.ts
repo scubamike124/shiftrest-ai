@@ -33,7 +33,7 @@ const OK: GateSnapshot = {
   micBusy: false,
 };
 
-function rig(initial: Partial<GateSnapshot> = {}, listenResult = true) {
+function rig(initial: Partial<GateSnapshot> = {}, listenResult = true, native = false) {
   let t = 0;
   let nextId = 1;
   const pending = new Map<number, { at: number; fn: () => void }>();
@@ -51,6 +51,7 @@ function rig(initial: Partial<GateSnapshot> = {}, listenResult = true) {
     },
     now: () => t,
     gate: () => evaluateGate(snap),
+    nativeListening: () => native,
     listen: () => {
       log.listens++;
       if (snap.speaking) log.listenWhileSpeaking++;
@@ -338,6 +339,15 @@ function fakeRecorder(openMs = 0) {
 }
 
 describe("listen watchdog and stale results", () => {
+  test("active native dictation outlives the web limit but stays bounded", async () => {
+    const r = rig({}, true, true);
+    r.loop.start();
+    r.loop.markListening();
+    await r.advance(59_999);
+    expect(r.log.stops).toEqual([]);
+    await r.advance(1);
+    expect(r.log.stops).toEqual(["error"]);
+  });
   test("a capture that never ends (dead audio graph) stops the loop with an error", async () => {
     const r = rig();
     r.loop.start();

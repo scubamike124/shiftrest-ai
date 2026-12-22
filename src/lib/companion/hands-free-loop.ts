@@ -121,6 +121,7 @@ export type HandsFreeDeps = {
   gate(): GateResult;
   /** Open the recorder (programmatically). Resolves true if it is now recording. */
   listen(): Promise<boolean>;
+  nativeListening?(): boolean;
   /** Called exactly once per session when it ends. The page cancels any open capture here. */
   onStop(reason: HandsFreeStopReason): void;
 };
@@ -315,7 +316,13 @@ export class HandsFreeLoop {
     this.clearListenWatchdog();
     this.listenTimer = this.deps.timers.set(() => {
       this.listenTimer = null;
-      if (this._phase === "listening") this.stop("error");
+      if (this._phase !== "listening") return;
+      // Extend only an active local speech session, never a stuck opener or web recorder.
+      if (!this.deps.nativeListening?.()) return this.stop("error");
+      this.listenTimer = this.deps.timers.set(() => {
+        this.listenTimer = null;
+        if (this._phase === "listening") this.stop("error");
+      }, 60_000 - HANDS_FREE_MAX_LISTEN_MS);
     }, HANDS_FREE_MAX_LISTEN_MS);
   }
 

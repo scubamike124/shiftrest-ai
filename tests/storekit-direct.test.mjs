@@ -216,7 +216,11 @@ test("pending migration isolates owners, deduplicates and orders updates, refuse
       () => db.sql("SET ROLE " + role + ";" + apply(user, now, true)),
       /permission denied/,
     );
-  assert.equal(write(user, now, true, event), true);
+  assert.throws(
+    () => db.sql("SET ROLE service_role; select public.apply_store_entitlement('{}'::jsonb)"),
+    /permission denied/,
+  );
+  db.sql("SET ROLE service_role;" + apply(user, now, true, event));
   assert.equal(active(), true);
   assert.equal(write(user, now + 10, false, event), false);
   assert.equal(active(), true);
