@@ -14,7 +14,7 @@ export const MIC_START_FAILED_MESSAGE = "Couldn't start the microphone. Tap to t
  * Passed to the stop callback: whether any voice was heard while recording, and
  * why the recording ended ("manual" = the user tapped stop).
  */
-export type MicStopMeta = { heardVoice: boolean; reason?: EndReason | "manual" };
+export type MicStopMeta = { localText?: string; heardVoice: boolean; reason?: EndReason | "manual" };
 
 type Options = {
   /** Upper bound of the quiet window that ends a recording (the window itself adapts, see endpointing.ts). */

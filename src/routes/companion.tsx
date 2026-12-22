@@ -26,6 +26,7 @@ import { fetchPrefs, savePrefs, type Prefs } from "@/lib/prefs";
 import { type OrbState } from "@/components/PilotOrb";
 import { PilotPortrait, type PortraitState } from "@/components/companion/PilotPortrait";
 import { avatarStateLabel } from "@/components/companion/Avatar";
+import { useCompanionMic } from "@/lib/voice/useCompanionMic";
 import { MIC_START_FAILED_MESSAGE, useMicRecorder, type MicStopMeta } from "@/lib/voice/useMicRecorder";
 import {
   HandsFreeLoop,
@@ -287,7 +288,10 @@ function CompanionPage() {
     getState: micGetState,
     error: micError,
     release: micRelease,
-  } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true });
+  } = useCompanionMic(
+    useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true }),
+    () => getAIConsentState().status === "granted" && document.visibilityState === "visible",
+  );
   const [transcribing, setTranscribing] = useState(false);
 
   // Voice engine — OpenAI Realtime over WebRTC. Replaces the legacy
@@ -648,6 +652,7 @@ function CompanionPage() {
     if (micState === "denied") {
       track({ event: "mic_permission_denied" });
     } else if (micState === "error") {
+      if (loopRef.current?.active) loopRef.current.stop("error");
       track({ event: "mic_error" });
       toast.error(micError ?? MIC_START_FAILED_MESSAGE, MIC_TOAST);
     }
@@ -801,6 +806,11 @@ function CompanionPage() {
     const gen = captureGenRef.current;
     if (gen !== pttGenRef.current) return; // the conversation was reset while recording
     voiceTiming.annotate({ kind: loop?.active ? "hands_free" : "tap" });
+    if (typeof meta.localText === "string") {
+      // Native capture has already released the audio session. Never upload it.
+      void transcribeAndSend(null, !!loop?.active, gen, meta.localText);
+      return;
+    }
     if (loop?.active) {
       // Hands-free: a capture with no voice is not worth a transcription call.
       if (!meta.heardVoice || !blob || blob.size < 2000) {
@@ -813,7 +823,7 @@ function CompanionPage() {
     void transcribeAndSend(blob, false, gen);
   }
 
-  async function transcribeAndSend(blob: Blob | null, inLoop = false, gen = pttGenRef.current) {
+  async function transcribeAndSend(blob: Blob | null, inLoop = false, gen = pttGenRef.current, localText?: string) {
     const loop = loopRef.current;
     const silence = () => {
       if (!inLoop) toast("I didn't hear anything. Tap the mic and try again.", MIC_TOAST);
@@ -822,7 +832,7 @@ function CompanionPage() {
     const failed = () => {
       if (inLoop && loop?.active) loop.stop("error");
     };
-    if (!blob || blob.size < 2000) {
+    if (localText === undefined && (!blob || blob.size < 2000)) {
       silence();
       return;
     }
@@ -831,36 +841,40 @@ function CompanionPage() {
     const stale = () => gen !== pttGenRef.current;
     // The mic can interrupt playback on iOS. Recover while STT runs, before
     // the first clip arrives, for both tap and hands-free turns.
-    resumeReplyOutput();
-    markVoice("stt_request_start");
+    if (localText !== undefined) resumeReplyOutput();
     try {
-      const form = new FormData();
-      form.append("file", blob, "voice.wav");
-      form.append("language", "en");
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (stale()) return;
-      const res = await aiFetch("/api/stt", {
-        method: "POST",
-        body: form,
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (stale()) return;
-      if (!res.ok) {
-        const refusal = await readAIRefusal(res);
+      let text = localText;
+      if (localText === undefined && blob) {
+        resumeReplyOutput();
+        markVoice("stt_request_start");
+        const form = new FormData();
+        form.append("file", blob, "voice.wav");
+        form.append("language", "en");
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
         if (stale()) return;
-        if (refusal) {
-          toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
-        } else {
-          toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
+        const res = await aiFetch("/api/stt", {
+          method: "POST",
+          body: form,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (stale()) return;
+        if (!res.ok) {
+          const refusal = await readAIRefusal(res);
+          if (stale()) return;
+          if (refusal) {
+            toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
+          } else {
+            toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
+          }
+          failed();
+          return;
         }
-        failed();
-        return;
+        text = ((await res.json()) as { text?: string }).text;
+        if (stale()) return;
+        markVoice("stt_response");
+        captureServerTiming("stt", res.headers); // page left or conversation reset
       }
-      const { text } = (await res.json()) as { text?: string };
-      if (stale()) return;
-      markVoice("stt_response");
-      captureServerTiming("stt", res.headers); // page left or conversation reset
       const heard = (text ?? "").trim();
       if (classifyCapture(true, heard) === "silence") {
         silence();
