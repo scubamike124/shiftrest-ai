@@ -908,6 +908,12 @@ test("live voice mint is rate limited, budget-checked, then debits worst case be
 test("nothing but the backend can change ai_daily_token_cap (no client code writes it)", () => {
   for (const rel of [...walk("src")]) {
     if (rel.includes("integrations/supabase/types.ts")) continue;
+    // The allowance meter READS the cap on the server (service client, verified user only),
+    // exactly as public.ai_remaining does. It must never write anything.
+    if (rel === "src/lib/ai/allowance.server.ts") {
+      assert.doesNotMatch(read(rel), /\.(insert|update|upsert|delete)\(/, `${rel} must stay read-only`);
+      continue;
+    }
     assert.ok(!/ai_daily_token_cap/.test(read(rel)), `${rel} references the cap column`);
   }
 });
@@ -1179,6 +1185,12 @@ test("has_ai_budget is not callable from the client or by other users (server-on
 test("nothing but the backend can change ai_daily_token_cap (no client code writes it)", () => {
   for (const rel of [...walk("src")]) {
     if (rel.includes("integrations/supabase/types.ts")) continue;
+    // The allowance meter READS the cap on the server (service client, verified user only),
+    // exactly as public.ai_remaining does. It must never write anything.
+    if (rel === "src/lib/ai/allowance.server.ts") {
+      assert.doesNotMatch(read(rel), /\.(insert|update|upsert|delete)\(/, `${rel} must stay read-only`);
+      continue;
+    }
     assert.ok(!/ai_daily_token_cap/.test(read(rel)), `${rel} references the cap column`);
   }
 });

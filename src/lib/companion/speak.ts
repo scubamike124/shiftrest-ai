@@ -365,6 +365,14 @@ export type SpeakOptions = {
   preChunked?: boolean;
   /** Extra silence after a pre-chunked piece (paragraph breath). */
   pauseAfterMs?: number;
+  /**
+   * Speak with the phone's own voice only: no /api/tts request, so no AI
+   * allowance, no rate-limit slot and no provider cost. Same queue, avatar and
+   * status events as a normal turn (the chunk takes the existing device-voice
+   * fallback path). For canned lines (greeting repeats, a "one moment" cue).
+   * Without a device voice nothing is spoken and the turn is skipped.
+   */
+  deviceOnly?: boolean;
 };
 
 // ── Provider requests ──────────────────────────────────────────────────
@@ -373,6 +381,8 @@ type ChunkMeta = {
   voice: string | null;
   /** Why the provider chain produced no audio (set by requestSpeech). */
   failure?: string;
+  /** Never ask a provider: go straight to the device voice. */
+  deviceOnly?: boolean;
 };
 
 function isValidElevenVoice(v: string | null | undefined): v is string {
@@ -406,6 +416,12 @@ async function requestSpeech(
         : getElevenVoice()
       : (meta.voice ?? undefined);
   const mode = meta.mode;
+  // A device-only line never reaches the network: report "no provider audio" so
+  // the queue's existing recover() hands it to the on-device voice.
+  if (meta.deviceOnly) {
+    meta.failure = "device_voice";
+    return null;
+  }
   const cacheKey = `${provider}|${voice ?? "-"}|${mode}|${spoken}`;
   return speechCache.get(
     cacheKey,
@@ -616,7 +632,9 @@ function runDevice(
       // The OS needs a tap (same as <audio>).
       h.onError(new DOMException("device voice needs a tap", "NotAllowedError"));
     } else {
-      h.onError(new SpeechFailure(`tts_${p.cause}`));
+      // A line that asked for the device voice on purpose (greeting repeat, late
+      // cue) is not a provider failure: it must not raise the "voice unavailable" banner.
+      h.onError(new SpeechFailure(p.cause === "device_voice" ? "device_voice_failed" : `tts_${p.cause}`));
     }
     done();
   });
@@ -941,7 +959,10 @@ function addChunk(q: SpeechQueue, raw: string, opts: SpeakOptions, pauseAfterMs:
   const mode = opts.mode ?? (prefs.companionMode === "sleep" ? "sleep" : "normal");
   const spoken = normalizeForSpeech(raw, mode === "sleep" ? "sleep" : "normal");
   if (!spoken.trim()) return;
-  q.add(spoken, { pauseAfterMs, meta: { mode, voice: opts.voice ?? null } });
+  q.add(spoken, {
+    pauseAfterMs,
+    meta: { mode, voice: opts.voice ?? null, ...(opts.deviceOnly ? { deviceOnly: true } : {}) },
+  });
 }
 
 function enqueueText(q: SpeechQueue, text: string, opts: SpeakOptions): void {
@@ -998,6 +1019,12 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<void
     emitTurnEnded();
     return;
   }
+  if (opts.deviceOnly && !deviceSpeechSupported()) {
+    track({ event: "voice_skipped", reason: "disabled" });
+    emitStatus("skipped", "device_unavailable");
+    emitTurnEnded();
+    return;
+  }
   // A newer turn supersedes the current one (no "ended" unless it was audible).
   if (cancelActiveTurn()) emitStatus("ended");
   const q = createQueue();
@@ -1030,6 +1057,10 @@ export function speakQueued(text: string, opts: SpeakOptions = {}): boolean {
   }
   if (inQuietHours(prefs.quietHours) || isQuietModeOn()) {
     emitStatus("skipped", "quiet_hours");
+    return false;
+  }
+  if (opts.deviceOnly && !deviceSpeechSupported()) {
+    emitStatus("skipped", "device_unavailable");
     return false;
   }
   let created = false;

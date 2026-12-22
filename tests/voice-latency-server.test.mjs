@@ -238,9 +238,9 @@ test("/api/tts: a failing voice settings read cannot break the reply (defaults a
   assert.equal(spy.calls.length, 1);
 });
 
-// ---- the gates stay strictly ordered (consent -> rate limit -> budget -> provider) ----
+// ---- the gates: consent and rate limit run together, then budget, then the provider ----
 // Behavioural: every call is traced with its start and end, with a delay on each so that
-// anything run in parallel would overlap.
+// anything run in parallel overlaps and anything run in series does not.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -291,7 +291,7 @@ const ROUTES = [
 ];
 
 for (const [file, makeReq] of ROUTES) {
-  test(`${file}: consent, rate limit and budget run strictly one after another, then the provider`, async () => {
+  test(`${file}: consent and the rate limit run together; the budget starts only after both; then the provider`, async () => {
     const { db, ev } = tracedDb();
     const spy = provider();
     const calls = [];
@@ -304,36 +304,49 @@ for (const [file, makeReq] of ROUTES) {
     await drain(res);
     await settle();
     assert.equal(res.status, 200);
+    const consentStart = first(ev, "consent", "start").at;
     const consentEnd = first(ev, "consent", "end").at;
     const rateStart = first(ev, "rate_limit_hit", "start").at;
     const rateEnd = first(ev, "rate_limit_hit", "end").at;
     const budgetStart = first(ev, "reserve_ai_budget", "start").at;
     const budgetEnd = first(ev, "reserve_ai_budget", "end").at;
-    assert.ok(rateStart >= consentEnd, "rate limit starts after consent finished");
-    assert.ok(budgetStart >= rateEnd, "budget starts after the rate limit finished");
+    assert.ok(rateStart < consentEnd, "the rate limit starts before consent has finished (overlap)");
+    assert.ok(Math.abs(rateStart - consentStart) < 10, "both checks start together");
+    assert.ok(
+      budgetStart >= Math.max(consentEnd, rateEnd),
+      "the budget reservation starts only after BOTH checks finished",
+    );
     assert.ok(
       calls.length >= 1 && calls[0] >= budgetEnd,
       "the provider is called only after the budget gate",
     );
+    // Measured saving: each gate takes ~15 ms here; run in series the two would take ~30 ms,
+    // together they take ~15 ms, so about one gate's time (one database round trip) is saved.
+    const serial = consentEnd - consentStart + (rateEnd - rateStart);
+    const together = Math.max(consentEnd, rateEnd) - Math.min(consentStart, rateStart);
+    assert.ok(serial - together >= 10, `overlap saved ${(serial - together).toFixed(0)} ms`);
   });
 }
 
-test("a refused request stops the chain: no later gate, no provider", async () => {
+test("a refused request stops the chain: no budget reservation, no provider", async () => {
   for (const [file, makeReq] of ROUTES) {
-    // no consent: nothing after it runs
+    // no consent: the budget is never reserved, nothing reaches the provider
     let t = tracedDb({ consent: null });
     let spy = provider();
     let res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
     assert.equal(res.status, 403, file);
     assert.deepEqual(spy.calls, [], file);
     assert.ok(
-      !first(t.ev, "rate_limit_hit", "start"),
-      `${file}: no rate limit after a consent refusal`,
-    );
-    assert.ok(
       !first(t.ev, "reserve_ai_budget", "start"),
       `${file}: no budget check after a consent refusal`,
     );
+    assert.deepEqual(t.db.aiLog, [], `${file}: a consent refusal costs nothing`);
+    // consent missing AND rate limited: the consent refusal is still the answer
+    t = tracedDb({ consent: null, rateCount: 999 });
+    spy = provider();
+    res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
+    assert.equal(res.status, 403, `${file}: consent still wins over the rate limit`);
+    assert.deepEqual(spy.calls, [], file);
     // rate limited: no budget check
     t = tracedDb({ rateCount: 999 });
     spy = provider();
@@ -344,12 +357,14 @@ test("a refused request stops the chain: no later gate, no provider", async () =
       !first(t.ev, "reserve_ai_budget", "start"),
       `${file}: no budget check after a rate limit`,
     );
+    assert.deepEqual(t.db.aiLog, [], `${file}: a rate-limited request costs nothing`);
     // over budget: no provider
     t = tracedDb({ budgetOk: false });
     spy = provider();
     res = await loadRoute(file, { db: t.db, spy }).post({ request: makeReq() });
     assert.equal(res.status, 429, file);
     assert.deepEqual(spy.calls, [], file);
+    assert.deepEqual(t.db.aiLog, [], `${file}: an over-budget request costs nothing`);
   }
 });
 

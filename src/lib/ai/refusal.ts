@@ -12,6 +12,8 @@
 // Only the first one is the user's allowance, and only the first one may ever
 // carry an upgrade prompt (never inside the native app, Guideline 3.1.1).
 
+import { formatNextFree } from "./allowance";
+
 export const AI_REFUSAL = {
   /** The user's own allowance over the rolling window is used up. HTTP 429. */
   DAILY_LIMIT: "daily_limit",
@@ -46,12 +48,24 @@ export const PROVIDER_UNAVAILABLE_MESSAGE =
 export const PROVIDER_ERROR_MESSAGE =
   "The AI service couldn't handle that request. This is not your limit.";
 
-/** JSON body of the allowance refusal (HTTP 429). */
-export function dailyLimitBody() {
+/**
+ * JSON body of the allowance refusal (HTTP 429). `nextFree` is when the oldest
+ * still-counted usage ages out of the rolling window (see ./allowance.ts); the
+ * body then also carries it as `next_free_at` and the alias `resets_at`. Without
+ * it the body is exactly what older clients already understand.
+ */
+export function dailyLimitBody(nextFree?: { nextFreeAt: string; nextFreeUnits?: number } | null) {
   return {
     error: DAILY_LIMIT_MESSAGE,
     code: AI_REFUSAL.DAILY_LIMIT,
     window_hours: AI_USAGE_WINDOW_HOURS,
+    ...(nextFree?.nextFreeAt
+      ? {
+          next_free_at: nextFree.nextFreeAt,
+          resets_at: nextFree.nextFreeAt,
+          next_free_units: nextFree.nextFreeUnits ?? 0,
+        }
+      : {}),
   };
 }
 
@@ -145,6 +159,8 @@ export type AIRefusal = {
    * (App Store Guideline 3.1.1). No other refusal may show an upgrade prompt.
    */
   offerUpgrade: boolean;
+  /** Daily-limit refusals only: ISO time more allowance frees up (`next_free_at`), when the server said. */
+  nextFreeAt?: string | null;
   /** The server's own error text, for refusals this helper has no copy for. */
   serverMessage: string | null;
 };
@@ -167,7 +183,14 @@ const plural = (n: number) => `${n} second${n === 1 ? "" : "s"}`;
 export function describeAIRefusal(
   status: number,
   body: unknown,
-  opts: { native: boolean; retryAfterHeader?: string | null },
+  opts: {
+    native: boolean;
+    retryAfterHeader?: string | null;
+    /** For the next-free time: the clock, the viewer's IANA zone (default: the device's) and locale. */
+    now?: number | Date;
+    timeZone?: string;
+    locale?: string;
+  },
 ): AIRefusal {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
   const code = typeof b.code === "string" ? b.code : null;
@@ -195,18 +218,37 @@ export function describeAIRefusal(
   switch (kind) {
     case "daily_limit": {
       const offerUpgrade = !opts.native;
+      // The server may say exactly when more frees up (`next_free_at`, alias
+      // `resets_at`). Anything unusable falls back to the generic text.
+      const next = formatNextFree(b.next_free_at ?? b.resets_at, opts.now ?? Date.now(), {
+        timeZone: opts.timeZone,
+        locale: opts.locale,
+      });
+      const rawNext = b.next_free_at ?? b.resets_at;
+      const when = next
+        ? next.past
+          ? "More should be free now."
+          : `More frees up at ${next.sentence}.`
+        : null;
       return {
         ...base,
         kind,
         retryAfterSeconds: null,
         title: "You've used your AI allowance for now.",
-        description: offerUpgrade
-          ? "It frees up over the next 24 hours. Upgrade for a higher limit."
-          : "It frees up over the next 24 hours.",
-        chatMessage:
-          `You've used your AI allowance for the last 24 hours. It doesn't reset at midnight: it frees up as your earlier use passes the 24-hour mark. ${SAVED}, and you can keep typing` +
-          (offerUpgrade ? " or upgrade for a higher limit." : "."),
+        description: when
+          ? offerUpgrade
+            ? `${when} Upgrade for a higher limit.`
+            : when
+          : offerUpgrade
+            ? "It frees up over the next 24 hours. Upgrade for a higher limit."
+            : "It frees up over the next 24 hours.",
+        chatMessage: when
+          ? `You've used your AI allowance for now. ${when} ${SAVED}, and you can keep typing` +
+            (offerUpgrade ? " or upgrade for a higher limit." : ".")
+          : `You've used your AI allowance for the last 24 hours. It doesn't reset at midnight: it frees up as your earlier use passes the 24-hour mark. ${SAVED}, and you can keep typing` +
+            (offerUpgrade ? " or upgrade for a higher limit." : "."),
         offerUpgrade,
+        nextFreeAt: next && typeof rawNext === "string" ? rawNext : null,
       };
     }
     case "rate_limited": {

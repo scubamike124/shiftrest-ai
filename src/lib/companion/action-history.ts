@@ -3,6 +3,7 @@
 // user can inspect what happened and retry failures.
 
 import type { CompanionAction } from "./actions";
+import { currentUserScope } from "../user-scope";
 
 export type ActionStatus = "queued" | "executing" | "completed" | "failed" | "cancelled";
 
@@ -28,14 +29,26 @@ export type ActionHistoryEntry = {
   snapshot: CompanionAction;
 };
 
-const KEY = "restpilot.companion.history.v1";
+/**
+ * Storage key prefix. The history is kept per account (`<prefix>:<userId>`): the entries
+ * name what the assistant did for that customer, so a second account on the same device must
+ * never read them. The old device-wide key is never read and is purged by the cache guard.
+ */
+export const HISTORY_KEY = "restpilot.companion.history.v1";
+/** Key for the signed-in account, or null when nobody is known (then nothing is read or kept). */
+function storageKey(): string | null {
+  const uid = currentUserScope();
+  return uid ? `${HISTORY_KEY}:${uid}` : null;
+}
 const MAX = 50;
 const EVENT = "companion-action-history:changed";
 
 function read(): ActionHistoryEntry[] {
   if (typeof window === "undefined") return [];
+  const key = storageKey();
+  if (!key) return [];
   try {
-    const raw = window.localStorage.getItem(KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ActionHistoryEntry[];
     return Array.isArray(parsed) ? parsed : [];
@@ -46,8 +59,10 @@ function read(): ActionHistoryEntry[] {
 
 function write(entries: ActionHistoryEntry[]) {
   if (typeof window === "undefined") return;
+  const key = storageKey();
+  if (!key) return;
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(entries.slice(0, MAX)));
+    window.localStorage.setItem(key, JSON.stringify(entries.slice(0, MAX)));
     window.dispatchEvent(new CustomEvent(EVENT));
   } catch {
     /* quota / privacy mode → silently drop */

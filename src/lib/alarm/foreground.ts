@@ -213,7 +213,8 @@ function fireAlarm(label?: string, scheduledAt?: number): void {
   }
   try {
     const msg = label ? `Alarm. ${label}.` : "Alarm.";
-    speakQueued(msg, { mode: "normal" });
+    // The phone's own voice: an alarm fires on a timer with no tap, so it must never spend allowance.
+    speakQueued(msg, { mode: "normal", deviceOnly: true });
   } catch {
     /* noop */
   }

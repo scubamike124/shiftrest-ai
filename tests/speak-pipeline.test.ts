@@ -717,3 +717,46 @@ test("an installed WebKit voice cannot bypass the configured audio provider", as
     window.speechSynthesis.getVoices = original;
   }
 });
+
+// ── canned lines on the device voice (no /api/tts, no allowance) ─────────
+describe("deviceOnly lines (greeting repeats, the late cue)", () => {
+  const statuses = () =>
+    events
+      .filter((e) => e.type === "companion:voice-status")
+      .map((e) => e.detail as { status: string; reason?: string });
+
+  test("speak(deviceOnly) never calls /api/tts: the phone's voice speaks it and the turn ends cleanly", async () => {
+    await speak("Good evening, Sam. I'm here, how can I help this evening?", {
+      deviceOnly: true,
+    });
+    expect(calls).toHaveLength(0);
+    // Chunked into sentences like any reply, all of them on the device voice.
+    expect(deviceSpoken.map((d) => d.text).join(" ")).toContain("Good evening, Sam");
+    expect(deviceSpoken.length).toBeGreaterThan(0);
+    expect(statuses().some((s) => s.status === "started")).toBe(true);
+    expect(statuses().some((s) => s.status === "failed")).toBe(false);
+    expect(events.filter((e) => e.type === "companion:turn-ended").length).toBe(1);
+  });
+
+  test("speakQueued(deviceOnly) is queued, never requested from a provider, and can be cut", async () => {
+    beginSpeakTurn();
+    expect(speakQueued("One moment.", { deviceOnly: true })).toBe(true);
+    await sleep(60);
+    expect(calls).toHaveLength(0);
+    expect(deviceSpoken).toHaveLength(1);
+    stopSpeaking();
+  });
+
+  test("without a device voice nothing is spoken, nothing is requested, and no failure banner is raised", async () => {
+    delete (globalThis.window as unknown as Record<string, unknown>).speechSynthesis;
+    expect(speakQueued("One moment.", { deviceOnly: true })).toBe(false);
+    await speak("Good evening.", { deviceOnly: true });
+    expect(calls).toHaveLength(0);
+    expect(statuses().some((s) => s.status === "failed")).toBe(false);
+  });
+
+  test("control: an ordinary line still goes to /api/tts (the saving is only for deviceOnly)", async () => {
+    await speak("This ordinary reply sentence is requested from the provider.");
+    expect(calls.filter((c) => c.url === "/api/tts")).toHaveLength(1);
+  });
+});

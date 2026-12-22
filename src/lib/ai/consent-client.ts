@@ -17,6 +17,7 @@
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { notifyAIUsage } from "./usage-events";
 import {
   AI_CONSENT_HEADER,
   AI_CONSENT_REQUIRED_CODE,
@@ -250,6 +251,8 @@ async function aiFetchWith(
     return aiConsentRefusalResponse();
   }
   const res = await fetch(input, init);
+  // Paid or refused, the server's allowance number may have changed: the meter re-reads it.
+  notifyAIUsage();
   if (isAIConsentRefusal(res)) {
     // The server disagrees with our cached state (revoked on another device,
     // or a newer consent version): refresh it and let the user decide.

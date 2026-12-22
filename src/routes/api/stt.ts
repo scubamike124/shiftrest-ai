@@ -4,6 +4,7 @@
  */
 import { createFileRoute } from "@tanstack/react-router";
 import type { BudgetHold } from "@/lib/ai/log.server";
+import { keepAlive } from "@/lib/api/keep-alive.server";
 
 export const Route = createFileRoute("/api/stt")({
   server: {
@@ -16,21 +17,25 @@ export const Route = createFileRoute("/api/stt")({
         const authed = await requireUser(request);
         if ("response" in authed) return authed.response;
 
-        // Explicit permission to share data with third-party AI (Guideline 5.1.2(i)).
+        // Explicit permission to share data with third-party AI (Guideline 5.1.2(i))
+        // and the per-user rate limit are independent round trips, so they run
+        // together. The answer is decided in the same order (a missing permission
+        // wins over a rate limit); the budget reservation and the transcription
+        // start only after BOTH have passed. A request refused for consent also
+        // counts against the rate limit, which is the safe direction. The local
+        // multipart parse of a small phone upload starts once consent is
+        // confirmed and overlaps the rest of the rate check.
+        let pending: Promise<FormData | null> | null = null;
         {
           const { requireAIConsent } = await import("@/lib/ai/consent.server");
-          const refused = await requireAIConsent(authed.userId);
-          if (refused) return refused;
-        }
-
-        // Overlap local multipart parsing with the rate check for small
-        // phone uploads. Never initiate transcription before both checks pass.
-        const bytes = Number(request.headers.get("content-length"));
-        const pending =
-          bytes > 0 && bytes <= 1024 * 1024 ? request.formData().catch(() => null) : null;
-        {
           const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
-          const limited = await enforceRateLimit(authed.userId, RATE_LIMITS.stt);
+          const consentCheck = requireAIConsent(authed.userId);
+          const limitCheck = enforceRateLimit(authed.userId, RATE_LIMITS.stt).catch(() => null);
+          const refused = await consentCheck;
+          if (refused) return refused;
+          const bytes = Number(request.headers.get("content-length"));
+          pending = bytes > 0 && bytes <= 1024 * 1024 ? request.formData().catch(() => null) : null;
+          const limited = await limitCheck;
           if (limited) return limited;
         }
 
@@ -144,21 +149,33 @@ export const Route = createFileRoute("/api/stt")({
           const decoded = Date.now();
           // Accrue against the daily cap: provider tokens when reported, never
           // less than the audio-size estimate.
+          let usageDispatched = decoded;
           if (text) {
             const inTok = payload.usage?.input_tokens ?? 0;
             const outTok = payload.usage?.output_tokens ?? 0;
-            await recordAIUsage(
-              authed.userId,
-              {
-                intent: "stt",
-                model: "openai/gpt-4o-mini-transcribe",
-                promptTokens: Math.max(inTok, hold.units - outTok),
-                completionTokens: outTok,
-                startedAt: started,
-              },
-              undefined,
-              hold,
+            // Not awaited: the transcript is ready, and the insert was one database
+            // round trip before the page could send it to the AI. Nothing goes
+            // unmetered: the insert starts before the response is returned
+            // (recordAIUsage hands the budget hold to it synchronously, so the
+            // finally below does not release it), the hold keeps counting against
+            // the allowance until the row consumes it, and waitUntil keeps the
+            // worker alive until the row is written.
+            keepAlive(
+              request,
+              recordAIUsage(
+                authed.userId,
+                {
+                  intent: "stt",
+                  model: "openai/gpt-4o-mini-transcribe",
+                  promptTokens: Math.max(inTok, hold.units - outTok),
+                  completionTokens: outTok,
+                  startedAt: started,
+                },
+                undefined,
+                hold,
+              ),
             );
+            usageDispatched = Date.now();
           }
 
           return Response.json(
@@ -166,7 +183,7 @@ export const Route = createFileRoute("/api/stt")({
             {
               headers: {
                 "Cache-Control": "no-store",
-                "Server-Timing": `prepare;dur=${prepared - started}, upstream;dur=${decoded - prepared}, usage;dur=${Date.now() - decoded}`,
+                "Server-Timing": `prepare;dur=${prepared - started}, upstream;dur=${decoded - prepared}, usage;dur=${usageDispatched - decoded}`,
               },
             },
           );

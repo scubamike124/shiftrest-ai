@@ -10,6 +10,7 @@ import { avatarStateLabel } from "@/components/companion/Avatar";
 import { useMicRecorder } from "@/lib/voice/useMicRecorder";
 import { expandForSpeech } from "@/lib/voice-rewriter";
 import { speakQueued, stopSpeaking, prepareVoicePlayback } from "@/lib/companion/speak";
+import { createLateCue } from "@/lib/voice/late-cue";
 import { fetchCoachHistory, saveCoachMessage, type CoachMsg } from "@/lib/coach-history";
 import { Button } from "@/components/ui/button";
 import { fetchPrefs } from "@/lib/prefs";
@@ -51,18 +52,6 @@ function stripMd(s: string): string {
     .replace(/\n{2,}/g, ". ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-const FILLERS = [
-  "Let me think about that for a second.",
-  "One moment while I look at that.",
-  "Okay, give me a sec.",
-  "Hmm — good question. Hang on.",
-  "Got it. Let me think this through.",
-  "Alright, one sec.",
-];
-function pickFiller(): string {
-  return FILLERS[Math.floor(Math.random() * FILLERS.length)];
 }
 
 /**
@@ -158,12 +147,25 @@ function PilotPage() {
   const mic = useMicRecorder();
   const transcriptRef = useRef<HTMLDivElement>(null);
   const llmAbortRef = useRef<AbortController | null>(null);
+  // A spoken "one moment" for a reply that is genuinely late. Device voice only
+  // (no /api/tts request, no allowance), armed only after the user's words were
+  // accepted, dropped when the first real sentence is on its way.
+  const lateCueRef = useRef(
+    createLateCue({
+      speak: (text) => {
+        speakQueued(text, { source: "assistant_reply", deviceOnly: true });
+      },
+      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeout: (h) => window.clearTimeout(h as number),
+    }),
+  );
 
   // === Audio pipeline ===
   // Pilot now routes ALL speech through the shared Companion pipeline
   // (src/lib/companion/speak.ts) so loudness, soft-clip, and Stop semantics
   // match every other screen. The local sentence buffering / barge-in /
-  // filler behaviour is preserved; only the playback path changed.
+  // behaviour is preserved; only the playback path changed (and the filler
+  // clip is gone: see lateCueRef).
   const cancelledRef = useRef(false);
   const streamingRef = useRef(false);
   // Mirrors speak.ts turn state for UI predicates (canExpand, barge-in).
@@ -198,7 +200,9 @@ function PilotPage() {
   // Stop the shared pipeline whenever the user leaves the Pilot screen so
   // we don't leak the current turn into another route.
   useEffect(() => {
+    const cue = lateCueRef.current;
     return () => {
+      cue.cancel();
       stopSpeaking();
     };
   }, []);
@@ -208,14 +212,19 @@ function PilotPage() {
     speakQueued(expandForSpeech(text).slice(0, 1200), { source: "assistant_reply" });
   }, []);
 
-  // Cut current + queued speech (used to drop the filler when the first real
-  // sentence arrives). Does NOT abort the in-flight LLM stream.
+  // The first real sentence is on its way: drop the late cue (it never starts
+  // after this) and cut it if it is already speaking. Does NOT abort the
+  // in-flight LLM stream.
   const flushQueuedAudio = useCallback(() => {
-    stopSpeaking();
+    const cue = lateCueRef.current;
+    const wasSpeaking = cue.fired;
+    cue.cancel();
+    if (wasSpeaking) stopSpeaking();
   }, []);
 
   // Full cancel — used by barge-in and error paths. Aborts the LLM AND speech.
   const cancelAllAudio = useCallback(() => {
+    lateCueRef.current.cancel();
     cancelledRef.current = true;
     try {
       llmAbortRef.current?.abort();
@@ -240,7 +249,7 @@ function PilotPage() {
 
   const askPilot = useCallback(
     async (_userText: string, baseMessages: CoachMsg[]) => {
-      // Reset audio queue state for this turn (filler may already be queued).
+      // Reset audio queue state for this turn.
       cancelledRef.current = false;
       streamingRef.current = true;
 
@@ -261,6 +270,9 @@ function PilotPage() {
             intent: "coach",
             messages: withoutCrisisTurns(baseMessages),
             surface: "voice",
+            // A spoken turn from the microphone: the server answers it with the
+            // fast model and a short spoken lead (same as the Companion).
+            microphone: true,
             localTime: new Date().toISOString(),
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
@@ -268,6 +280,7 @@ function PilotPage() {
         });
       } catch (e) {
         // Aborted via barge-in is expected — bail quietly.
+        lateCueRef.current.cancel();
         streamingRef.current = false;
         if ((e as Error)?.name !== "AbortError") {
           toast.error("Pilot is unavailable.");
@@ -335,7 +348,7 @@ function PilotPage() {
               speakBuffer = rest;
               for (const c of chunks) {
                 if (!firstSentenceFired) {
-                  // First real sentence — cut the filler audio only (do NOT abort LLM).
+                  // First real sentence — drop the late cue (do NOT abort LLM).
                   flushQueuedAudio();
                   cancelledRef.current = false;
                   firstSentenceFired = true;
@@ -353,6 +366,8 @@ function PilotPage() {
       }
 
       streamingRef.current = false;
+      // The stream is over: a late cue must not start after it.
+      lateCueRef.current.cancel();
 
       // Flush any trailing un-spoken text.
       const { chunks: tail } = takeSpeakableChunks(speakBuffer, { force: true });
@@ -415,12 +430,13 @@ function PilotPage() {
       }
       setOrbState("thinking");
 
-      // Kick off filler audio IMMEDIATELY so the user hears something within ~1s.
+      // Nothing is spoken yet: no filler clip is requested before the words are
+      // transcribed and accepted (a refused or silent turn used to spend an
+      // /api/tts request on it). The orb shows "thinking"; a device-voice cue is
+      // armed below only once the reply is awaited.
       cancelledRef.current = false;
       streamingRef.current = true;
-      void enqueueSpeak(pickFiller());
 
-      // STT in parallel.
       const form = new FormData();
       form.append("file", blob, "recording.wav");
       const { data: sess } = await supabase.auth.getSession();
@@ -469,6 +485,8 @@ function PilotPage() {
       setMessages(baseMessages);
       setLastExchange({ user: userText, messages: baseMessages });
       if (signedIn) saveCoachMessage("user", userText).catch(() => {});
+      // The words are accepted and the reply is awaited: arm the late cue.
+      lateCueRef.current.arm();
       await askPilot(userText, baseMessages);
     } finally {
       setBusy(false);

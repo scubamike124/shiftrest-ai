@@ -2,8 +2,14 @@
 //   bun test tests/voice-timing.test.ts
 import { describe, expect, test } from "bun:test";
 import {
+  FIRST_SOUND_TARGET_MS,
+  PANEL_TURNS,
   createTimingStore,
   durationsOf,
+  latencySummary,
+  medianOf,
+  worstOf,
+  turnTable,
   percentile,
   readoutRows,
   slowestStage,
@@ -253,6 +259,81 @@ describe("privacy", () => {
         /\bfetch\(|sendBeacon|XMLHttpRequest|WebSocket|track\(|analytics|localStorage|console\./,
       );
     }
+  });
+});
+
+describe("Voice timing panel: last 10 turns, median and worst", () => {
+  test("median and worst helpers: odd, even, single, empty", () => {
+    expect(medianOf([3000, 1000, 2000])).toBe(2000);
+    expect(medianOf([1000, 2000, 3000, 4000])).toBe(2500);
+    expect(medianOf([1234])).toBe(1234);
+    expect(medianOf([])).toBeNull();
+    expect(worstOf([900, 4100, 2000])).toBe(4100);
+    expect(worstOf([])).toBeNull();
+  });
+
+  test("the table has one row per completed turn with endpoint, STT, AI first token, TTS clip and first sound", () => {
+    const c = clock();
+    const store = createTimingStore({ now: c.now });
+    turn(store, c, { end: 1500, stt: 700, tok: 800, clip: 900, tts1: 50, hand: 30, snd: 40 });
+    const [row] = turnTable(store.turns());
+    expect(row.n).toBe(1);
+    expect(row.endpoint).toBe(1500);
+    expect(row.stt).toBe(700);
+    expect(row.aiFirstToken).toBe(800);
+    expect(row.tts).toBe(900);
+    // end of speech to first sound = 1500 + 700 + 30 + 800 + 50 + 900 + 40
+    expect(row.firstSound).toBe(4020);
+    // without the silence wait: what the pipeline itself cost
+    expect(row.afterEndpoint).toBe(2520);
+  });
+
+  test("only completed turns and only the last 10; oldest first", () => {
+    const c = clock();
+    const store = createTimingStore({ now: c.now });
+    for (let i = 0; i < 12; i++) turn(store, c, { snd: 100 + i });
+    // an unfinished turn (no sound yet) is not a row
+    store.beginTurn("tap", c.now());
+    const rows = turnTable(store.turns());
+    expect(PANEL_TURNS).toBe(10);
+    expect(rows).toHaveLength(10);
+    expect(rows[0].n).toBe(3);
+    expect(rows[9].n).toBe(12);
+  });
+
+  test("median and worst over the last 10, against the 3 s target", () => {
+    const c = clock();
+    const store = createTimingStore({ now: c.now });
+    // first sounds of 1 s .. 10 s via the clip stage; every other stage fixed at 0
+    for (let i = 1; i <= 10; i++) {
+      turn(store, c, { end: 0, stt: 0, hand: 0, tok: 0, tts1: 0, clip: i * 1000, snd: 0 });
+    }
+    const s = latencySummary(store.turns());
+    expect(s.n).toBe(10);
+    expect(s.median).toBe(5500);
+    expect(s.worst).toBe(10_000);
+    expect(s.targetMs).toBe(FIRST_SOUND_TARGET_MS);
+    expect(s.withinTarget).toBe(false);
+  });
+
+  test("a fast session is within target; the silence wait can be read separately", () => {
+    const c = clock();
+    const store = createTimingStore({ now: c.now });
+    for (let i = 0; i < 10; i++) {
+      turn(store, c, { end: 1500, stt: 500, hand: 20, tok: 400, tts1: 30, clip: 400, snd: 30 });
+    }
+    const s = latencySummary(store.turns());
+    expect(s.median).toBe(2880);
+    expect(s.worst).toBe(2880);
+    expect(s.withinTarget).toBe(true);
+    expect(s.medianAfterEndpoint).toBe(1380);
+  });
+
+  test("no completed turn: no numbers invented", () => {
+    const store = createTimingStore({ now: () => 0 });
+    const s = latencySummary(store.turns());
+    expect(s).toMatchObject({ n: 0, median: null, worst: null, withinTarget: null });
+    expect(turnTable(store.turns())).toEqual([]);
   });
 });
 

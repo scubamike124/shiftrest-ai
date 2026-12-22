@@ -42,6 +42,7 @@ export type HandsFreeStopReason =
   | "hidden" // tab hidden / app backgrounded
   | "consent" // AI permission not granted
   | "crisis" // crisis card is showing: never auto-listen
+  | "allowance" // the user's own AI allowance is used up: every further request would be refused
   | "muted" // voice replies off or quiet hours: nothing to wait for
   | "max_turns" // bounded loop: ask the user to tap again
   | "stalled" // waited too long for the reply or the audio
@@ -51,6 +52,11 @@ export type GateSnapshot = {
   visible: boolean;
   consentGranted: boolean;
   crisisCard: boolean;
+  /**
+   * The server refused a request because the user's own AI allowance is used up, and
+   * that is recent enough to still hold. Optional so older callers keep working.
+   */
+  allowanceExhausted?: boolean;
   /** Voice replies on and not in quiet hours / quiet mode. */
   repliesAudible: boolean;
   /** Reply audio is playing, or queued and not yet finished. */
@@ -73,6 +79,8 @@ export function evaluateGate(s: GateSnapshot): GateResult {
   if (!s.visible) return { kind: "stop", reason: "hidden" };
   if (!s.consentGranted) return { kind: "stop", reason: "consent" };
   if (s.crisisCard) return { kind: "stop", reason: "crisis" };
+  // Never record an utterance that the next request would refuse anyway.
+  if (s.allowanceExhausted) return { kind: "stop", reason: "allowance" };
   if (!s.repliesAudible) return { kind: "stop", reason: "muted" };
   if (s.speaking || s.sending || s.transcribing || s.micBusy) return { kind: "wait" };
   return { kind: "ok" };
@@ -93,6 +101,9 @@ export function stopMessage(reason: HandsFreeStopReason): string | null {
     case "unmount":
     case "hidden":
     case "consent":
+    // The refusal itself was shown once (toast + chat line); a second "something went
+    // wrong" would be wrong and noisy.
+    case "allowance":
       return null;
     case "no_speech":
       return "I didn't hear anything, so hands-free is paused. Tap the mic to continue.";
@@ -238,11 +249,12 @@ export class HandsFreeLoop {
   /**
    * The reply to the utterance has finished streaming. `spoke` is true while
    * its audio is still queued or playing; the loop then waits for
-   * `speechFinished()`. `ok` is false when the reply failed.
+   * `speechFinished()`. `ok` is false when the reply failed; `failReason` says why
+   * (default "error"; "allowance" when the user's own allowance was refused).
    */
-  replyDone(spoke: boolean, ok = true): void {
+  replyDone(spoke: boolean, ok = true, failReason: HandsFreeStopReason = "error"): void {
     if (this._phase !== "awaiting_reply") return;
-    if (!ok) return this.stop("error");
+    if (!ok) return this.stop(failReason);
     if (spoke) {
       this._phase = "awaiting_speech";
       this.armGuard();

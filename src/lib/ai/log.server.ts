@@ -5,6 +5,7 @@
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, dailyLimitBody } from "./refusal";
+import { loadNextFree } from "./allowance.server";
 
 type LogRow = {
   reservation_id?: string;
@@ -31,6 +32,11 @@ function serviceClient(): SupabaseClient | null {
  * atomically. Unsettled calls release in finally, orphaned holds expire in SQL. */
 export type BudgetHold = { units: number; id?: string; release?: () => Promise<void> };
 
+/** Longest the retry (and its verification read) may keep the usage write, and so the stream close, waiting. */
+export const LOG_RETRY_BUDGET_MS = 2000;
+
+const BUDGET_TIMEOUT = Symbol("budget timeout");
+
 export async function logAIRequest(
   admin: SupabaseClient,
   row: LogRow,
@@ -39,10 +45,65 @@ export async function logAIRequest(
   // On an ambiguous DB failure leave the hold to expire rather than opening
   // the budget back up immediately after a successful provider call.
   if (hold) hold.release = undefined;
-  const { error } = await admin
-    .from("ai_log")
-    .insert(hold?.id ? { ...row, reservation_id: hold.id } : row);
-  if (error) console.error("ai_log insert failed", error);
+  const record = hold?.id ? { ...row, reservation_id: hold.id } : row;
+  // The provider call has already happened and the hold is detached, so a lost row would
+  // leave the usage unrecorded until the hold expires (10 minutes). Try once more before
+  // giving up, within a short total budget so a slow database cannot hold the response open.
+  // Safe against duplicates: if the first attempt did store the row, the retry either hits
+  // the unique reservation index (23505) or, because the settle trigger runs first and the
+  // hold is already consumed, raises "Missing AI reservation". The second case is accepted
+  // only after a select confirms a row with this reservation_id exists.
+  let failure: { code?: string; message?: string } | null = null;
+  let deadline = 0;
+  async function bounded<T>(work: PromiseLike<T>): Promise<T | typeof BUDGET_TIMEOUT> {
+    const left = deadline - Date.now();
+    if (left <= 0) return BUDGET_TIMEOUT;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        work,
+        new Promise<typeof BUDGET_TIMEOUT>((resolve) => {
+          timer = setTimeout(() => resolve(BUDGET_TIMEOUT), left);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      let outcome: { error: { code?: string; message?: string } | null } | typeof BUDGET_TIMEOUT;
+      if (attempt === 1) outcome = await admin.from("ai_log").insert(record);
+      else outcome = await bounded(admin.from("ai_log").insert(record));
+      if (outcome === BUDGET_TIMEOUT) {
+        failure = { message: "retry timed out" };
+        break;
+      }
+      const { error } = outcome;
+      if (!error || (hold?.id && error.code === "23505")) return;
+      failure = { code: error.code, message: error.message };
+      if (attempt === 1) {
+        deadline = Date.now() + LOG_RETRY_BUDGET_MS;
+      } else if (hold?.id && /Missing AI reservation/i.test(error.message ?? "")) {
+        const check = await bounded(
+          admin.from("ai_log").select("id").eq("reservation_id", hold.id).limit(1),
+        );
+        if (check !== BUDGET_TIMEOUT && !check.error && (check.data?.length ?? 0) > 0) return;
+      }
+    } catch (e) {
+      failure = { message: e instanceof Error ? e.message : "insert threw" };
+      if (attempt === 1) deadline = Date.now() + LOG_RETRY_BUDGET_MS;
+    }
+  }
+  // Structured, no secrets: identifiers and the database's own error text only.
+  console.error("ai_log insert failed", {
+    attempts: 2,
+    intent: row.intent,
+    model: row.model,
+    reservation_id: hold?.id ?? null,
+    code: failure?.code ?? null,
+    message: failure?.message ?? null,
+  });
 }
 
 /** Max time to wait for the budget RPC before treating it as unavailable. */
@@ -216,8 +277,10 @@ export async function requireAIBudget(
     });
   if (budget === "exhausted") {
     // The window is rolling (has_ai_budget sums the last 24 hours), so the
-    // message must not promise a reset at a fixed time.
-    return json(429, dailyLimitBody());
+    // message must not promise a reset at midnight. The body carries when the
+    // oldest still-counted usage ages out (best effort; absent if the lookup
+    // fails, and older clients ignore the extra fields).
+    return json(429, dailyLimitBody(client ? await loadNextFree(client, userId) : null));
   }
   return json(
     503,

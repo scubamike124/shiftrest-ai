@@ -163,6 +163,93 @@ export function summaryLine(turns: readonly VoiceTurn[]): string {
   return parts.join(" · ");
 }
 
+/** Owner acceptance: median time to first sound (ms), measured on the phone. */
+export const FIRST_SOUND_TARGET_MS = 3000;
+/** How many of the latest completed turns the "Voice timing" panel summarises. */
+export const PANEL_TURNS = 10;
+
+/** Middle value of a list (mean of the two middle ones when even), whole ms; null when empty. */
+export function medianOf(values: readonly number[]): number | null {
+  return percentile(values, 50);
+}
+
+/** Largest value of a list; null when empty. */
+export function worstOf(values: readonly number[]): number | null {
+  return values.length ? Math.max(...values) : null;
+}
+
+/** One line of the per-turn table (all ms; null = that stage was not marked). */
+export type TurnRow = {
+  n: number;
+  kind: TurnKind;
+  /** Wait for silence: the app waiting to be sure you finished. */
+  endpoint: number | null;
+  /** Upload + speech to text. */
+  stt: number | null;
+  /** /api/ai request until the first word of the reply. */
+  aiFirstToken: number | null;
+  /** First reply sentence: TTS request until its clip arrived. */
+  tts: number | null;
+  /** End of your speech to the first reply sound. */
+  firstSound: number | null;
+  /** First sound minus the silence wait: what the pipeline itself cost. */
+  afterEndpoint: number | null;
+};
+
+/** The last `limit` turns that got a first sound, oldest first, one row each. */
+export function turnTable(turns: readonly VoiceTurn[], limit = PANEL_TURNS): TurnRow[] {
+  const done = turns.filter((t) => durationsOf(t)[TOTAL_ID] !== undefined).slice(-limit);
+  return done.map((t) => {
+    const d = durationsOf(t);
+    const total = d[TOTAL_ID] ?? null;
+    const endpoint = d.endpointing ?? null;
+    return {
+      n: t.n,
+      kind: t.kind,
+      endpoint,
+      stt: d.stt_wait ?? null,
+      aiFirstToken: d.ai_first_token ?? null,
+      tts: d.tts_clip ?? null,
+      firstSound: total,
+      afterEndpoint: total !== null && endpoint !== null ? Math.max(0, total - endpoint) : total,
+    };
+  });
+}
+
+export type LatencySummary = {
+  /** Turns summarised (completed, at most `limit`). */
+  n: number;
+  median: number | null;
+  worst: number | null;
+  /** Median / worst of the pipeline alone (silence wait removed). */
+  medianAfterEndpoint: number | null;
+  worstAfterEndpoint: number | null;
+  /** Median at or under the target; null before any completed turn. */
+  withinTarget: boolean | null;
+  targetMs: number;
+};
+
+/** Median and worst time to first sound over the last `limit` completed turns. */
+export function latencySummary(
+  turns: readonly VoiceTurn[],
+  limit = PANEL_TURNS,
+  targetMs = FIRST_SOUND_TARGET_MS,
+): LatencySummary {
+  const rows = turnTable(turns, limit);
+  const total = rows.flatMap((r) => (r.firstSound === null ? [] : [r.firstSound]));
+  const after = rows.flatMap((r) => (r.afterEndpoint === null ? [] : [r.afterEndpoint]));
+  const median = medianOf(total);
+  return {
+    n: rows.length,
+    median,
+    worst: worstOf(total),
+    medianAfterEndpoint: medianOf(after),
+    worstAfterEndpoint: worstOf(after),
+    withinTarget: median === null ? null : median <= targetMs,
+    targetMs,
+  };
+}
+
 export type TimingStore = {
   /** Starts a new turn at `at` (the end of the user's speech). Closes any open one. */
   beginTurn(kind: TurnKind, at?: number): void;

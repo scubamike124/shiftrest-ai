@@ -69,7 +69,7 @@ export function RightNowCard({
   signedIn: boolean;
   context: string;
 }) {
-  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+  const { data, isFetching: loading, error, refresh, updatedText, refreshError } = useDashboardCard(
     "right_now",
     signedIn ? userId : null,
     (id) => aiRightNow({ context, expectedUserId: id }),
@@ -147,6 +147,12 @@ export function RightNowCard({
         </div>
       )}
 
+      {data && (updatedText || refreshError) && (
+        <p className="relative z-10 mt-2 break-words text-[11px] text-muted-foreground" aria-live="polite">
+          {updatedText}
+          {refreshError ? ` ${refreshError}` : ""}
+        </p>
+      )}
       {data && (
         <div className="relative z-10 mt-4 flex flex-col gap-4">
           <div>
