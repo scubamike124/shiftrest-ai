@@ -5,6 +5,7 @@
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, dailyLimitBody } from "./refusal";
+import { loadNextFree } from "./allowance.server";
 
 type LogRow = {
   reservation_id?: string;
@@ -216,8 +217,10 @@ export async function requireAIBudget(
     });
   if (budget === "exhausted") {
     // The window is rolling (has_ai_budget sums the last 24 hours), so the
-    // message must not promise a reset at a fixed time.
-    return json(429, dailyLimitBody());
+    // message must not promise a reset at midnight. The body carries when the
+    // oldest still-counted usage ages out (best effort; absent if the lookup
+    // fails, and older clients ignore the extra fields).
+    return json(429, dailyLimitBody(client ? await loadNextFree(client, userId) : null));
   }
   return json(
     503,

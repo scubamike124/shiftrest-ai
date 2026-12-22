@@ -1,0 +1,48 @@
+// The signed-in user's AI allowance, read from the server. Re-reads after every
+// paid call (see notifyAIUsage), when the app comes back to the foreground, when
+// the network returns, and (optionally) on a slow poll while a screen is open.
+// While a re-read is pending the meter says "checking" rather than showing an
+// old number.
+import { useEffect, useSyncExternalStore } from "react";
+import { createAllowanceStore } from "@/lib/ai/allowance-store";
+import { getAIAllowanceFn } from "@/lib/ai/allowance.functions";
+import { AI_USAGE_EVENT } from "@/lib/ai/usage-events";
+import type { MeterView } from "@/lib/ai/allowance";
+
+const store = createAllowanceStore({ fetchSnapshot: () => getAIAllowanceFn() });
+const SERVER_VIEW: MeterView = { status: "checking", snapshot: null };
+
+export function useAIAllowance(userId: string | null, opts: { pollMs?: number } = {}): MeterView {
+  const view = useSyncExternalStore(store.subscribe, store.getView, () => SERVER_VIEW);
+
+  useEffect(() => {
+    store.setUser(userId);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const onUsed = () => store.markUsed();
+    const onForeground = () => {
+      if (document.visibilityState === "visible") void store.refresh();
+    };
+    const onOnline = () => void store.refresh();
+    window.addEventListener(AI_USAGE_EVENT, onUsed);
+    document.addEventListener("visibilitychange", onForeground);
+    window.addEventListener("focus", onForeground);
+    window.addEventListener("online", onOnline);
+    const poll = opts.pollMs
+      ? window.setInterval(() => {
+          if (document.visibilityState === "visible") void store.refresh({ quiet: true });
+        }, opts.pollMs)
+      : null;
+    return () => {
+      window.removeEventListener(AI_USAGE_EVENT, onUsed);
+      document.removeEventListener("visibilitychange", onForeground);
+      window.removeEventListener("focus", onForeground);
+      window.removeEventListener("online", onOnline);
+      if (poll != null) window.clearInterval(poll);
+    };
+  }, [userId, opts.pollMs]);
+
+  return view;
+}

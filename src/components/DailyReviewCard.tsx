@@ -22,7 +22,7 @@ export function DailyReviewCard({
   context: string;
   enabled?: boolean;
 }) {
-  const { data, isFetching: loading, error, refresh } = useDashboardCard(
+  const { data, isFetching: loading, error, refresh, updatedText, refreshError } = useDashboardCard(
     "daily_review",
     signedIn && enabled ? userId : null,
     (id) => aiDailyReview({ context, expectedUserId: id }),
@@ -69,6 +69,12 @@ export function DailyReviewCard({
         </div>
       )}
 
+      {data && (updatedText || refreshError) && (
+        <p className=" mt-2 break-words text-[11px] text-muted-foreground" aria-live="polite">
+          {updatedText}
+          {refreshError ? ` ${refreshError}` : ""}
+        </p>
+      )}
       {data && (() => {
         const TrendIcon = TREND_ICON[data.metrics.recoveryTrend];
         const trendTone = TREND_TONE[data.metrics.recoveryTrend];

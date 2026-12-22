@@ -87,6 +87,7 @@ function makeWorld() {
   const world = { calls, client: new QueryClient(), toasts: [], respond: null };
   worlds.push(world);
   const storage = new Map();
+  world.storage = storage;
   const ls = {
     getItem: (k) => storage.get(k) ?? null,
     setItem: (k, v) => storage.set(k, v),
@@ -238,7 +239,7 @@ function cardProps(name) {
       },
     };
   }
-  if (name === "CoachTipCard") return { signedIn: true, context: "ctx" };
+  if (name === "CoachTipCard") return { signedIn: true, userId: "A", context: "ctx" };
   return base;
 }
 
@@ -412,6 +413,133 @@ test("no other page fetches an AI route on mount: every call site is user-trigge
   // No card may re-enable an automatic fetch.
   const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
   assert.match(read("src/lib/dashboard-ai.ts"), /enabled: false,\s*\n\s*refetchOnMount: false/);
-  assert.match(read("src/components/CoachTipCard.tsx"), /enabled: false/);
+  assert.match(read("src/components/CoachTipCard.tsx"), /dashboardQuery(<[^>]+>)?\("coach_tip"/); // enabled: false lives in dashboardQuery
   assert.doesNotMatch(read("src/lib/dashboard-ai.ts"), /enabled: !!userId|options\.enabled && access\.ready/);
+});
+
+// ---- the dashboard keeps its convenience: last result per card, shown with its age ----
+
+const HOUR = 3_600_000;
+const SAMPLE = {
+  right_now: { urgency: "soon", action: "Get bright light at 7", why: "w", ignoreCost: "i", ctaLabel: "Go", ctaRoute: "/plan" },
+  tomorrow_preview: { headline: "Tomorrow: early start", summary: "s", blocks: [] },
+  daily_review: {
+    headline: "A solid recovery day",
+    metrics: { recoveryTrend: "up" },
+    wins: [],
+    drains: [],
+    tomorrowFocus: "Sleep by 10",
+  },
+  coach_tip: { tip: "Dim the lights after 9" },
+};
+const SAMPLE_TEXT = {
+  right_now: "Get bright light at 7",
+  tomorrow_preview: "Tomorrow: early start",
+  daily_review: "A solid recovery day",
+  coach_tip: "Dim the lights after 9",
+};
+function seed(world, intent, userId, data, ageMs, { period = "old-period", schedule = "k" } = {}) {
+  world.storage.set(
+    `rpai:offline:v1:dashboard:${intent}:${userId}`,
+    JSON.stringify({ savedAt: Date.now() - ageMs, uid: userId, value: { period, schedule, data } }),
+  );
+}
+const CACHED = CARDS.filter((c) => c.intent && c.name !== "AIBriefCard");
+
+test("a card with a saved result shows it immediately with its age, and spends nothing", async () => {
+  for (const c of CACHED) {
+    const world = makeWorld();
+    seed(world, c.intent, "A", SAMPLE[c.intent], 3 * HOUR + 60_000);
+    const mod = world.load(`src/components/${c.name}.tsx`);
+    const card = mount(mod[c.name], cardProps(c.name));
+    await settle();
+    const text = textOf(card.render());
+    assert.ok(text.includes(SAMPLE_TEXT[c.intent]), `${c.name} shows the saved result: ${text}`);
+    assert.match(text, /Updated 3 h ago/, `${c.name} shows its age`);
+    assert.doesNotMatch(text, /Tap refresh/i);
+    assert.equal(world.calls.length, 0, `${c.name} spent allowance to show a saved result`);
+    assert.ok(refreshButton(card.render()), `${c.name} keeps its Refresh button`);
+  }
+});
+
+test("a saved result stays visible after the day or hour changes, labelled with its age, and still costs nothing", async () => {
+  const world = makeWorld();
+  seed(world, "daily_review", "A", SAMPLE.daily_review, 30 * HOUR);
+  const mod = world.load("src/components/DailyReviewCard.tsx");
+  const card = mount(mod.DailyReviewCard, cardProps("DailyReviewCard"));
+  await settle();
+  const shownText = textOf(card.render());
+  assert.match(shownText, /Updated 1 d ago/);
+  assert.ok(shownText.includes(SAMPLE_TEXT.daily_review));
+  world.client.getQueryCache().onFocus();
+  await settle();
+  assert.equal(world.calls.length, 0);
+});
+
+test("when the schedule changed since the saved result, the card says so instead of passing it off as current", async () => {
+  const world = makeWorld();
+  seed(world, "right_now", "A", SAMPLE.right_now, 2 * HOUR, { schedule: "a-different-schedule" });
+  const card = mount(world.load("src/components/RightNowCard.tsx").RightNowCard, cardProps("RightNowCard"));
+  await settle();
+  const text = textOf(card.render());
+  assert.match(text, /Updated 2 h ago/);
+  assert.match(text, /schedule changed/i);
+  const same = makeWorld();
+  seed(same, "right_now", "A", SAMPLE.right_now, 2 * HOUR, { schedule: "k" });
+  const card2 = mount(same.load("src/components/RightNowCard.tsx").RightNowCard, cardProps("RightNowCard"));
+  assert.doesNotMatch(textOf(card2.render()), /schedule changed/i);
+});
+
+test("another account's saved results are never shown", async () => {
+  for (const c of CACHED) {
+    const world = makeWorld();
+    seed(world, c.intent, "A", SAMPLE[c.intent], HOUR);
+    const mod = world.load(`src/components/${c.name}.tsx`);
+    const props = { ...cardProps(c.name), userId: "B" };
+    const card = mount(mod[c.name], props);
+    await settle();
+    const text = textOf(card.render());
+    assert.ok(!text.includes(SAMPLE_TEXT[c.intent]), `${c.name} showed A's result to B`);
+    assert.match(text, /Tap refresh/i);
+    assert.equal(world.calls.length, 0);
+  }
+});
+
+test("a successful Refresh saves the new result under the signed-in user and shows 'Updated just now'", async () => {
+  const world = makeWorld();
+  world.respond = () =>
+    new Response(JSON.stringify({ ...SAMPLE.tomorrow_preview, headline: "Fresh headline" }), { status: 200 });
+  const card = mount(world.load("src/components/TomorrowPreviewCard.tsx").TomorrowPreviewCard, cardProps("TomorrowPreviewCard"));
+  refreshButton(card.render()).onClick();
+  await settle(60);
+  const text = textOf(card.render());
+  assert.ok(text.includes("Fresh headline"));
+  assert.match(text, /Updated just now/);
+  assert.ok(world.storage.has("rpai:offline:v1:dashboard:tomorrow_preview:A"));
+  assert.equal(world.calls.length, 1);
+});
+
+test("a refused Refresh keeps the previous result on screen (the allowance message is shown too)", async () => {
+  const world = makeWorld();
+  seed(world, "right_now", "A", SAMPLE.right_now, 5 * HOUR);
+  world.respond = () =>
+    new Response(JSON.stringify({ code: "daily_limit" }), { status: 429, headers: { "Content-Type": "application/json" } });
+  const card = mount(world.load("src/components/RightNowCard.tsx").RightNowCard, cardProps("RightNowCard"));
+  refreshButton(card.render()).onClick();
+  await settle(60);
+  const text = textOf(card.render());
+  assert.ok(text.includes(SAMPLE_TEXT.right_now), "previous plan is not thrown away");
+  assert.match(text, /Updated 5 h ago/);
+  assert.equal(text.split("used your AI allowance").length - 1, 1, "and it says why Refresh did nothing: " + text);
+});
+
+test("the brief card shows its age too", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src/components/AIBriefCard.tsx"), "utf8");
+  assert.match(src, /updatedText/);
+});
+
+test("optional automatic daily generation was deliberately not added", () => {
+  const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
+  assert.doesNotMatch(read("src/lib/dashboard-ai.ts"), /autoRefresh|AUTO_REFRESH|once per (local )?day/i);
+  assert.match(read("src/lib/dashboard-ai.ts"), /enabled: false/);
 });
