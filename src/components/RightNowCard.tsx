@@ -123,6 +123,9 @@ export function RightNowCard({
         </button>
       </header>
 
+      {!data && !loading && !error && (
+        <p className="mt-3 text-sm text-muted-foreground">Tap refresh for your next step using your AI allowance.</p>
+      )}
       {!data && loading && (
         <div className="relative z-10 mt-4 space-y-3">
           <div className="h-7 w-3/4 animate-pulse rounded-lg bg-secondary" />

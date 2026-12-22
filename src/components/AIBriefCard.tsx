@@ -238,6 +238,9 @@ export function AIBriefCard({
             Sign in to load your brief.
           </div>
         )}
+        {hasSession && !data && !isFetching && !isError && (
+          <p className="text-sm text-muted-foreground">Tap refresh for your brief using your AI allowance.</p>
+        )}
         {hasSession !== false && isLoading && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-glow" />
