@@ -48,6 +48,11 @@ export async function logAIRequest(
 /** Max time to wait for the budget RPC before treating it as unavailable. */
 export const BUDGET_RPC_TIMEOUT_MS = 4000;
 
+// During a rolling deployment the server may precede Drizzle 0006. Cache
+// only schema availability, never decisions about an individual user.
+let nextSchemaProbe = 0;
+let reservationSchemaSeen = false;
+
 /**
  * Daily token cap check. Fails CLOSED: if the budget RPC errors, throws, hangs
  * past BUDGET_RPC_TIMEOUT_MS, or returns anything other than a boolean, we
@@ -64,15 +69,30 @@ export async function checkAIBudget(
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("has_ai_budget timeout")), BUDGET_RPC_TIMEOUT_MS);
     });
-    const id = hold ? crypto.randomUUID() : undefined;
-    const { data, error } = await Promise.race([
-      Promise.resolve(
-        hold
-          ? admin.rpc("reserve_ai_budget", { _user_id: userId, _id: id, _units: hold.units })
-          : admin.rpc("has_ai_budget", { _user_id: userId }),
-      ),
+    let id = hold && Date.now() >= nextSchemaProbe ? crypto.randomUUID() : undefined;
+    const existingGate = () => admin.rpc("has_ai_budget", { _user_id: userId });
+    let result = await Promise.race([
+      hold && id
+        ? admin.rpc("reserve_ai_budget", { _user_id: userId, _id: id, _units: hold.units })
+        : existingGate(),
       timeout,
     ]);
+    // Only PostgREST's exact missing-function response qualifies. An outage,
+    // permission failure, busy hold or refusal must never retry via another gate.
+    if (
+      id &&
+      !reservationSchemaSeen &&
+      result.error?.code === "PGRST202" &&
+      result.error.message.includes("public.reserve_ai_budget")
+    ) {
+      nextSchemaProbe = Date.now() + 60_000;
+      id = undefined;
+      result = await Promise.race([existingGate(), timeout]);
+    } else if (id && !result.error) {
+      reservationSchemaSeen = true;
+      nextSchemaProbe = 0;
+    }
+    const { data, error } = result;
     if (error) {
       console.error("has_ai_budget rpc failed", error);
       return "unavailable";
