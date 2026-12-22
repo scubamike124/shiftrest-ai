@@ -87,6 +87,7 @@ import {
   resumeReplyOutput,
 } from "@/lib/companion/speak";
 import { resetTtsProviderHealth, ttsBadgeLabel, ttsReasonMessage } from "@/lib/companion/tts-fetch";
+import { EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
 import {
   consentTapOutcome,
@@ -1387,6 +1388,15 @@ function CompanionPage() {
       speakChunks(chunker.flush());
       emitDebug("ai-done", `${assistant.length}c`);
       markVoice("ai_done");
+      if (isEmptyReply(assistant)) {
+        // A stream that ends with no text: say so in the chat and aloud (never a
+        // blank bubble), and end a hands-free session instead of listening to silence.
+        setMessages([...baseMessages, { role: "assistant", content: EMPTY_REPLY_MESSAGE }]);
+        toast.error("No answer came back. Try again.", MIC_TOAST);
+        replyFailedRef.current = true;
+        track({ event: "voice_turn_failed", stage: "ai" });
+        void speakIfEnabled(EMPTY_REPLY_MESSAGE);
+      }
     } catch (e) {
       if ((e as { name?: string })?.name !== "AbortError") {
         emitDebug("ai-fail", (e as { message?: string })?.message ?? "err");
