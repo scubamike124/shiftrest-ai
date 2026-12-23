@@ -760,6 +760,11 @@ function CompanionPage() {
         // close the microphone stream itself, not just the audio graph, so the OS
         // recording indicator and the call-style audio route are released.
         if (reason === "allowance") micApiRef.current.release();
+        // Any other end of a hands-free session (hidden, muted, crisis, no speech, error...) also
+        // closes the stream: a track that is only disabled is not proof the OS recording indicator
+        // is off. The next tap opens it again. (A user tap is released in handlePushToTalk, after
+        // the open capture has been finalized.)
+        else if (reason !== "user") micApiRef.current.release();
         const msg = stopMessage(reason);
         if (msg) toast(msg, MIC_TOAST);
       },
@@ -959,6 +964,9 @@ function CompanionPage() {
           /* noop */
         }
       }
+      // Hands-free is over: close the microphone stream itself (the audio is already in the blob
+      // that micStop handed to the page), so the OS recording indicator goes off.
+      micApiRef.current.release();
       return;
     }
     if (micState === "listening") {
