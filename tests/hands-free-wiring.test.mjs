@@ -65,7 +65,8 @@ test("hot-mic guards are wired into the page", () => {
 });
 
 test("the recorder resumes any non-running context and aborts cancelled starts", () => {
-  assert.match(mic, /\(c\.state as string\) !== "running"\) \{\s*await Promise\.race\(\[\s*c\.resume\(\)/);
+  // resume once inside the tap, and once more after the permission prompt (bounded), see mic-activation.test.ts
+  assert.match(mic, /\(c\.state as string\) !== "running"\) \{[\s\S]*?await Promise\.race\(\[\s*resumeQuietly\(c\)/);
   assert.match(mic, /audio_context_not_running/);
   assert.match(mic, /stateRef\.current !== "listening" && stateRef\.current !== "requesting"/);
   assert.match(mic, /gen !== genRef\.current/);
@@ -82,7 +83,7 @@ test("hidden app, Stop and stale transcripts (review round 3)", () => {
   assert.ok((body.match(/if \(stale\(\)\) return/g) ?? []).length >= 5);
   assert.match(body, /\} catch \{\s*if \(stale\(\)\) return;/);
   assert.match(body, /if \(!stale\(\)\) setTranscribing\(false\)/);
-  assert.match(mic, /setError\(MIC_START_FAILED_MESSAGE\)/);
+  assert.match(mic, /: MIC_START_FAILED_MESSAGE,\s*\);/);
 });
 
 test("first tap on the mic starts recording and every mic-path toast goes to the top (real-browser review)", () => {

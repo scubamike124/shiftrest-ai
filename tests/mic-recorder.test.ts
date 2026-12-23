@@ -53,9 +53,15 @@ let permState: string | null = null;
 let gumInstant = true;
 let ctxState = "running";
 let resumeBehaviour: "ok" | "hang" | "stay" | "manual" = "ok";
+// A real graph delivers its first frame shortly after it is connected; start() now waits for it
+// ("listening" only when samples flow). `autoFrame = false` simulates a graph that never delivers one.
+let autoFrame = true;
+const silentFrame = () => ({ inputBuffer: { getChannelData: () => new Float32Array(4096) } });
 class FakeProc {
   onaudioprocess: ((e: unknown) => void) | null = null;
-  connect() {}
+  connect() {
+    if (autoFrame) setTimeout(() => this.onaudioprocess?.(silentFrame()), 0);
+  }
   disconnect() {}
 }
 let procs: FakeProc[] = [];
@@ -92,6 +98,7 @@ class FakeCtx {
 let useMicRecorder: typeof import("../src/lib/voice/useMicRecorder").useMicRecorder;
 let RESUME_TIMEOUT_MS: number;
 let MIC_START_FAILED_MESSAGE: string;
+let MIC_AUDIO_PAUSED_MESSAGE: string;
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).window = { AudioContext: FakeCtx };
   const nav: Record<string, unknown> = {
@@ -116,6 +123,7 @@ beforeAll(async () => {
   useMicRecorder = mod.useMicRecorder;
   RESUME_TIMEOUT_MS = mod.RESUME_TIMEOUT_MS;
   MIC_START_FAILED_MESSAGE = mod.MIC_START_FAILED_MESSAGE;
+  MIC_AUDIO_PAUSED_MESSAGE = mod.MIC_AUDIO_PAUSED_MESSAGE;
 });
 
 function mic(opts: Record<string, unknown> = {}) {
@@ -143,6 +151,7 @@ beforeEach(() => {
   gumInstant = true;
   ctxState = "running";
   resumeBehaviour = "ok";
+  autoFrame = true;
 });
 
 describe("useMicRecorder start/cancel tokens", () => {
@@ -272,13 +281,16 @@ describe("useMicRecorder AudioContext resume", () => {
     expect(api.getState()).toBe("listening");
   });
 
-  test("a context that stays suspended fails start() with the friendly message", async () => {
+  test("a context that stays suspended fails start() with a specific, honest message (never a raw code)", async () => {
     resumeBehaviour = "stay";
     ctxState = "suspended";
     const { api, render } = mic();
     await api.start(() => {});
     expect(api.getState()).toBe("error");
-    expect(render().error).toBe(MIC_START_FAILED_MESSAGE);
+    expect(api.getFailure()).toBe("context_not_running");
+    const err = render().error as string;
+    expect(err).toBe(MIC_AUDIO_PAUSED_MESSAGE);
+    expect(err).not.toMatch(/audio_context_not_running/);
     expect(MIC_START_FAILED_MESSAGE).toBe("Couldn't start the microphone. Tap to try again.");
   });
 });

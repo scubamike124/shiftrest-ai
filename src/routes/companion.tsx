@@ -28,6 +28,7 @@ import { PilotPortrait, type PortraitState } from "@/components/companion/PilotP
 import { avatarStateLabel } from "@/components/companion/Avatar";
 import { MIC_START_FAILED_MESSAGE, useMicRecorder, type MicStopMeta } from "@/lib/voice/useMicRecorder";
 import { useCompanionMic } from "@/lib/voice/useCompanionMic";
+import { micDiag } from "@/lib/voice/mic-diagnostics";
 import {
   HandsFreeLoop,
   classifyCapture,
@@ -85,6 +86,7 @@ import {
   speakQueued,
   isReplyPlaying,
   prepareVoicePlayback,
+  isVoicePlaybackUnlocked,
   resumeReplyOutput,
 } from "@/lib/companion/speak";
 import {
@@ -306,6 +308,7 @@ function CompanionPage() {
     stop: micStop,
     cancel: micCancel,
     getState: micGetState,
+    getFailure: micGetFailure,
     error: micError,
     release: micRelease,
   } = useCompanionMic(
@@ -648,6 +651,31 @@ function CompanionPage() {
     };
   }, [signedIn, prefs?.voiceId]);
 
+  // Audio unlock on EVERY kind of first touch, until it has worked. iOS does not treat every
+  // event as an activating gesture (pointerdown may not count; touchend and click do), so the
+  // unlock is tried on all three instead of only the first event, and stops once the shared
+  // AudioContext is running and the silent clip played. The mic tap unlocks the same context.
+  useEffect(() => {
+    if (typeof window === "undefined" || signedIn !== true) return;
+    const events = ["pointerdown", "touchend", "click"] as const;
+    const off = () => events.forEach((t) => window.removeEventListener(t, onGesture));
+    function onGesture() {
+      if (isVoicePlaybackUnlocked()) return off();
+      prepareVoicePlayback();
+    }
+    events.forEach((t) => window.addEventListener(t, onGesture, { passive: true }));
+    return off;
+  }, [signedIn]);
+
+  // The voice debug panel's microphone numbers are collected only while the panel is on
+  // (?voiceDebug=1 or ?debug=1); nothing is kept otherwise.
+  useEffect(() => {
+    const debugQuery =
+      typeof window !== "undefined" && new URLSearchParams(window.location.search).has("debug");
+    micDiag.setEnabled(voiceDebug.enabled || debugQuery);
+    return () => micDiag.setEnabled(false);
+  }, [voiceDebug.enabled]);
+
   // Safety: reset voiceStatus on mount so a stale "speaking" from a previous
   // session can't leave the avatar wedged in the glowing speaking state.
   useEffect(() => {
@@ -749,9 +777,18 @@ function CompanionPage() {
       isReplyAudible: () => isReplyPlaying(),
     });
   }
-  const micApiRef = useRef({ start: micStart, cancel: micCancel, getState: micGetState, release: micRelease });
+  const micApiRef = useRef({
+    start: micStart,
+    cancel: micCancel,
+    getState: micGetState,
+    getFailure: micGetFailure,
+    release: micRelease,
+  });
   const handleCaptureRef = useRef<(blob: Blob | null, meta: MicStopMeta) => void>(() => {});
   const [handsFreeActive, setHandsFreeActive] = useState(false);
+  // The phone paused page audio between turns (call, Siri, another app): a programmatic reopen
+  // cannot resume it, so hands-free waits for ONE tap ("Tap to continue hands-free").
+  const [handsFreeNeedsTap, setHandsFreeNeedsTap] = useState(false);
   const loopRef = useRef<HandsFreeLoop | null>(null);
   if (loopRef.current === null) {
     loopRef.current = new HandsFreeLoop({
@@ -780,8 +817,13 @@ function CompanionPage() {
           handleCaptureRef.current(blob, meta),
         );
       },
+      onNeedsTap: () => {
+        setHandsFreeNeedsTap(true);
+        toast("Tap the mic to continue hands-free.", MIC_TOAST);
+      },
       onStop: (reason) => {
         setHandsFreeActive(false);
+        setHandsFreeNeedsTap(false);
         // A tap on the mic finishes (and sends) the open capture; every other
         // stop throws it away.
         if (reason !== "user") micApiRef.current.cancel();
@@ -807,7 +849,13 @@ function CompanionPage() {
     transcribingRef.current = transcribing;
     crisisRef.current = crisisCard;
     voiceStatusRef.current = voiceStatus;
-    micApiRef.current = { start: micStart, cancel: micCancel, getState: micGetState, release: micRelease };
+    micApiRef.current = {
+      start: micStart,
+      cancel: micCancel,
+      getState: micGetState,
+      getFailure: micGetFailure,
+      release: micRelease,
+    };
     handleCaptureRef.current = onCapture;
   });
   useEffect(() => {
@@ -936,6 +984,7 @@ function CompanionPage() {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
         if (stale()) return;
+        micDiag.update({ sttStatus: res.status }); // debug panel only (a number, no body)
         if (!res.ok) {
           const refusal = await readAIRefusal(res);
           if (stale()) return;
@@ -1003,8 +1052,30 @@ function CompanionPage() {
     if (loop?.active) loop.stop("allowance");
     else micApiRef.current.release();
   }
+  /** Ends a hands-free session from its Stop button (a tap on the mic itself may mean "continue"). */
+  function handleStopHandsFree() {
+    const loop = loopRef.current;
+    if (loop?.active) stopAndDiscard(loop, micApiRef.current, "user");
+    micApiRef.current.release();
+  }
   async function handlePushToTalk() {
     const loop = loopRef.current;
+    if (loop?.active && loop.needsTap) {
+      // The one tap hands-free was waiting for: this gesture resumes the shared audio context and
+      // reopens the microphone, and the SAME session continues.
+      prepareVoicePlayback();
+      if (loop.resumeFromTap()) {
+        setHandsFreeNeedsTap(false);
+        emitDebug("mic-start", "hands-free-resume");
+        captureGenRef.current = pttGenRef.current;
+        await micStart((blob, meta) => handleCaptureRef.current(blob, meta), { native: false });
+        if (loop.active) {
+          if (micGetState() !== "listening") loop.stop("error");
+          else loop.markListening();
+        }
+      }
+      return;
+    }
     if (loop?.active) {
       // A tap ends hands-free. If the mic is open, what was said so far is sent.
       loop.stop("user");
@@ -2182,7 +2253,27 @@ function CompanionPage() {
       {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
       {localPrefs.voiceInputEnabled && (
         <div className="mt-2 flex flex-col items-center gap-1 text-xs text-muted-foreground">
-          {handsFreeActive ? (
+          {handsFreeActive && handsFreeNeedsTap ? (
+            <div className="flex items-center gap-2" role="status" aria-live="polite" data-testid="hands-free-needs-tap">
+              <span className="font-medium text-foreground/90">Tap to continue hands-free</span>
+              <button
+                type="button"
+                onClick={() => void handlePushToTalk()}
+                className="rounded-full border border-border bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground"
+                aria-label="Continue hands-free conversation"
+              >
+                Continue
+              </button>
+              <button
+                type="button"
+                onClick={handleStopHandsFree}
+                className="rounded-full border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                aria-label="Stop hands-free conversation"
+              >
+                Stop
+              </button>
+            </div>
+          ) : handsFreeActive ? (
             <div className="flex items-center gap-2" role="status" aria-live="polite">
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/70" />
