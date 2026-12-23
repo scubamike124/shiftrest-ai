@@ -24,7 +24,7 @@ test("a refused reply (/api/ai daily_limit) marks the turn so replyDone stops as
 });
 
 test("the microphone stream is released, not just muted, when the allowance is used up", () => {
-  assert.match(page, /micApiRef\.current = \{ start: micStart, cancel: micCancel, getState: micGetState, release: micRelease \}/);
+  assert.match(page, /micApiRef\.current = \{\s*start: micStart,\s*cancel: micCancel,\s*getState: micGetState,\s*getFailure: micGetFailure,\s*release: micRelease,\s*\}/);
   assert.match(page, /function onAllowanceRefused\(nextFreeAt\?: string \| null\)[\s\S]*?noteAllowanceRejected\(Date\.now\(\), nextFreeAt\)[\s\S]*?micApiRef\.current\.release\(\)/);
   assert.match(page, /reason === "allowance"[\s\S]{0,120}micApiRef\.current\.release\(\)/);
 });

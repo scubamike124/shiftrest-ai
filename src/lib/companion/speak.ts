@@ -36,6 +36,7 @@ import { planChunks } from "./speech-chunker";
 import { GaplessSpeechQueue, type SchedulerEnv } from "./speech-scheduler";
 import { SpeechAudioCache } from "./speech-cache";
 import { markVoice } from "./voice-timing";
+import { getSharedAudioContext } from "@/lib/voice/shared-audio-context";
 
 // Hard env flag: explicitly disable ElevenLabs (defaults ON).
 // ElevenLabs (paid) is only ever used when the user chose it in Settings
@@ -62,6 +63,10 @@ type SpeechAudio = { blob: Blob; provider: "elevenlabs" | "openai"; key: string 
 const speechCache = new SpeechAudioCache<SpeechAudio>(30);
 
 let audioUnlocked = false;
+/** True once a reply sound has been unlocked by a user gesture (the silent clip played). */
+export function isVoicePlaybackUnlocked(): boolean {
+  return audioUnlocked && levelCtx !== null && levelCtx.state === "running";
+}
 function markAudioUnlocked() {
   if (audioUnlocked) return;
   audioUnlocked = true;
@@ -229,13 +234,13 @@ async function warmOutputDevice(): Promise<void> {
 let contextRecoveryWired = false;
 /** iOS suspends/interrupts the context for calls, Siri, lock and backgrounding: come back when possible. */
 function wireContextRecovery(ctx: AudioContext): void {
-  if (contextRecoveryWired) return;
-  contextRecoveryWired = true;
   try {
     ctx.onstatechange = () => onContextStateChange();
   } catch {
     /* noop */
   }
+  if (contextRecoveryWired) return; // the page-level listeners below are added once
+  contextRecoveryWired = true;
   const resume = () => {
     if (levelCtx && levelCtx.state !== "running") void levelCtx.resume?.().catch(() => undefined);
   };
@@ -252,12 +257,21 @@ function wireContextRecovery(ctx: AudioContext): void {
 function ensureAudioGraph(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    const AC: typeof AudioContext | undefined =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return false;
-    if (!levelCtx) {
-      levelCtx = new AC();
+    // The ONE shared context (also the microphone recorder's): whichever of the two is
+    // started first inside a tap creates and resumes it for both.
+    if (!levelCtx || levelCtx.state === "closed") {
+      const shared = getSharedAudioContext();
+      if (!shared) return false;
+      if (shared !== levelCtx) {
+        const replacing = levelCtx !== null;
+        levelCtx = shared;
+        if (replacing) {
+          // A replacement context has none of the old one's nodes.
+          levelGain = levelShaper = levelMakeup = null;
+          levelAnalyser = null;
+          graphWired = false;
+        }
+      }
       wireContextRecovery(levelCtx);
     }
     if (levelCtx.state === "suspended") levelCtx.resume().catch(() => undefined);

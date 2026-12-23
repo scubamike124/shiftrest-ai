@@ -18,6 +18,7 @@ import {
   type EndReason,
   type TurnKind,
 } from "@/lib/companion/voice-timing";
+import { micDiag } from "@/lib/voice/mic-diagnostics";
 import {
   nativeSttStats,
   readNativeSttFlag,
@@ -57,6 +58,10 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
   useSyncExternalStore(nativeSttStats.subscribe, nativeSttStats.version, nativeSttStats.version);
   const native = nativeSttStats.get();
   const [nativeOn, setNativeOn] = useState(() => readNativeSttFlag());
+  // Microphone numbers (only collected while this panel is on): see lib/voice/mic-diagnostics.ts.
+  useSyncExternalStore(micDiag.subscribe, micDiag.version, micDiag.version);
+  const mic = micDiag.get();
+  const dash = (v: unknown) => (v === null || v === undefined ? "—" : String(v));
 
   return (
     <section
@@ -126,6 +131,29 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
             : "hands-free none"}
         </p>
       )}
+      <div className="mt-2 rounded border border-border/60 p-2" data-testid="mic-diagnostics">
+        <p className="font-medium">Microphone</p>
+        <p className="mt-1 tabular-nums text-[11px]">
+          Audio context {dash(mic.ctxBefore)} → {dash(mic.ctxAfter)}
+          {mic.resumeRetried ? " (resumed twice)" : ""}
+          {mic.resumeError ? ` · resume error: ${mic.resumeError}` : ""}
+        </p>
+        <p className="tabular-nums text-[11px]">
+          Track {dash(mic.trackReadyState)}, muted {dash(mic.trackMuted)}, enabled{" "}
+          {dash(mic.trackEnabled)} · mic error {dash(mic.gumError)} · start failure{" "}
+          {dash(mic.failure)}
+        </p>
+        <p className="tabular-nums text-[11px]">
+          Frames {mic.frames} · level {mic.rms.toFixed(3)} · peak {mic.peak.toFixed(3)} · first frame{" "}
+          {mic.firstFrameMs === null ? "—" : `${mic.firstFrameMs} ms`}
+        </p>
+        <p className="tabular-nums text-[11px]">
+          Recording {dash(mic.blobBytes)} bytes · speech-to-text HTTP {dash(mic.sttStatus)}
+        </p>
+        <p className="mt-1 text-[10px] text-muted-foreground">
+          Numbers and error names only. No audio and no words are stored or sent.
+        </p>
+      </div>
       <div className="mt-2 rounded border border-border/60 p-2" data-testid="native-stt-switch">
         <label className="flex items-start gap-2">
           <input

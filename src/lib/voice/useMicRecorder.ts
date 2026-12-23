@@ -2,13 +2,28 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { encodeWav } from "./wav-encoder";
 import { ENDPOINT_DEFAULTS, Endpointer, trimToSpeech, type EndReason } from "./endpointing";
 import { voiceTiming } from "../companion/voice-timing";
+import { getSharedAudioContext } from "./shared-audio-context";
+import { describeError, micDiag } from "./mic-diagnostics";
 
 export type MicState = "idle" | "requesting" | "listening" | "encoding" | "denied" | "error";
 
 /** Longest start() waits for a suspended / interrupted AudioContext to resume. */
 export const RESUME_TIMEOUT_MS = 2000;
+/**
+ * Longest start() waits for the FIRST audio frame after the graph is connected. A recorder
+ * that never receives a frame is not "listening": it fails with MIC_NO_AUDIO_MESSAGE.
+ */
+export const FIRST_FRAME_TIMEOUT_MS = 3000;
 const defaultNow = () => performance.now();
 export const MIC_START_FAILED_MESSAGE = "Couldn't start the microphone. Tap to try again.";
+/** The phone paused page audio (a call, Siri, another app) and would not resume it. */
+export const MIC_AUDIO_PAUSED_MESSAGE =
+  "Your phone has paused audio for this page (a call or another app may be using it). Tap to try again.";
+/** The microphone opened but no sound samples arrived. */
+export const MIC_NO_AUDIO_MESSAGE = "The microphone opened but no sound is coming in. Tap to try again.";
+
+/** Why the last start() failed (for the hands-free loop and the debug panel). */
+export type MicFailure = "context_not_running" | "no_frames" | "permission" | "other";
 
 /**
  * Passed to the stop callback: whether any voice was heard while recording, and
@@ -80,6 +95,10 @@ export function useMicRecorder(opts: Options = {}) {
   const lastVoiceRef = useRef<number | null>(null);
   const hasVoiceRef = useRef(false);
   const onStopRef = useRef<((blob: Blob | null, meta: MicStopMeta) => void) | null>(null);
+  // Why the last start() failed; null after a successful one.
+  const failureRef = useRef<MicFailure | null>(null);
+  // Ends a start() that is still waiting for its first audio frame (cancel / release).
+  const abortWaitRef = useRef<(() => void) | null>(null);
 
   const setMicState = useCallback((next: MicState) => {
     stateRef.current = next;
@@ -113,8 +132,10 @@ export function useMicRecorder(opts: Options = {}) {
       setMicState("idle");
       setLevel(0);
     }
+    abortWaitRef.current?.();
     try { streamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* noop */ }
-    try { ctxRef.current?.close(); } catch { /* noop */ }
+    // The AudioContext is shared with reply playback (shared-audio-context.ts): closing it here
+    // would silence every later reply. Only this recorder's reference is dropped.
     streamRef.current = null;
     ctxRef.current = null;
     setReserved(false);
@@ -130,9 +151,13 @@ export function useMicRecorder(opts: Options = {}) {
     chunksRef.current = [];
     voicedRef.current = [];
     pauseGraph();
-    if (!all.length) return null;
+    if (!all.length) {
+      micDiag.update({ blobBytes: 0 });
+      return null;
+    }
     // Silence before the first and after the last word is not uploaded.
     const blob = encodeWav(trimToSpeech(all, flags, rate), rate, 16000);
+    micDiag.update({ blobBytes: blob.size });
     return blob.size > 2048 ? blob : null;
   }, [pauseGraph]);
 
@@ -171,6 +196,7 @@ export function useMicRecorder(opts: Options = {}) {
     onStopRef.current = null;
     chunksRef.current = [];
     voicedRef.current = [];
+    abortWaitRef.current?.();
     pauseGraph();
     setMicState("idle");
     setLevel(0);
@@ -223,13 +249,20 @@ export function useMicRecorder(opts: Options = {}) {
         if ((err as Error)?.message === "mic_permission_denied") throw err;
       }
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      // Debug panel: the error NAME only (NotAllowedError, NotFoundError, ...), never the message.
+      micDiag.update({ gumError: (err as { name?: string } | null)?.name || "Error" });
+      throw err;
+    }
     if (epoch !== epochRef.current) {
       // Released (unmount) while the prompt was open: do not keep a live track.
       stream.getTracks().forEach((t) => t.stop());
@@ -241,30 +274,78 @@ export function useMicRecorder(opts: Options = {}) {
   };
 
 
-  const ensureContext = useCallback(async (): Promise<AudioContext> => {
-    // iOS also uses "interrupted" (after a call, Siri or backgrounding); only
-    // "running" delivers audio. A graph that never runs never fires
-    // onaudioprocess, so the silence / max-length timers would never fire either.
-    const ensureRunning = async (c: AudioContext): Promise<AudioContext> => {
-      // iOS can leave resume() pending forever on an interrupted context: bound it.
-      if ((c.state as string) !== "running") {
-        await Promise.race([
-          c.resume().catch(() => {}),
-          new Promise<void>((res) => setTimeout(res, RESUME_TIMEOUT_MS)),
-        ]);
-      }
-      if ((c.state as string) !== "running") throw new Error("audio_context_not_running");
-      return c;
-    };
-    if (ctxRef.current && ctxRef.current.state !== "closed") {
-      return ensureRunning(ctxRef.current);
-    }
-    const Ctx: typeof AudioContext =
-      window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
+  /** Debug panel: the first audio track's readyState / muted / enabled (no labels, no ids). */
+  const sampleTrack = (stream: MediaStream | null) => {
+    if (!micDiag.isEnabled()) return;
+    try {
+      const t = stream?.getAudioTracks()[0] as (MediaStreamTrack & { muted?: boolean }) | undefined;
+      if (!t) return;
+      micDiag.update({
+        trackReadyState: t.readyState ?? null,
+        trackMuted: typeof t.muted === "boolean" ? t.muted : null,
+        trackEnabled: typeof t.enabled === "boolean" ? t.enabled : null,
+      });
+    } catch { /* noop */ }
+  };
+
+  /** Stop the stream itself (not just mute it): the next start() asks the browser for a fresh one. */
+  const dropStream = () => {
+    pauseGraph();
+    try { streamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* noop */ }
+    streamRef.current = null;
+    setReserved(false);
+  };
+
+  /**
+   * The ONE shared AudioContext (also used for reply playback), created and asked to resume
+   * SYNCHRONOUSLY: start() calls this inside the tap handler, before getUserMedia and before any
+   * await, so iOS counts it as part of the user gesture. Returns the pending resume (never rejects).
+   */
+  const unlockContextSync = (): { ctx: AudioContext; resumed: Promise<void> | null } => {
+    const ctx = getSharedAudioContext();
+    if (!ctx) throw new Error("audio_context_unavailable");
     ctxRef.current = ctx;
-    return ensureRunning(ctx);
-  }, []);
+    micDiag.update({ ctxBefore: ctx.state });
+    return { ctx, resumed: (ctx.state as string) === "running" ? null : resumeQuietly(ctx) };
+  };
+
+  /** resume() that never rejects: the rejection text goes to the debug panel only. */
+  const resumeQuietly = (c: AudioContext): Promise<void> => {
+    try {
+      return Promise.resolve(c.resume()).catch((e) => {
+        micDiag.update({ resumeError: describeError(e) });
+      });
+    } catch (e) {
+      micDiag.update({ resumeError: describeError(e) });
+      return Promise.resolve();
+    }
+  };
+
+  /**
+   * Runs after the microphone stream was granted. iOS also uses "interrupted" (after a call, Siri
+   * or backgrounding) and the permission prompt itself can suspend a context that was running a
+   * moment ago; only "running" delivers audio. If the tap-time resume did not get there, resume
+   * ONCE more now (bounded: iOS can leave resume() pending forever), then give up honestly.
+   */
+  const settleContext = async (c: AudioContext, tapResume: Promise<void> | null): Promise<AudioContext> => {
+    if ((c.state as string) !== "running") {
+      micDiag.update({ resumeRetried: tapResume !== null });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        resumeQuietly(c),
+        new Promise<void>((res) => {
+          timer = setTimeout(res, RESUME_TIMEOUT_MS);
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    micDiag.update({ ctxAfter: c.state });
+    if ((c.state as string) !== "running") {
+      failureRef.current = "context_not_running";
+      throw new Error("audio_context_not_running");
+    }
+    return c;
+  };
 
   /**
    * A start() that was cancelled gives up. It only touches the audio graph if no
@@ -281,10 +362,20 @@ export function useMicRecorder(opts: Options = {}) {
       setError(null);
       setMicState("requesting");
       const gen = ++genRef.current;
+      const tapAt = nowFn();
+      failureRef.current = null;
+      micDiag.beginCapture();
       try {
-        const stream = await ensureStream();
+        // 1. INSIDE the tap, before any await: create + resume the shared AudioContext and ask for
+        //    the microphone. Doing the context after the permission prompt (outside the gesture)
+        //    made the first tap fail on iPhone.
+        const unlocked = unlockContextSync();
+        const streamP = ensureStream();
+        const stream = await streamP;
         if (gen !== genRef.current) return abandon(); // cancelled while asking for the mic
-        const ctx = await ensureContext();
+        sampleTrack(stream);
+        // 2. The permission prompt may have suspended the context: retry the resume once.
+        const ctx = await settleContext(unlocked.ctx, unlocked.resumed);
         if (gen !== genRef.current) return abandon(); // cancelled while resuming audio
 
         const src = ctx.createMediaStreamSource(stream);
@@ -308,6 +399,16 @@ export function useMicRecorder(opts: Options = {}) {
         hasVoiceRef.current = false;
         onStopRef.current = onAutoStop ?? null;
 
+        // 3. "listening" is claimed only when samples actually arrive.
+        let gotFrame = false;
+        let frameTimer: ReturnType<typeof setTimeout> | undefined;
+        let settleFrame: (ok: boolean) => void = () => {};
+        const firstFrame = new Promise<boolean>((res) => {
+          settleFrame = res;
+          frameTimer = setTimeout(() => res(false), FIRST_FRAME_TIMEOUT_MS);
+        });
+        abortWaitRef.current = () => settleFrame(false);
+
         proc.onaudioprocess = (e) => {
           // An already queued callback may arrive after stop or a new turn.
           if (procRef.current !== proc) return;
@@ -319,6 +420,12 @@ export function useMicRecorder(opts: Options = {}) {
           let sum = 0;
           for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i];
           const rms = Math.sqrt(sum / copy.length);
+          micDiag.frame(rms, gotFrame ? null : nowFn() - tapAt);
+          if (!gotFrame) {
+            gotFrame = true;
+            setMicState("listening");
+            settleFrame(true);
+          }
           setLevel(rms);
 
           const now = nowFn();
@@ -341,7 +448,18 @@ export function useMicRecorder(opts: Options = {}) {
 
         src.connect(proc);
         proc.connect(ctx.destination);
-        setMicState("listening");
+        const arrived = await firstFrame;
+        if (frameTimer !== undefined) clearTimeout(frameTimer);
+        if (abortWaitRef.current) abortWaitRef.current = null;
+        if (gen !== genRef.current) return abandon(); // cancelled while waiting for sound
+        if (!arrived) {
+          // The graph runs but no samples flow (a muted / dead track, or an interrupted session).
+          // Drop the stream so the next tap asks for a fresh one.
+          failureRef.current = "no_frames";
+          sampleTrack(stream);
+          dropStream();
+          throw new Error("no_audio_frames");
+        }
       } catch (e) {
         if (gen !== genRef.current) return abandon(); // cancelled: cancel() already reset the state
         const name = e instanceof DOMException ? e.name : "";
@@ -351,18 +469,33 @@ export function useMicRecorder(opts: Options = {}) {
           name === "SecurityError" ||
           (e instanceof Error && e.message === "mic_permission_denied")
         ) {
+          failureRef.current = "permission";
+          micDiag.update({ failure: "permission" });
           setMicState("denied");
           setError("Microphone permission denied.");
         } else {
+          const why = (failureRef.current as MicFailure | null) ?? "other";
+          failureRef.current = why;
+          micDiag.update({ failure: why });
           setMicState("error");
           // Always a friendly sentence: raw codes ("audio_context_not_running", "mic_released")
           // and browser error strings are never shown to the user.
-          setError(MIC_START_FAILED_MESSAGE);
+          setError(
+            why === "context_not_running"
+              ? MIC_AUDIO_PAUSED_MESSAGE
+              : why === "no_frames"
+                ? MIC_NO_AUDIO_MESSAGE
+                : MIC_START_FAILED_MESSAGE,
+          );
         }
       }
     },
-    [silenceMs, silenceThreshold, noSpeechMs, maxMs, nowFn, finalize, noteStop, pauseGraph, abandon, ensureStream, ensureContext, setMicState],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [silenceMs, silenceThreshold, noSpeechMs, maxMs, nowFn, finalize, noteStop, pauseGraph, abandon, ensureStream, setMicState],
   );
 
-  return { state, level, error, reserved, start, stop, cancel, getState, release };
+  /** Why the last start() failed (null when it worked). Readable straight after `await start()`. */
+  const getFailure = useCallback((): MicFailure | null => failureRef.current, []);
+
+  return { state, level, error, reserved, start, stop, cancel, getState, getFailure, release };
 }

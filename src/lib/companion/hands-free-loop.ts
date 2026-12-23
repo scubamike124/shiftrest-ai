@@ -34,6 +34,11 @@ export const HANDS_FREE_MAX_REPLY_WAIT_MS = 90_000;
  * interruption), so the loop stops and closes the mic instead of sitting on it.
  */
 export const HANDS_FREE_MAX_LISTEN_MS = 20_000;
+/**
+ * How long the loop waits for the one tap that restarts it after the phone interrupted page
+ * audio (call, Siri, another app). Then it ends with an "interrupted" message.
+ */
+export const HANDS_FREE_MAX_TAP_WAIT_MS = 120_000;
 
 export type HandsFreeStopReason =
   | "user" // tapped the mic or the toggle
@@ -46,6 +51,7 @@ export type HandsFreeStopReason =
   | "muted" // voice replies off or quiet hours: nothing to wait for
   | "max_turns" // bounded loop: ask the user to tap again
   | "stalled" // waited too long for the reply or the audio
+  | "interrupted" // the phone paused page audio and nobody tapped to continue
   | "unmount";
 
 export type GateSnapshot = {
@@ -117,6 +123,8 @@ export function stopMessage(reason: HandsFreeStopReason): string | null {
       return "That was a long conversation, so hands-free is paused. Tap the mic to keep going.";
     case "stalled":
       return "Hands-free paused because the reply took too long. Tap the mic to continue.";
+    case "interrupted":
+      return "Hands-free paused because your phone stopped audio for this page. Tap the mic to continue.";
   }
 }
 
@@ -130,13 +138,19 @@ export type HandsFreeDeps = {
   now(): number;
   /** Is it safe to open the mic right now? Evaluated before every reopen. */
   gate(): GateResult;
-  /** Open the recorder (programmatically). Resolves true if it is now recording. */
-  listen(): Promise<boolean>;
+  /**
+   * Open the recorder (programmatically). Resolves true if it is now recording, "needs_tap" if
+   * the phone has paused page audio and only a tap (a user gesture) can restart it, false for
+   * any other failure.
+   */
+  listen(): Promise<boolean | "needs_tap">;
+  /** The loop is waiting for one tap to continue (audio was interrupted). Show it. Optional. */
+  onNeedsTap?(): void;
   /** Called exactly once per session when it ends. The page cancels any open capture here. */
   onStop(reason: HandsFreeStopReason): void;
 };
 
-type Phase = "off" | "listening" | "awaiting_reply" | "awaiting_speech" | "cooldown";
+type Phase = "off" | "listening" | "awaiting_reply" | "awaiting_speech" | "cooldown" | "needs_tap";
 
 export class HandsFreeLoop {
   private deps: HandsFreeDeps;
@@ -301,7 +315,7 @@ export class HandsFreeLoop {
     // Armed BEFORE the recorder opens: a start that hangs (an iOS audio context that
     // never resumes) must not leave the mic open with nothing to time it out.
     this.armListenWatchdog();
-    let p: Promise<boolean>;
+    let p: Promise<boolean | "needs_tap">;
     try {
       p = this.deps.listen();
     } catch {
@@ -313,6 +327,7 @@ export class HandsFreeLoop {
       (ok) => {
         if (sid !== this.session || aid !== this.attempt) return;
         this.opening = false;
+        if (ok === "needs_tap") return this.needTap();
         if (!ok) this.stop("error");
       },
       () => {
@@ -321,6 +336,43 @@ export class HandsFreeLoop {
         this.stop("error");
       },
     );
+  }
+
+  /**
+   * The programmatic reopen failed because the phone paused page audio: without a user gesture
+   * the AudioContext cannot be resumed. Do not stop silently: stay in the session and wait for
+   * ONE tap (resumeFromTap), for a bounded time.
+   */
+  private needTap(): void {
+    if (this._phase !== "listening") return;
+    this.clearTimers();
+    this._phase = "needs_tap";
+    this.captureClosedFlag = false;
+    this.guardTimer = this.deps.timers.set(() => {
+      this.guardTimer = null;
+      if (this._phase === "needs_tap") this.stop("interrupted");
+    }, HANDS_FREE_MAX_TAP_WAIT_MS);
+    this.deps.onNeedsTap?.();
+  }
+
+  /** True while the loop waits for the tap that restarts it. */
+  get needsTap(): boolean {
+    return this._phase === "needs_tap";
+  }
+
+  /**
+   * The user tapped while the loop waited for a tap: continue the same session (turn count and
+   * silent streak are kept). The caller opens the first capture itself, inside that tap, then
+   * calls markListening(). Returns false when the loop was not waiting.
+   */
+  resumeFromTap(): boolean {
+    if (this._phase !== "needs_tap") return false;
+    this.clearTimers();
+    this.opening = false;
+    this.captureClosedFlag = false;
+    this.session += 1; // an older reopen's late result is stale
+    this._phase = "listening";
+    return true;
   }
 
   private armListenWatchdog(): void {
@@ -367,6 +419,8 @@ export class HandsFreeLoop {
 
 export type RecorderLike = {
   start(onStop: (blob: Blob | null, meta: { heardVoice: boolean }) => void): Promise<void>;
+  /** Why the last start() failed (optional: recorders without it never report "needs_tap"). */
+  getFailure?(): string | null;
   /** Stops recording OR aborts a start that is still opening; discards the audio. */
   cancel(): void;
   getState(): string;
@@ -380,13 +434,17 @@ export async function openCapture(
   loop: { active: boolean },
   rec: RecorderLike,
   onStop: (blob: Blob | null, meta: { heardVoice: boolean }) => void,
-): Promise<boolean> {
+): Promise<boolean | "needs_tap"> {
   await rec.start(onStop);
   if (!loop.active) {
     rec.cancel();
     return false;
   }
-  return rec.getState() === "listening";
+  if (rec.getState() === "listening") return true;
+  // The phone paused page audio (or the graph delivers no sound) and a programmatic start
+  // cannot resume it: that is a "tap to continue", not an error.
+  const why = rec.getFailure?.();
+  return why === "context_not_running" || why === "no_frames" ? "needs_tap" : false;
 }
 
 /** End the session (if any) and throw away anything the mic has (hard reset, Stop). */
