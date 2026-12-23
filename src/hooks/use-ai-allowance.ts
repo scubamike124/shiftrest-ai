@@ -7,9 +7,19 @@ import { useEffect, useSyncExternalStore } from "react";
 import { createAllowanceStore } from "@/lib/ai/allowance-store";
 import { getAIAllowanceFn } from "@/lib/ai/allowance.functions";
 import { AI_USAGE_EVENT } from "@/lib/ai/usage-events";
-import type { MeterView } from "@/lib/ai/allowance";
+import type { AllowanceSnapshot, MeterView } from "@/lib/ai/allowance";
 
 const store = createAllowanceStore({ fetchSnapshot: () => getAIAllowanceFn() });
+/**
+ * The latest allowance snapshot the server computed, or null while it is being re-read, after an
+ * error, or before sign-in. Read-only: for the voice-turn preflight (voicePreflight), which only
+ * refuses on a trustworthy "not enough" number and otherwise leaves the decision to the server.
+ */
+export function peekAllowanceSnapshot(): AllowanceSnapshot | null {
+  const v = store.getView();
+  return v.status === "ready" ? v.snapshot : null;
+}
+
 const SERVER_VIEW: MeterView = { status: "checking", snapshot: null };
 
 export function useAIAllowance(userId: string | null, opts: { pollMs?: number } = {}): MeterView {

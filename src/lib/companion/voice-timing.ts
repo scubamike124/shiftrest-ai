@@ -36,6 +36,8 @@ const SOUND_MARKS: ReadonlySet<VoiceMark> = new Set<VoiceMark>([
 
 export type TurnKind = "tap" | "hands_free" | "typed";
 export type EndReason = "silence" | "no_speech" | "max_length" | "manual";
+/** Where the words came from: the phone's own recogniser, or the network /api/stt call. */
+export type SttPath = "native" | "network";
 
 export type VoiceTurn = {
   /** 1-based number of this turn in the page session. */
@@ -47,6 +49,10 @@ export type VoiceTurn = {
   endReason: EndReason | null;
   /** Monotonic ms per mark (first occurrence wins). */
   marks: Partial<Record<VoiceMark, number>>;
+  /** Set only when known: which speech-to-text path produced this turn's words. */
+  sttPath?: SttPath;
+  /** Set only when the spoken "one moment" cue played during this turn. */
+  lateCue?: boolean;
   server?: Partial<Record<"stt" | "ai", { prepare: number; upstream: number; usage?: number }>>;
 };
 
@@ -194,6 +200,10 @@ export type TurnRow = {
   firstSound: number | null;
   /** First sound minus the silence wait: what the pipeline itself cost. */
   afterEndpoint: number | null;
+  /** First voice clip fully received until the sound started (decode + start). */
+  play: number | null;
+  sttPath: SttPath | null;
+  lateCue: boolean;
 };
 
 /** The last `limit` turns that got a first sound, oldest first, one row each. */
@@ -212,8 +222,67 @@ export function turnTable(turns: readonly VoiceTurn[], limit = PANEL_TURNS): Tur
       tts: d.tts_clip ?? null,
       firstSound: total,
       afterEndpoint: total !== null && endpoint !== null ? Math.max(0, total - endpoint) : total,
+      play: d.to_sound ?? null,
+      sttPath: t.sttPath ?? null,
+      lateCue: t.lateCue === true,
     };
   });
+}
+
+/**
+ * How many turns this visit had, and how they went. Counts only (no audio, no words), so the
+ * owner can tell a median of five good turns from five good ones out of twelve attempts.
+ */
+export type TurnCounts = {
+  /** Turns started (the ring keeps the latest 20). */
+  total: number;
+  /** Turns that reached a first reply sound. */
+  withSound: number;
+  /** Turns that never produced a first sound (refused, silent, failed or abandoned). */
+  noSound: number;
+  byKind: Record<TurnKind, number>;
+  /** Turns whose words came from the on-device recogniser / the network call. */
+  nativeStt: number;
+  networkStt: number;
+  /** Turns during which the "one moment" cue was spoken. */
+  lateCue: number;
+};
+
+export function turnCounts(turns: readonly VoiceTurn[]): TurnCounts {
+  const out: TurnCounts = {
+    total: turns.length,
+    withSound: 0,
+    noSound: 0,
+    byKind: { tap: 0, hands_free: 0, typed: 0 },
+    nativeStt: 0,
+    networkStt: 0,
+    lateCue: 0,
+  };
+  for (const t of turns) {
+    if (t.marks.playback_start !== undefined) out.withSound++;
+    else out.noSound++;
+    out.byKind[t.kind]++;
+    if (t.sttPath === "native") out.nativeStt++;
+    else if (t.sttPath === "network") out.networkStt++;
+    if (t.lateCue) out.lateCue++;
+  }
+  return out;
+}
+
+/** Median time to first sound per turn kind (tap vs hands-free), over the same window as the table. */
+export function medianByKind(
+  turns: readonly VoiceTurn[],
+  limit = PANEL_TURNS,
+): Partial<Record<TurnKind, { n: number; median: number }>> {
+  const per: Partial<Record<TurnKind, number[]>> = {};
+  for (const r of turnTable(turns, limit)) {
+    if (r.firstSound !== null) (per[r.kind] ??= []).push(r.firstSound);
+  }
+  const out: Partial<Record<TurnKind, { n: number; median: number }>> = {};
+  for (const k of Object.keys(per) as TurnKind[]) {
+    out[k] = { n: per[k]!.length, median: medianOf(per[k]!) as number };
+  }
+  return out;
 }
 
 export type LatencySummary = {
@@ -256,7 +325,12 @@ export type TimingStore = {
   /** Records a mark on the open turn (first occurrence wins). Ignored when no turn is open. */
   mark(name: VoiceMark, at?: number): void;
   /** Sets facts about the open turn (kind, how the recording ended). */
-  annotate(info: { kind?: TurnKind; endReason?: EndReason }): void;
+  annotate(info: {
+    kind?: TurnKind;
+    endReason?: EndReason;
+    sttPath?: SttPath;
+    lateCue?: boolean;
+  }): void;
   /**
    * The /api/ai request is leaving. Joins the open spoken turn; starts a typed
    * turn when none is open (or always, with `fresh`: a message typed by hand).
@@ -353,6 +427,8 @@ export function createTimingStore(opts: TimingOptions = {}): TimingStore {
       if (!t) return;
       if (info.kind) t.kind = info.kind;
       if (info.endReason) t.endReason = info.endReason;
+      if (info.sttPath) t.sttPath = info.sttPath;
+      if (info.lateCue) t.lateCue = true;
       bump();
     },
     markAiRequest(at, fresh) {

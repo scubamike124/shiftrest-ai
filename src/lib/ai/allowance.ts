@@ -299,3 +299,56 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
     tone: s.state === "low" ? "low" : "neutral",
   };
 }
+
+// -------------------------------------------------------- voice-turn preflight
+
+export type VoicePreflight =
+  | { blocked: false }
+  | { blocked: true; message: string; nextFreeAt: string | null; left: number };
+
+/** A snapshot older than this is not trusted to refuse a turn (the server decides instead). */
+export const PREFLIGHT_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Should the page refuse a voice turn BEFORE recording and uploading it?
+ *
+ * Speech to text is charged before /api/ai reaches its reply gate, and the gate refuses any
+ * reply that starts with fewer than AI_COACH_HOLD_UNITS left. So with 1 to 2,199 units left,
+ * every attempt used to burn transcription units and still end in "used up". When the
+ * allowance snapshot the page already holds says there is less than one reply's hold left,
+ * say so now and record nothing.
+ *
+ * This only ever refuses on a trustworthy "not enough" snapshot: unlimited roles, a missing,
+ * errored or old snapshot, or one whose "more frees up" time has already passed (so the number
+ * may be too low now) are all allowed through, and the server stays the authority on every
+ * request. Nothing here changes a charge, a limit or a role.
+ */
+export function voicePreflight(
+  snapshot: AllowanceSnapshot | null | undefined,
+  opts: FormatOptions & { now?: TimeLike } = {},
+): VoicePreflight {
+  const now = ms(opts.now ?? Date.now());
+  const s = snapshot;
+  if (!s || s.unlimited || s.remaining == null || !Number.isFinite(s.remaining)) {
+    return { blocked: false };
+  }
+  const checked = Date.parse(s.checkedAt);
+  if (!Number.isFinite(checked) || now - checked > PREFLIGHT_MAX_AGE_MS || checked > now + 60_000) {
+    return { blocked: false };
+  }
+  if (s.remaining >= AI_COACH_HOLD_UNITS) return { blocked: false };
+  const next = formatNextFree(s.nextFreeAt, now, opts);
+  // Units may have freed up since the snapshot was taken: let the server decide.
+  if (next?.past) return { blocked: false };
+  const lead =
+    s.remaining > 0
+      ? "Not enough AI allowance left to start a new voice reply."
+      : "AI allowance is used up for now.";
+  const tail = next ? `More frees up at ${next.sentence}.` : `It frees up gradually over a rolling ${s.windowHours} h window.`;
+  return {
+    blocked: true,
+    message: `${lead} Nothing was recorded. ${tail}`,
+    nextFreeAt: s.nextFreeAt,
+    left: s.remaining,
+  };
+}

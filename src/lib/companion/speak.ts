@@ -899,12 +899,18 @@ function createQueue(): SpeechQueue {
             detail: { text: chunk.text, mode: chunk.meta?.mode ?? "normal" },
           }),
         );
+        // A canned device-voice line (the "one moment" cue, a greeting repeat) is not the reply:
+        // it must never be timed as the turn's first sound. A reply chunk that starts behind a
+        // cue that is still speaking is the first sound (markVoice keeps only the first).
+        const isReply = !chunk.meta?.deviceOnly;
         if (!speakingNow) {
           speakingNow = true;
-          markVoice("playback_start");
+          if (isReply) markVoice("playback_start");
           track({ event: "voice_played", chars: chunk.text.length });
           emitStatus("started");
           startLevelMeter();
+        } else if (isReply) {
+          markVoice("playback_start");
         }
       },
       // A chunk no provider could speak (every provider failed, or it is very

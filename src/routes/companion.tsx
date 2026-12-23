@@ -27,6 +27,7 @@ import { type OrbState } from "@/components/PilotOrb";
 import { PilotPortrait, type PortraitState } from "@/components/companion/PilotPortrait";
 import { avatarStateLabel } from "@/components/companion/Avatar";
 import { MIC_START_FAILED_MESSAGE, useMicRecorder, type MicStopMeta } from "@/lib/voice/useMicRecorder";
+import { useCompanionMic } from "@/lib/voice/useCompanionMic";
 import {
   HandsFreeLoop,
   classifyCapture,
@@ -115,6 +116,9 @@ import {
 
 import { DebugHUD } from "@/components/companion/DebugHUD";
 import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
+import { voicePreflight } from "@/lib/ai/allowance";
+import { createLateCue } from "@/lib/voice/late-cue";
+import { peekAllowanceSnapshot } from "@/hooks/use-ai-allowance";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
 import { pickGreetingVoice } from "@/lib/companion/greeting-voice";
 import { useVoiceDebug } from "@/components/companion/useVoiceDebug";
@@ -304,7 +308,10 @@ function CompanionPage() {
     getState: micGetState,
     error: micError,
     release: micRelease,
-  } = useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true });
+  } = useCompanionMic(
+    useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true }),
+    () => getAIConsentState().status === "granted" && document.visibilityState === "visible",
+  );
   const [transcribing, setTranscribing] = useState(false);
 
   // Voice engine — OpenAI Realtime over WebRTC. Replaces the legacy
@@ -697,8 +704,10 @@ function CompanionPage() {
     sendingRef.current = sending;
   });
   useEffect(() => {
+    const cue = tapCueRef.current;
     return () => {
       pttGenRef.current += 1;
+      cue?.cancel();
     };
   }, []);
   // ── Hands-free conversation ───────────────────────────────────────
@@ -721,6 +730,25 @@ function CompanionPage() {
   // pttGenRef as it was when the current capture STARTED: a reset in between drops the audio.
   const captureGenRef = useRef(0);
   const speakSeqRef = useRef(0);
+  // A spoken "one moment" for a TAP turn whose reply is late (speech to text + AI + the first
+  // voice clip take longer than about 2.5 s). Device voice only (no /api/tts request, no
+  // allowance), armed when the recording is sent, dropped the moment the first real reply
+  // sentence is queued, the reply is already audible, or the turn ends without a reply. Never
+  // armed for hands-free turns: their speech events race the loop (see transcribeAndSend).
+  const cueSpokenRef = useRef(false);
+  const tapCueRef = useRef<ReturnType<typeof createLateCue> | null>(null);
+  if (tapCueRef.current === null) {
+    tapCueRef.current = createLateCue({
+      speak: (text) => {
+        cueSpokenRef.current = true;
+        voiceTiming.annotate({ lateCue: true }); // a count for the voice timing panel, nothing else
+        speakQueued(text, { source: "assistant_reply", deviceOnly: true });
+      },
+      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeout: (h) => window.clearTimeout(h as number),
+      isReplyAudible: () => isReplyPlaying(),
+    });
+  }
   const micApiRef = useRef({ start: micStart, cancel: micCancel, getState: micGetState, release: micRelease });
   const handleCaptureRef = useRef<(blob: Blob | null, meta: MicStopMeta) => void>(() => {});
   const [handsFreeActive, setHandsFreeActive] = useState(false);
@@ -737,7 +765,8 @@ function CompanionPage() {
           visible: typeof document === "undefined" || document.visibilityState === "visible",
           consentGranted: getAIConsentState().status === "granted",
           crisisCard: crisisRef.current,
-          allowanceExhausted: isAllowanceCoolingDown(),
+          allowanceExhausted:
+            isAllowanceCoolingDown() || voicePreflight(peekAllowanceSnapshot()).blocked,
           repliesAudible: repliesAudibleNow(),
           speaking: voiceStatusRef.current === "speaking" || speechOutstandingRef.current,
           sending: sendingRef.current,
@@ -841,7 +870,16 @@ function CompanionPage() {
     loop?.captureClosed(); // the mic is closed: the listen watchdog ends here
     const gen = captureGenRef.current;
     if (gen !== pttGenRef.current) return; // the conversation was reset while recording
-    voiceTiming.annotate({ kind: loop?.active ? "hands_free" : "tap" });
+    voiceTiming.annotate({
+      kind: loop?.active ? "hands_free" : "tap",
+      sttPath: typeof meta.localText === "string" ? "native" : "network",
+    });
+    if (typeof meta.localText === "string") {
+      // On-device capture (tap turns only, behind the default-OFF flag): the words are already
+      // final and no audio exists to upload.
+      void transcribeAndSend(null, !!loop?.active, gen, meta.localText);
+      return;
+    }
     if (loop?.active) {
       // Hands-free: a capture with no voice is not worth a transcription call.
       if (!meta.heardVoice || !blob || blob.size < 2000) {
@@ -854,7 +892,12 @@ function CompanionPage() {
     void transcribeAndSend(blob, false, gen);
   }
 
-  async function transcribeAndSend(blob: Blob | null, inLoop = false, gen = pttGenRef.current) {
+  async function transcribeAndSend(
+    blob: Blob | null,
+    inLoop = false,
+    gen = pttGenRef.current,
+    localText?: string,
+  ) {
     const loop = loopRef.current;
     const silence = () => {
       if (!inLoop) toast("I didn't hear anything. Tap the mic and try again.", MIC_TOAST);
@@ -863,7 +906,7 @@ function CompanionPage() {
     const failed = () => {
       if (inLoop && loop?.active) loop.stop("error");
     };
-    if (!blob || blob.size < 2000) {
+    if (localText === undefined && (!blob || blob.size < 2000)) {
       silence();
       return;
     }
@@ -873,40 +916,47 @@ function CompanionPage() {
     // The mic can interrupt playback on iOS. Recover while STT runs, before
     // the first clip arrives, for both tap and hands-free turns.
     resumeReplyOutput();
-    markVoice("stt_request_start");
+    markVoice("stt_request_start"); // on-device capture already marked this stage: the first mark wins
+    if (!inLoop) {
+      cueSpokenRef.current = false;
+      tapCueRef.current?.arm();
+    }
     try {
-      const form = new FormData();
-      form.append("file", blob, "voice.wav");
-      form.append("language", "en");
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (stale()) return;
-      const res = await aiFetch("/api/stt", {
-        method: "POST",
-        body: form,
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (stale()) return;
-      if (!res.ok) {
-        const refusal = await readAIRefusal(res);
+      let text: string | undefined = localText;
+      if (localText === undefined) {
+        const form = new FormData();
+        form.append("file", blob as Blob, "voice.wav");
+        form.append("language", "en");
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
         if (stale()) return;
-        if (refusal) {
-          toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
-          if (refusal.kind === "daily_limit") {
-            // One message (the toast above), no "something went wrong", mic released.
-            onAllowanceRefused(refusal.nextFreeAt);
-            return;
+        const res = await aiFetch("/api/stt", {
+          method: "POST",
+          body: form,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (stale()) return;
+        if (!res.ok) {
+          const refusal = await readAIRefusal(res);
+          if (stale()) return;
+          if (refusal) {
+            toastAIRefusal(refusal, "I couldn't understand that. You can type your message instead.");
+            if (refusal.kind === "daily_limit") {
+              // One message (the toast above), no "something went wrong", mic released.
+              onAllowanceRefused(refusal.nextFreeAt);
+              return;
+            }
+          } else {
+            toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
           }
-        } else {
-          toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
+          failed();
+          return;
         }
-        failed();
-        return;
+        text = ((await res.json()) as { text?: string }).text;
+        if (stale()) return;
+        markVoice("stt_response");
+        captureServerTiming("stt", res.headers); // page left or conversation reset
       }
-      const { text } = (await res.json()) as { text?: string };
-      if (stale()) return;
-      markVoice("stt_response");
-      captureServerTiming("stt", res.headers); // page left or conversation reset
       const heard = (text ?? "").trim();
       if (classifyCapture(true, heard) === "silence") {
         silence();
@@ -934,6 +984,10 @@ function CompanionPage() {
       toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
       failed();
     } finally {
+      // Every exit without a reply (silence, refusal, error, stale) ends the cue's wait. A cue
+      // already speaking is left to finish by itself.
+      tapCueRef.current?.cancel();
+      cueSpokenRef.current = false;
       // A stale call must not flip the flag of a newer transcription (reset/Stop already cleared it).
       if (!stale()) setTranscribing(false);
     }
@@ -1002,6 +1056,14 @@ function CompanionPage() {
       );
       return;
     }
+    // The meter's own number says less than one reply is left: STT is charged before the reply
+    // gate, so recording now would burn units and still end in "used up". Refuse before the mic
+    // opens. The server stays the authority (this only acts on a fresh, trustworthy snapshot).
+    const preflight = voicePreflight(peekAllowanceSnapshot());
+    if (preflight.blocked) {
+      toast(preflight.message, MIC_TOAST);
+      return;
+    }
     try {
       stopSpeaking();
     } catch {
@@ -1018,8 +1080,10 @@ function CompanionPage() {
       loop.start();
       setHandsFreeActive(true);
     }
+    // On-device recognition is offered to TAP turns only (and only behind its default-OFF flag):
+    // hands-free restarts open the recorder themselves, without this option.
     captureGenRef.current = pttGenRef.current;
-    await micStart((blob, meta) => handleCaptureRef.current(blob, meta));
+    await micStart((blob, meta) => handleCaptureRef.current(blob, meta), { native: !handsFree });
     if (handsFree && loop?.active) {
       // The mic would not open (blocked or failed): the banner explains, no loop.
       if (micGetState() !== "listening") loop.stop("user");
@@ -1074,6 +1138,7 @@ function CompanionPage() {
   // Slice 10 — assistant TTS helper. Delegates to the centralized speak()
   // gate which enforces voice prefs, quiet hours, and cancel-prior policy.
   async function speakIfEnabled(text: string, opts: { deviceOnly?: boolean } = {}) {
+    tapCueRef.current?.cancel(); // this IS the reply: no cue after it
     const seq = ++speakSeqRef.current;
     speechOutstandingRef.current = true;
     await speak(text, {
@@ -1095,6 +1160,7 @@ function CompanionPage() {
   async function runAction(
     action: CompanionAction,
   ): Promise<ReturnType<typeof executeAction> extends Promise<infer R> ? R : never> {
+    tapCueRef.current?.cancel();
     const d = describeAction(action);
     track({ event: "action_started", kind: action.kind, destructive: isDestructive(action) });
     recordHistory({
@@ -1366,6 +1432,7 @@ function CompanionPage() {
             "I heard you, but I couldn't reach my AI brain just now. Your message is still here — try again in a moment or type below.";
         // Upgrade prompt: only for the user's own allowance, never inside the
         // iPhone app (Guideline 3.1.1). Both rules live in toastAIRefusal.
+        tapCueRef.current?.cancel();
         toastAIRefusal(refusal, "Companion is unavailable");
         setMessages([...baseMessages, { role: "assistant", content: fallback }]);
         replyFailedRef.current = true;
@@ -1384,7 +1451,9 @@ function CompanionPage() {
       // Phase D — early speech: start a fresh TTS turn, then enqueue the
       // first complete sentence as soon as it streams in. Remaining text
       // is enqueued after streaming completes; chunks play sequentially.
-      beginSpeakTurn();
+      // A "one moment" cue that is already speaking is not cut: the first reply chunk queues
+      // behind it and its clip is fetched meanwhile.
+      if (!cueSpokenRef.current) beginSpeakTurn();
       // Sentence chunks are released the moment they are final (the first one
       // small, so audio starts while the model is still writing); the speech
       // scheduler requests them from the TTS provider two ahead of playback
@@ -1396,6 +1465,8 @@ function CompanionPage() {
         for (const c of chunks) {
           const segment = bulletsToProse(c.text).trim();
           if (segment) {
+            // The first real sentence is on its way: a cue that has not started never will.
+            tapCueRef.current?.cancel();
             // Only a chunk that was really queued will ever report "turn ended".
             if (
               speakQueued(segment, {
@@ -1469,6 +1540,7 @@ function CompanionPage() {
         void speakIfEnabled(EMPTY_REPLY_MESSAGE, { deviceOnly: true });
       }
     } catch (e) {
+      tapCueRef.current?.cancel();
       if ((e as { name?: string })?.name !== "AbortError") {
         emitDebug("ai-fail", (e as { message?: string })?.message ?? "err");
         toast.error(e instanceof Error ? e.message : "Something went wrong");
@@ -1492,6 +1564,7 @@ function CompanionPage() {
   function handleStop() {
     if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
     pttGenRef.current += 1; // a transcript still in flight is dropped, not sent and spoken
+    tapCueRef.current?.cancel();
     setTranscribing(false);
     abortRef.current?.abort();
     stopSpeaking();
@@ -1501,6 +1574,7 @@ function CompanionPage() {
   function handleHardReset() {
     if (loopRef.current) stopAndDiscard(loopRef.current, micApiRef.current);
     pttGenRef.current += 1;
+    tapCueRef.current?.cancel();
     abortRef.current?.abort();
     stopSpeaking();
     setSending(false);
