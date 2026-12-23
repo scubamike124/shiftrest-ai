@@ -23,6 +23,14 @@
 export const AI_ALLOWANCE_WINDOW_HOURS = 24;
 export const AI_ALLOWANCE_SUBSCRIBED_CAP = 500_000;
 export const AI_ALLOWANCE_DEFAULT_CAP = 15_000;
+/**
+ * What /api/ai reserves before it starts a reply (log.server reserve_ai_budget). A request is
+ * refused as "used up" when ai_remaining is below this, even though some units are left, so the
+ * meter must not say "N% left" without also saying a reply may not start. Same numbers the route
+ * uses (one place), values unchanged.
+ */
+export const AI_COACH_HOLD_UNITS = 2200;
+export const AI_CARD_HOLD_UNITS = 1800;
 /** Below this share of the cap left the meter turns to its "low" state. */
 export const AI_ALLOWANCE_LOW_SHARE = 0.2;
 
@@ -272,6 +280,18 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
   const raw = cap > 0 ? Math.round((left / cap) * 100) : 0;
   const percent = left > 0 ? Math.min(raw, left < cap ? 99 : 100) : 0;
   const shown = left > 0 ? Math.max(1, percent) : 0;
+  // A little is left, but less than a reply reserves: the server refuses a new voice reply
+  // (and says "used up") until more frees up. Say so here instead of promising a reply.
+  if (left > 0 && left < AI_COACH_HOLD_UNITS) {
+    return {
+      label: `AI allowance: ${shown}% left`,
+      detail: `Not enough left to start a new voice reply. ${
+        next && !next.past ? `More frees up at ${next.sentence}.` : rolling
+      }`,
+      percent: shown,
+      tone: "low",
+    };
+  }
   return {
     label: `AI allowance: ${shown}% left`,
     detail: next && !next.past ? `${rolling} Next frees up at ${next.sentence}.` : rolling,
