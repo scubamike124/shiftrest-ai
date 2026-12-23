@@ -8,6 +8,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import {
+  evaluatePass,
   latencySummary,
   medianByKind,
   readoutRows,
@@ -18,6 +19,7 @@ import {
   type EndReason,
   type TurnKind,
 } from "@/lib/companion/voice-timing";
+import { BUILD_COMMIT, BUILD_ID } from "@/lib/build-info";
 import { micDiag } from "@/lib/voice/mic-diagnostics";
 import {
   nativeSttStats,
@@ -54,6 +56,8 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
   const table = turnTable(turns);
   const counts = turnCounts(turns);
   const kinds = medianByKind(turns);
+  const pass = evaluatePass(turns);
+  const tts = voiceTiming.ttsCounters();
   // On-device speech recognition test switch (default OFF; this panel is the only place it shows).
   useSyncExternalStore(nativeSttStats.subscribe, nativeSttStats.version, nativeSttStats.version);
   const native = nativeSttStats.get();
@@ -89,6 +93,28 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
       </div>
       <p className="mt-1 font-medium" data-testid="voice-timing-summary">
         {summaryLine(turns)}
+      </p>
+      <p
+        className={`mt-1 font-semibold ${
+          pass.status === "pass"
+            ? "text-emerald-400"
+            : pass.status === "fail"
+              ? "text-red-400"
+              : "text-muted-foreground"
+        }`}
+        data-testid="voice-timing-pass"
+      >
+        Target: {pass.line}
+      </p>
+      <p className="text-[10px] text-muted-foreground" data-testid="voice-timing-pass-rule">
+        PASS = median of {pass.needed} warm hands-free turns in a row ≤ 3 s, p90 ≤ 4 s, no "one
+        moment" cue. The first turn of a visit and tap / typed turns are not counted.
+      </p>
+      <p className="mt-1 tabular-nums text-[11px]" data-testid="voice-timing-build">
+        Build {BUILD_COMMIT} ({BUILD_ID}) · reply audio: streamed {tts.streamed}, whole clip{" "}
+        {tts.wholeClip}, gaps while streaming {tts.gaps}
+        {last?.ttsPath ? ` · last turn: ${last.ttsPath === "pcm_stream" ? "streamed PCM" : "whole mp3 clip"}` : ""}
+        {last?.outputLatencyMs !== undefined ? ` · output latency ${last.outputLatencyMs} ms` : ""}
       </p>
       <p className="mt-1" data-testid="voice-timing-last10">
         {summary.n === 0 ? (
@@ -197,6 +223,9 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
                 AI
               </th>
               <th scope="col" className="px-1 text-right font-normal">
+                Srv
+              </th>
+              <th scope="col" className="px-1 text-right font-normal">
                 Voice
               </th>
               <th scope="col" className="px-1 text-right font-normal">
@@ -213,10 +242,14 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
                 <th scope="row" className="py-0.5 pr-1 font-normal">
                   {r.n}
                   <span className="sr-only"> {KIND_LABEL[r.kind]}</span>
+                  {r.firstOfSession ? "¹" : ""}
+                  {r.lateCue ? "²" : ""}
+                  {r.ttsPath === "pcm_stream" ? "~" : ""}
                 </th>
                 <td className="px-1 text-right">{sec(r.endpoint)}</td>
                 <td className="px-1 text-right">{sec(r.stt)}</td>
                 <td className="px-1 text-right">{sec(r.aiFirstToken)}</td>
+                <td className="px-1 text-right">{sec(r.ttsServerAnswer)}</td>
                 <td className="px-1 text-right">{sec(r.tts)}</td>
                 <td className="px-1 text-right">{sec(r.play)}</td>
                 <td className="px-1 text-right font-semibold">{sec(r.firstSound)}</td>
@@ -227,8 +260,10 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
       )}
       <p className="mt-1 text-[10px] text-muted-foreground">
         Wait = silence wait before sending; STT = upload and speech to text; AI = until the first
-        word; Voice = first sentence clip received; Play = decode and start of that clip; Sound =
-        end of your speech to the first reply sound.
+        word; Srv = voice request until the server answered; Voice = first sentence audio playable
+        (whole clip, or the first ~0.25 s when streamed); Play = decode and start; Sound = end of
+        your speech to the first reply sound. ¹ first turn of this visit (not counted) · ² the "one
+        moment" cue played (counts as a fail) · ~ streamed PCM.
       </p>
       {last && (
         <p className="mt-0.5 text-muted-foreground">
@@ -239,7 +274,7 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
       )}
       <table className="mt-2 w-full text-left tabular-nums">
         <caption className="sr-only">
-          Seconds per stage: last turn, median and 95th percentile
+          Seconds per stage: last turn, median, 90th and 95th percentile
         </caption>
         <thead>
           <tr className="text-muted-foreground">
@@ -251,6 +286,9 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
             </th>
             <th scope="col" className="px-1 text-right font-normal">
               p50
+            </th>
+            <th scope="col" className="px-1 text-right font-normal">
+              p90
             </th>
             <th scope="col" className="px-1 text-right font-normal">
               p95
@@ -265,6 +303,7 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
               </th>
               <td className="px-1 text-right">{sec(r.last)}</td>
               <td className="px-1 text-right">{sec(r.p50)}</td>
+              <td className="px-1 text-right">{sec(r.p90)}</td>
               <td className="px-1 text-right">{sec(r.p95)}</td>
             </tr>
           ))}
@@ -278,6 +317,8 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
             {" · "}usage {sec(last.server.stt.usage ?? null)}</p>}
           {last.server.ai && <p>Coach checks/context {sec(last.server.ai.prepare)}
             {" · "}provider to headers {sec(last.server.ai.upstream)}</p>}
+          {last.server.tts && <p>Voice checks {sec(last.server.tts.prepare)}
+            {" · "}gateway to first audio {sec(last.server.tts.upstream)}</p>}
         </div>
       )}
       <p className="mt-2 text-[10px] text-muted-foreground">

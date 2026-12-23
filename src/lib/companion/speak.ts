@@ -35,8 +35,11 @@ import { cancelDeviceSpeech, deviceSpeechSupported, speakOnDevice } from "./devi
 import { planChunks } from "./speech-chunker";
 import { GaplessSpeechQueue, type SchedulerEnv } from "./speech-scheduler";
 import { SpeechAudioCache } from "./speech-cache";
-import { markVoice } from "./voice-timing";
+import { captureServerTiming, markVoice, voiceTiming } from "./voice-timing";
 import { getSharedAudioContext } from "@/lib/voice/shared-audio-context";
+import { encodeWav } from "@/lib/voice/wav-encoder";
+import { LinearResampler, openPcmStream, type PcmStream } from "./pcm-stream";
+import { createAccessTokenCache } from "./access-token-cache";
 
 // Hard env flag: explicitly disable ElevenLabs (defaults ON).
 // ElevenLabs (paid) is only ever used when the user chose it in Settings
@@ -49,6 +52,33 @@ const ELEVENLABS_FLAG_ON =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_COMPANION_ELEVENLABS ?? "on") !== "off";
 
+// Streamed first sound: ask /api/tts for raw PCM so a sentence starts playing while it is still
+// downloading (see pcm-stream.ts). Only an offer: the server answers what the gateway really
+// delivered, and anything but PCM takes the whole-clip mp3 path unchanged. "off" is the kill switch.
+const TTS_STREAM_FLAG_ON =
+  typeof import.meta === "undefined" ||
+  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_COMPANION_TTS_STREAM ?? "on") !== "off";
+const streamingSupported = () =>
+  TTS_STREAM_FLAG_ON && typeof ReadableStream !== "undefined" && typeof Response !== "undefined";
+
+// The access token, from memory while it is comfortably valid: no `getSession()` (an async,
+// lock-guarded storage read) between the first sentence and its TTS request.
+const tokenCache = createAccessTokenCache({
+  getSession: async () => (await supabase.auth.getSession()).data.session,
+});
+let tokenCacheWired = false;
+function wireTokenCache(): void {
+  if (tokenCacheWired) return;
+  tokenCacheWired = true;
+  try {
+    // Sign-in, refresh and sign-out keep the cached token current (sets a variable, nothing else).
+    supabase.auth.onAuthStateChange((_event, session) => tokenCache.set(session));
+  } catch {
+    /* no listener: the cache simply stays cold and getSession() is used every time */
+  }
+}
+
 // Per-session: warm the output device only on the first utterance.
 // Re-running warmOutputDevice() before every chunk added perceptible latency
 // between sentences on iOS Safari (the "stutter" symptom).
@@ -59,7 +89,25 @@ let outputWarmed = false;
 // Skips the network and provider cost for fixed strings (greetings, brief
 // intros, sleep cues) and repeated sentences, and joins a request that is
 // already in flight instead of starting an identical second one.
-type SpeechAudio = { blob: Blob; provider: "elevenlabs" | "openai"; key: string };
+type SpeechAudio = {
+  /** The whole clip (null while a streamed PCM clip is the source: see `stream`). */
+  blob: Blob | null;
+  /** Raw PCM that is playable while it downloads (the first chunk of a turn, when the gateway delivers it). */
+  stream?: PcmStream;
+  provider: "elevenlabs" | "openai";
+  key: string;
+};
+
+// Streams still being read: barge-in / a new turn cancels them all (releases the network).
+const liveStreams = new Set<PcmStream>();
+function trackStream(stream: PcmStream): void {
+  liveStreams.add(stream);
+  void stream.whenComplete().finally(() => liveStreams.delete(stream));
+}
+function cancelLiveStreams(): void {
+  for (const st of [...liveStreams]) st.cancel();
+  liveStreams.clear();
+}
 const speechCache = new SpeechAudioCache<SpeechAudio>(30);
 
 let audioUnlocked = false;
@@ -101,6 +149,9 @@ export function prepareVoicePlayback(): void {
     if (levelCtx && levelCtx.state === "suspended") {
       void levelCtx.resume().catch(() => undefined);
     }
+    // Warm the token cache inside the tap (it is read again for the first TTS request).
+    wireTokenCache();
+    void tokenCache.get().catch(() => undefined);
     if (htmlUrl) return; // Never replace an active reply with the unlock clip.
     const audio = directAudio();
     audio.src = SILENT_WAV;
@@ -441,8 +492,8 @@ async function requestSpeech(
     cacheKey,
     async (sig) => {
       markVoice("tts_first_request");
-      const { data: sess } = await supabase.auth.getSession();
-      const token = sess.session?.access_token;
+      wireTokenCache();
+      const token = await tokenCache.get();
       // Provider chain with honest failure reasons (see tts-fetch.ts): preferred
       // provider, then the other one; non-audio 200s, 401/402/429/5xx, timeouts and
       // empty bodies are all classified instead of being fed to the decoder.
@@ -461,16 +512,53 @@ async function requestSpeech(
         // chunk is spoken by the on-device voice (which sends nothing anywhere).
         fetchImpl: (input, init) => aiFetchBackground(input, init),
         signal: sig,
+        // Raw PCM is an offer (OpenAI route): without it, or when the gateway answers anything
+        // else, this is exactly the whole-clip path that was here before.
+        streamPcm: streamingSupported(),
+        openPcm: (body, o) => openPcmStream(body, o),
+        onResponse: ({ headers }) => {
+          markVoice("tts_response_headers");
+          captureServerTiming("tts", headers);
+        },
       });
       // A barge-in is a dead turn: no health update, no failure reason, no cache entry.
-      if (sig.aborted) throw new Error("aborted");
+      if (sig.aborted) {
+        if (result.ok && result.stream) (result.stream as PcmStream).cancel();
+        throw new Error("aborted");
+      }
       if (!result.ok) {
         meta.failure = result.reason;
         return null;
       }
-      // The page waits for the whole clip, so this is "first clip received", not the first byte.
+      // Whole clip (mp3): "first clip received". Streamed PCM: the head (~250 ms) is playable.
       markVoice("tts_first_audio_byte");
+      voiceTiming.annotate({ ttsPath: result.path });
       const servedKey = `${result.provider}|${voice ?? "-"}|${mode}|${spoken}`;
+      if (result.stream) {
+        const stream = result.stream as PcmStream;
+        const served: SpeechAudio = {
+          blob: null,
+          stream,
+          provider: result.provider,
+          key: servedKey,
+        };
+        trackStream(stream);
+        // A one-shot network reader cannot be replayed: once the whole clip has arrived it is
+        // cached as a WAV, so a repeat of this sentence is served from memory like an mp3.
+        void stream
+          .whenComplete()
+          .then((all) => {
+            if (all && all.length > 0) {
+              speechCache.put(servedKey, {
+                blob: encodeWav(all, stream.rate, stream.rate),
+                provider: result.provider,
+                key: servedKey,
+              });
+            }
+          })
+          .catch(() => undefined);
+        return served;
+      }
       const served: SpeechAudio = { blob: result.blob, provider: result.provider, key: servedKey };
       // Cached under the provider that really served it (below), never under the
       // requested provider's key when a fallback provider answered.
@@ -478,7 +566,7 @@ async function requestSpeech(
       return served;
     },
     signal,
-    (v) => v.provider === provider,
+    (v) => v.provider === provider && !v.stream,
   );
 }
 
@@ -494,6 +582,8 @@ async function requestSpeech(
 // made a device-voice chunk and the next clip talk over each other.)
 type Playable =
   | { kind: "web"; buffer: AudioBuffer; atten: number }
+  // Raw PCM that is scheduled segment by segment while it downloads (the first sound of a turn).
+  | { kind: "stream"; stream: PcmStream; atten: number; key: string }
   | { kind: "html"; blob: Blob; atten: number; key: string }
   | { kind: "device"; text: string; mode: string; cause: string };
 
@@ -540,6 +630,9 @@ type WebRec = {
 };
 
 let webTail = 0; // AudioContext time at which the last scheduled clip ends
+// True while a streamed clip is still handing out segments: later chunks wait behind it, so they
+// are scheduled at the real end of the clip, never on top of its unscheduled tail.
+let streamOpen = false;
 const webActive = new Set<WebRec>();
 const envQueue: EnvItem[] = [];
 let nonWebRunning = false;
@@ -773,7 +866,95 @@ function scheduleWeb(p: Extract<Playable, { kind: "web" }>, item: EnvItem): void
   armWatchdog(rec);
 }
 
-function startNonWeb(item: EnvItem & { p: Exclude<Playable, { kind: "web" }> }): void {
+/**
+ * Plays a streamed PCM clip: the head is scheduled at once, every later segment back to back on
+ * the audio clock as it arrives (resampled to the context rate with state carried across segment
+ * boundaries). Reports the chunk as started with the first segment and as ended when the stream is
+ * over and every segment has been heard. A stream that is cut part-way (network) counts as ended
+ * with what was heard; one that never produced a segment is an error.
+ */
+function startStream(p: Extract<Playable, { kind: "stream" }>, item: EnvItem): void {
+  const ctx = levelCtx;
+  if (!ctx || !levelGain) {
+    p.stream.cancel();
+    item.onError(new Error("audio graph unavailable"));
+    return;
+  }
+  const gen = envGen;
+  streamOpen = true;
+  voiceTiming.noteTts("streamed");
+  const cursor = p.stream.cursor();
+  const resampler = new LinearResampler(p.stream.rate, ctx.sampleRate);
+  let scheduled = 0;
+  let ended = 0;
+  let streamDone = false;
+  let settled = false;
+  const release = () => {
+    if (gen === envGen && streamOpen) {
+      streamOpen = false;
+      pumpEnv();
+    }
+  };
+  const maybeEnd = () => {
+    if (settled || !streamDone || ended < scheduled) return;
+    settled = true;
+    item.onEnd();
+  };
+  const fail = (e: unknown) => {
+    if (settled) return;
+    settled = true;
+    p.stream.cancel();
+    release();
+    item.onError(e);
+  };
+  void (async () => {
+    try {
+      for (;;) {
+        const seg = await cursor.next();
+        if (gen !== envGen || settled) return;
+        if (seg === null) break;
+        const out = resampler.process(seg);
+        if (out.length === 0) continue;
+        const buffer = ctx.createBuffer(1, out.length, ctx.sampleRate);
+        buffer.getChannelData(0).set(out);
+        const first = scheduled === 0;
+        // Behind schedule (the network is slower than the audio): the next segment cannot be
+        // gapless. Counted, so the timing panel shows whether streaming ever underran.
+        if (!first && !(webTail > ctx.currentTime + START_SAFETY_S && webActive.size > 0)) {
+          voiceTiming.noteTts("gap");
+        }
+        scheduled++;
+        scheduleWeb(
+          { kind: "web", buffer, atten: p.atten },
+          {
+            p: { kind: "web", buffer, atten: p.atten },
+            index: item.index,
+            leadMs: first ? item.leadMs : 0,
+            onStart: () => {
+              if (first) item.onStart();
+            },
+            onEnd: () => {
+              ended++;
+              maybeEnd();
+            },
+            onError: fail,
+          },
+        );
+        if (settled) return;
+      }
+    } catch (e) {
+      if (scheduled === 0) return fail(e);
+      // Cut part-way: keep what was scheduled.
+    }
+    if (gen !== envGen || settled) return;
+    if (scheduled === 0) return fail(new Error("empty audio stream"));
+    streamDone = true;
+    release();
+    maybeEnd();
+  })();
+}
+
+function startNonWeb(item: EnvItem & { p: Exclude<Playable, { kind: "web" | "stream" }> }): void {
   nonWebRunning = true;
   const gen = envGen;
   const done = () => {
@@ -793,7 +974,7 @@ function startNonWeb(item: EnvItem & { p: Exclude<Playable, { kind: "web" }> }):
 
 function pumpEnv(): void {
   for (;;) {
-    if (nonWebRunning) return;
+    if (nonWebRunning || streamOpen) return;
     const item = envQueue[0];
     if (!item) return;
     if (item.p.kind === "web") {
@@ -801,10 +982,15 @@ function pumpEnv(): void {
       scheduleWeb(item.p, item);
       continue;
     }
+    if (item.p.kind === "stream") {
+      envQueue.shift();
+      startStream(item.p, item);
+      continue;
+    }
     // Barrier: wait until every scheduled web clip has ended (finishWeb re-pumps).
     if (webActive.size > 0) return;
     envQueue.shift();
-    startNonWeb(item as EnvItem & { p: Exclude<Playable, { kind: "web" }> });
+    startNonWeb(item as EnvItem & { p: Exclude<Playable, { kind: "web" | "stream" }> });
     return;
   }
 }
@@ -817,6 +1003,18 @@ const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
   async decode(a) {
     const atten = a.provider === "openai" ? OPENAI_FALLBACK_ATTEN : 1;
     await ensureContextRunning();
+    if (a.stream) {
+      // Streamed PCM: schedule it while it downloads when the context runs; otherwise wait for
+      // the whole clip and let the plain <audio> element play it (what an mp3 clip would do).
+      if (levelCtx && levelCtx.state === "running") {
+        return { kind: "stream", stream: a.stream, atten, key: a.key };
+      }
+      const all = await a.stream.whenComplete();
+      if (!all) throw new Error("audio stream did not complete");
+      return { kind: "html", blob: encodeWav(all, a.stream.rate, a.stream.rate), atten, key: a.key };
+    }
+    voiceTiming.noteTts("wholeClip");
+    if (!a.blob) throw new Error("no audio");
     if (levelCtx && levelCtx.state === "running") {
       try {
         const bytes = await a.blob.arrayBuffer();
@@ -878,6 +1076,8 @@ const playbackEnv: SchedulerEnv<SpeechAudio, Playable> = {
       clearTimeout(envTimer);
       envTimer = null;
     }
+    streamOpen = false;
+    cancelLiveStreams();
     cancelDeviceSpeech();
     try {
       primedAudio?.pause();
@@ -898,6 +1098,16 @@ let activeQueue: SpeechQueue | null = null;
 let speakingNow = false;
 export const isReplyPlaying = () => speakingNow;
 
+/** AudioContext.outputLatency at the first reply sound (not every WebKit reports it): timing panel only. */
+function annotateOutputLatency(): void {
+  try {
+    const ol = (levelCtx as unknown as { outputLatency?: number } | null)?.outputLatency;
+    if (typeof ol === "number" && ol >= 0) voiceTiming.annotate({ outputLatencyMs: ol * 1000 });
+  } catch {
+    /* diagnostics only */
+  }
+}
+
 function createQueue(): SpeechQueue {
   const q: SpeechQueue = new GaplessSpeechQueue<SpeechAudio, Playable, ChunkMeta>(
     playbackEnv,
@@ -917,6 +1127,7 @@ function createQueue(): SpeechQueue {
         // it must never be timed as the turn's first sound. A reply chunk that starts behind a
         // cue that is still speaking is the first sound (markVoice keeps only the first).
         const isReply = !chunk.meta?.deviceOnly;
+        if (isReply) annotateOutputLatency();
         if (!speakingNow) {
           speakingNow = true;
           if (isReply) markVoice("playback_start");

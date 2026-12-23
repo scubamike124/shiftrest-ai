@@ -7,6 +7,7 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 import { VitePWA } from "vite-plugin-pwa";
 import { renameSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { execSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { loadEnv, type Plugin } from "vite";
 
@@ -14,6 +15,27 @@ import { loadEnv, type Plugin } from "vite";
 // SUPABASE_SERVICE_ROLE_KEY, LOVABLE_API_KEY, etc.
 const serverEnv = loadEnv(process.env.NODE_ENV || "development", process.cwd(), "");
 Object.assign(process.env, serverEnv);
+
+/**
+ * The commit this build was made from, shown in the on-device voice timing panel so a measurement
+ * can be tied to the code it ran. CI / hosting variables first, then git; "unknown" when neither
+ * exists (a source export without .git).
+ */
+function buildCommit(): string {
+  const fromEnv =
+    process.env.GITHUB_SHA ||
+    process.env.CF_PAGES_COMMIT_SHA ||
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.COMMIT_SHA;
+  if (fromEnv && /^[0-9a-f]{7,40}$/i.test(fromEnv)) return fromEnv.slice(0, 8);
+  try {
+    return execSync("git rev-parse --short=8 HEAD", { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+  } catch {
+    return "unknown";
+  }
+}
 
 /**
  * vite-plugin-pwa runs as a separate Vite build that fires AFTER the
@@ -88,6 +110,7 @@ export default defineConfig({
     //     handler purges every prior release's caches.
     define: {
       __BUILD_ID__: JSON.stringify(`b-${Date.now()}`),
+      __BUILD_COMMIT__: JSON.stringify(buildCommit()),
     },
     resolve: {
       alias: {

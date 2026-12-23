@@ -20,7 +20,16 @@ const CODE_DAILY_LIMIT = "daily_limit";
 const CODE_RATE_LIMITED = "rate_limited";
 const CODE_PROVIDER_BUSY = "ai_provider_busy";
 
+/** Mirror of src/lib/voice/tts-format.ts TTS_FORMAT_HEADER (drift-checked in tests/voice-streaming.test.ts). */
+export const TTS_FORMAT_HEADER = "x-tts-format";
+
 export type TtsProviderName = "openai" | "elevenlabs";
+
+/** The progressive PCM handle (see pcm-stream.ts); only its shape is needed here. */
+export type PcmStreamHandle = {
+  readonly rate: number;
+  cancel(): void;
+};
 
 export type TtsFailureReason =
   | "auth" // our session token was rejected (401 from our own route)
@@ -40,8 +49,21 @@ export type TtsAttempt = {
   status?: number;
 };
 
+/**
+ * How the audio arrived: "mp3_clip" = the whole clip (`blob`), "pcm_stream" = raw PCM that is
+ * already playable while it downloads (`stream`; `blob` is null).
+ */
+export type TtsPath = "mp3_clip" | "pcm_stream";
+
 export type TtsFetchResult =
-  | { ok: true; blob: Blob; provider: TtsProviderName; attempts: TtsAttempt[] }
+  | {
+      ok: true;
+      blob: Blob | null;
+      stream?: PcmStreamHandle;
+      path: TtsPath;
+      provider: TtsProviderName;
+      attempts: TtsAttempt[];
+    }
   | { ok: false; reason: TtsFailureReason; attempts: TtsAttempt[] };
 
 export const TTS_ENDPOINT: Record<TtsProviderName, string> = {
@@ -248,12 +270,41 @@ export type FetchTtsOptions = {
   fetchImpl?: typeof fetch;
   now?: () => number;
   isOnline?: () => boolean;
+  /**
+   * Offer raw PCM (OpenAI route only). Needs `openPcm`. The server answers what the gateway really
+   * delivered (`x-tts-format`); anything that is not PCM takes the whole-clip path unchanged.
+   */
+  streamPcm?: boolean;
+  /** Opens a progressive PCM reader (pcm-stream.ts openPcmStream): null = no audio arrived. */
+  openPcm?: (
+    body: ReadableStream<Uint8Array>,
+    o: { rate: number; signal?: AbortSignal },
+  ) => Promise<PcmStreamHandle | null>;
+  /** Called once per answered request (headers in), for the timing panel. Must not throw. */
+  onResponse?: (info: {
+    provider: TtsProviderName;
+    status: number;
+    headers: Headers;
+    at: number;
+  }) => void;
 };
 
-async function attemptProvider(
-  provider: TtsProviderName,
-  o: FetchTtsOptions,
-): Promise<{ blob: Blob } | { reason: TtsFailureReason; status?: number }> {
+type Attempt =
+  | { blob: Blob }
+  | { stream: PcmStreamHandle }
+  | { reason: TtsFailureReason; status?: number };
+
+/** The rate of an `x-tts-format: pcm[;rate=N]` header, or null when the body is not PCM. */
+function pcmRateOf(header: string | null): number | null {
+  const m = /^\s*pcm(?:;\s*rate=(\d{4,6}))?\s*$/i.exec(header ?? "");
+  if (!m) return null;
+  const rate = m[1] ? Number(m[1]) : 24000;
+  return rate >= 8000 && rate <= 96000 ? rate : null;
+}
+
+async function attemptProvider(provider: TtsProviderName, o: FetchTtsOptions): Promise<Attempt> {
+  const offerPcm =
+    o.streamPcm === true && provider === "openai" && typeof o.openPcm === "function";
   const doFetch = o.fetchImpl ?? fetch;
   const ctrl = new AbortController();
   const onOuterAbort = () => ctrl.abort();
@@ -272,7 +323,12 @@ async function attemptProvider(
         "Content-Type": "application/json",
         ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
       },
-      body: JSON.stringify({ text: o.text, voice: o.voices[provider] ?? undefined, mode: o.mode }),
+      body: JSON.stringify({
+        text: o.text,
+        voice: o.voices[provider] ?? undefined,
+        mode: o.mode,
+        ...(offerPcm ? { format: "pcm" } : {}),
+      }),
       signal: ctrl.signal,
     });
   } catch {
@@ -283,18 +339,25 @@ async function attemptProvider(
   } finally {
     clearTimeout(timer); // headers arrived (or we failed): never cut the body mid-stream
   }
+  try {
+    o.onResponse?.({
+      provider,
+      status: resp.status,
+      headers: resp.headers,
+      at: (o.now ?? Date.now)(),
+    });
+  } catch {
+    /* diagnostics must never affect voice */
+  }
   // From here on only the outer signal (barge-in) may cut the body; drop the listener at the end.
   try {
-    return await readAttempt(resp, o);
+    return await readAttempt(resp, o, offerPcm);
   } finally {
     o.signal?.removeEventListener("abort", onOuterAbort);
   }
 }
 
-async function readAttempt(
-  resp: Response,
-  o: FetchTtsOptions,
-): Promise<{ blob: Blob } | { reason: TtsFailureReason; status?: number }> {
+async function readAttempt(resp: Response, o: FetchTtsOptions, offerPcm: boolean): Promise<Attempt> {
   const ct = (resp.headers.get("content-type") ?? "").toLowerCase();
   if (!resp.ok) {
     // The user has not allowed AI data sharing (or revoked it): the request was refused
@@ -322,6 +385,19 @@ async function readAttempt(
   // 200 is not proof of audio: legacy /api/tts answered failures with 200 + JSON.
   if (!ct.startsWith("audio/") && !ct.startsWith("application/octet-stream")) {
     return { reason: "empty", status: resp.status };
+  }
+  // Raw PCM (only ever answered to a request that offered it): playable while it downloads.
+  const pcmRate = pcmRateOf(resp.headers.get(TTS_FORMAT_HEADER));
+  if (pcmRate !== null) {
+    if (!offerPcm || !o.openPcm) return { reason: "empty", status: resp.status }; // not asked for: do not guess
+    try {
+      const src = resp.body ?? new Blob([await resp.arrayBuffer()]).stream();
+      const stream = await o.openPcm(src, { rate: pcmRate, signal: o.signal });
+      if (!stream) return { reason: "empty", status: resp.status };
+      return { stream };
+    } catch {
+      return { reason: "unavailable", status: resp.status };
+    }
   }
   let blob: Blob;
   try {
@@ -360,10 +436,17 @@ export async function fetchSpeechAudio(o: FetchTtsOptions): Promise<TtsFetchResu
     const startedAt = now();
     const r = await attemptProvider(provider, o);
     // A barge-in is not the provider's fault: no cool-down, no health update, no result.
-    if (o.signal?.aborted) return { ok: false, reason: "unavailable", attempts };
+    if (o.signal?.aborted) {
+      if ("stream" in r) r.stream.cancel(); // nobody will play it: release the network reader
+      return { ok: false, reason: "unavailable", attempts };
+    }
+    if ("stream" in r) {
+      failStreak[provider] = 0;
+      return { ok: true, blob: null, stream: r.stream, path: "pcm_stream", provider, attempts };
+    }
     if ("blob" in r) {
       failStreak[provider] = 0;
-      return { ok: true, blob: r.blob, provider, attempts };
+      return { ok: true, blob: r.blob, path: "mp3_clip", provider, attempts };
     }
     attempts.push({ provider, reason: r.reason, status: r.status });
     coolDown(provider, r.reason, now(), startedAt);

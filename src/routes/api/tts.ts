@@ -1,5 +1,12 @@
 import type { BudgetHold } from "@/lib/ai/log.server";
 import { openAudioStream } from "@/lib/ai/tts-stream.server";
+import { callTtsUpstream, pcmGate } from "@/lib/ai/tts-upstream.server";
+import {
+  TTS_FORMAT_HEADER,
+  classifyUpstreamAudio,
+  formatHeaderValue,
+  type TtsFormat,
+} from "@/lib/voice/tts-format";
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -166,6 +173,8 @@ export const Route = createFileRoute("/api/tts")({
             speed?: number;
             instructions?: string;
             mode?: SpeakMode;
+            /** "pcm": the page can play raw PCM while it streams in. Only an offer: the answer says what it is. */
+            format?: string;
           };
           const text = body.text;
           if (typeof text !== "string" || !text.trim()) {
@@ -220,27 +229,53 @@ export const Route = createFileRoute("/api/tts")({
           const timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
           let upstream: Response;
           let audio: ReadableStream<Uint8Array> | null = null;
+          // Held in an object: it is set from the first-chunk callback below.
+          const answer: { format: TtsFormat } = { format: { kind: "mp3" } };
+          const upstreamStartedAt = Date.now();
+          const preparedMs = upstreamStartedAt - startedAt;
           try {
-            upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${apiKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                model: "openai/gpt-4o-mini-tts",
-                input,
-                voice: merged.voiceId,
-                response_format: "mp3",
-                speed: merged.speed,
-                instructions,
-              }),
-              signal: ctrl.signal,
+            const callGateway = (format: "pcm" | "mp3") =>
+              fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${apiKey}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  model: "openai/gpt-4o-mini-tts",
+                  input,
+                  voice: merged.voiceId,
+                  response_format: format,
+                  speed: merged.speed,
+                  instructions,
+                }),
+                signal: ctrl.signal,
+              });
+            // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
+            // right here (nothing was generated or billed), and remembered for a while.
+            const result = await callTtsUpstream({
+              wantPcm: body.format === "pcm",
+              call: callGateway,
             });
-            if (upstream.ok) audio = await openAudioStream(upstream);
+            upstream = result.upstream;
+            if (upstream.ok) {
+              audio = await openAudioStream(upstream, (first) => {
+                answer.format = classifyUpstreamAudio({
+                  requested: result.requested,
+                  contentType: upstream.headers.get("content-type"),
+                  firstBytes: first,
+                });
+              });
+              // Asked for PCM but got something else (mp3 with a PCM request, ...): do not ask again soon.
+              if (result.requested === "pcm") {
+                if (answer.format.kind === "pcm") pcmGate.notePcm();
+                else pcmGate.noteNotPcm();
+              }
+            }
           } finally {
             clearTimeout(timer);
           }
+          const upstreamMs = Date.now() - upstreamStartedAt;
 
           if (!upstream.ok) {
             const t = await upstream.text().catch(() => "");
@@ -337,9 +372,18 @@ export const Route = createFileRoute("/api/tts")({
 
           return new Response(audio, {
             headers: {
-              "Content-Type": "audio/mpeg",
+              "Content-Type":
+                answer.format.kind === "pcm"
+                  ? "audio/pcm"
+                  : answer.format.kind === "wav"
+                    ? "audio/wav"
+                    : "audio/mpeg",
               "Cache-Control": "no-store",
               "x-tts-provider": "openai",
+              // What the body is, so the page streams PCM or takes the whole-clip path.
+              [TTS_FORMAT_HEADER]: formatHeaderValue(answer.format),
+              // Numbers only (see captureServerTiming): our checks, then the gateway's first audio.
+              "Server-Timing": `prepare;dur=${preparedMs}, upstream;dur=${upstreamMs}`,
             },
           });
         } catch (e) {

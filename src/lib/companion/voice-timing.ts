@@ -22,7 +22,8 @@ export const VOICE_MARKS = [
   "ai_first_token", // first streamed token of the reply arrived
   "ai_done", // the reply stream finished
   "tts_first_request", // first TTS request of the reply left the page
-  "tts_first_audio_byte", // first TTS clip fully received (the page waits for the whole clip)
+  "tts_response_headers", // the TTS route answered (headers in): the server round trip, before any audio
+  "tts_first_audio_byte", // first playable TTS audio: the whole clip (mp3) or the first ~250 ms (streamed PCM)
   "playback_start", // the first reply sound started
 ] as const;
 export type VoiceMark = (typeof VOICE_MARKS)[number];
@@ -30,6 +31,7 @@ export type VoiceMark = (typeof VOICE_MARKS)[number];
 const SOUND_MARKS: ReadonlySet<VoiceMark> = new Set<VoiceMark>([
   "local_requested", "local_started",
   "tts_first_request",
+  "tts_response_headers",
   "tts_first_audio_byte",
   "playback_start",
 ]);
@@ -53,8 +55,17 @@ export type VoiceTurn = {
   sttPath?: SttPath;
   /** Set only when the spoken "one moment" cue played during this turn. */
   lateCue?: boolean;
-  server?: Partial<Record<"stt" | "ai", { prepare: number; upstream: number; usage?: number }>>;
+  /** Set only when known: how the first reply audio reached the phone. */
+  ttsPath?: TtsPlayPath;
+  /** Set only when the browser reports it: AudioContext.outputLatency at the first reply sound (ms). */
+  outputLatencyMs?: number;
+  server?: Partial<
+    Record<"stt" | "ai" | "tts", { prepare: number; upstream: number; usage?: number }>
+  >;
 };
+
+/** How the first reply audio arrived: streamed raw PCM (playing while it downloads) or a whole mp3 clip. */
+export type TtsPlayPath = "pcm_stream" | "mp3_clip";
 
 /** One stage = the time between two marks. */
 export const STAGES = [
@@ -72,6 +83,8 @@ export const STAGES = [
     to: "tts_first_request",
   },
   { id: "tts_clip", label: "Voice clip", from: "tts_first_request", to: "tts_first_audio_byte" },
+  // Overlaps tts_clip (not part of the chain sum): the server round trip alone, before any audio.
+  { id: "tts_ttfb", label: "Voice server answer", from: "tts_first_request", to: "tts_response_headers" },
   { id: "to_sound", label: "Decode + start", from: "tts_first_audio_byte", to: "playback_start" },
   { id: "ai_total", label: "AI full reply", from: "ai_request_start", to: "ai_done" },
 ] as const satisfies readonly { id: string; label: string; from: VoiceMark; to: VoiceMark }[];
@@ -120,7 +133,7 @@ export function percentile(values: readonly number[], p: number): number | null 
   return round(s[lo] + (s[hi] - s[lo]) * (rank - lo));
 }
 
-export type StageStats = { n: number; p50: number; p95: number };
+export type StageStats = { n: number; p50: number; p90: number; p95: number };
 
 /** p50 / p95 per stage (and for the total) over the given turns. */
 export function statsOf(
@@ -135,6 +148,7 @@ export function statsOf(
     out[k as StageId] = {
       n: vs.length,
       p50: percentile(vs, 50) as number,
+      p90: percentile(vs, 90) as number,
       p95: percentile(vs, 95) as number,
     };
   }
@@ -165,7 +179,8 @@ export function summaryLine(turns: readonly VoiceTurn[]): string {
   const st = statsOf(done)[TOTAL_ID];
   const parts = [`Time to first sound: ${sec(total)}`];
   if (worst) parts.push(`slowest: ${worst.label} ${sec(worst.ms)}`);
-  if (st && st.n > 1) parts.push(`p50 ${sec(st.p50)}, p95 ${sec(st.p95)} over ${st.n} turns`);
+  if (st && st.n > 1)
+    parts.push(`p50 ${sec(st.p50)}, p90 ${sec(st.p90)}, p95 ${sec(st.p95)} over ${st.n} turns`);
   return parts.join(" · ");
 }
 
@@ -204,6 +219,10 @@ export type TurnRow = {
   play: number | null;
   sttPath: SttPath | null;
   lateCue: boolean;
+  /** TTS request until the server answered (headers in): the round trip before any audio. */
+  ttsServerAnswer: number | null;
+  ttsPath: TtsPlayPath | null;
+  firstOfSession: boolean;
 };
 
 /** The last `limit` turns that got a first sound, oldest first, one row each. */
@@ -225,6 +244,9 @@ export function turnTable(turns: readonly VoiceTurn[], limit = PANEL_TURNS): Tur
       play: d.to_sound ?? null,
       sttPath: t.sttPath ?? null,
       lateCue: t.lateCue === true,
+      ttsServerAnswer: d.tts_ttfb ?? null,
+      ttsPath: t.ttsPath ?? null,
+      firstOfSession: t.firstOfSession,
     };
   });
 }
@@ -319,6 +341,86 @@ export function latencySummary(
   };
 }
 
+// ── Owner acceptance: "2–3 s from finishing speaking to hearing the reply" ─────────────────────
+/** Consecutive warm hands-free turns the verdict needs. */
+export const PASS_TURNS = 10;
+/** The median of those turns must be at or under this (ms). */
+export const PASS_MEDIAN_MS = 3000;
+/** ... and so must their 90th percentile (ms). */
+export const PASS_P90_MS = 4000;
+
+export type PassStatus = "pass" | "fail" | "collecting";
+
+export type PassResult = {
+  status: PassStatus;
+  /** Turns in the window (at most PASS_TURNS). */
+  n: number;
+  needed: number;
+  median: number | null;
+  p90: number | null;
+  worst: number | null;
+  /** Turns in the window during which the spoken "one moment" cue played: each one is a FAIL. */
+  lateCues: number;
+  /** Turns in the window that never produced a reply sound (a later turn followed them): each one is a FAIL. */
+  noSound: number;
+  reasons: string[];
+  /** One line for the panel. */
+  line: string;
+};
+
+/**
+ * PASS = the latest PASS_TURNS consecutive WARM HANDS-FREE turns have a median time to first sound
+ * of at most PASS_MEDIAN_MS, a p90 of at most PASS_P90_MS, no turn with the late cue and no turn
+ * without a reply sound. Excluded from the window: the first turn of the page session (cold
+ * connections and caches), tap and typed turns (a tap or typed turn also ENDS the run: the
+ * window is consecutive hands-free turns), and the newest turn while it has no sound yet (it may
+ * still be in progress). A late-cue turn is a failure however fast its sound was.
+ */
+export function evaluatePass(
+  turns: readonly VoiceTurn[],
+  limit = PASS_TURNS,
+  medianMs = PASS_MEDIAN_MS,
+  p90Ms = PASS_P90_MS,
+): PassResult {
+  const window: VoiceTurn[] = [];
+  for (let i = turns.length - 1; i >= 0 && window.length < limit; i--) {
+    const t = turns[i];
+    const inProgress = i === turns.length - 1 && t.marks.playback_start === undefined;
+    if (inProgress) continue;
+    if (t.firstOfSession) break; // cold start: not part of any run
+    if (t.kind !== "hands_free") break; // the run is consecutive hands-free turns
+    window.push(t);
+  }
+  window.reverse();
+  const totals = window.flatMap((t) => {
+    const v = durationsOf(t)[TOTAL_ID];
+    return v === undefined ? [] : [v];
+  });
+  const lateCues = window.filter((t) => t.lateCue === true).length;
+  const noSound = window.filter((t) => t.marks.playback_start === undefined).length;
+  const median = medianOf(totals);
+  const p90 = percentile(totals, 90);
+  const worst = worstOf(totals);
+  const reasons: string[] = [];
+  if (lateCues > 0) reasons.push(`${lateCues} turn${lateCues === 1 ? "" : "s"} with the "one moment" cue`);
+  if (noSound > 0) reasons.push(`${noSound} turn${noSound === 1 ? "" : "s"} with no reply sound`);
+  const enough = window.length >= limit;
+  if (enough && median !== null && median > medianMs)
+    reasons.push(`median ${sec(median)} is over ${sec(medianMs)}`);
+  if (enough && p90 !== null && p90 > p90Ms) reasons.push(`p90 ${sec(p90)} is over ${sec(p90Ms)}`);
+  const status: PassStatus =
+    reasons.length > 0 ? "fail" : enough ? "pass" : "collecting";
+  const line =
+    status === "collecting"
+      ? `Not enough yet: ${window.length} of ${limit} warm hands-free turns in a row.`
+      : `${status === "pass" ? "PASS" : "FAIL"} over ${window.length} warm hands-free turns: median ${
+          median === null ? "—" : sec(median)
+        }, p90 ${p90 === null ? "—" : sec(p90)}, late cues ${lateCues}${
+          reasons.length ? `. ${reasons.join("; ")}.` : "."
+        }`;
+  return { status, n: window.length, needed: limit, median, p90, worst, lateCues, noSound, reasons, line };
+}
+
 export type TimingStore = {
   /** Starts a new turn at `at` (the end of the user's speech). Closes any open one. */
   beginTurn(kind: TurnKind, at?: number): void;
@@ -330,12 +432,17 @@ export type TimingStore = {
     endReason?: EndReason;
     sttPath?: SttPath;
     lateCue?: boolean;
+    ttsPath?: TtsPlayPath;
+    outputLatencyMs?: number;
   }): void;
   /**
    * The /api/ai request is leaving. Joins the open spoken turn; starts a typed
    * turn when none is open (or always, with `fresh`: a message typed by hand).
    */
   markAiRequest(at?: number, fresh?: boolean): void;
+  /** Page-level playback counters (not per turn: a gap can happen after the turn's first sound). */
+  noteTts(kind: "streamed" | "wholeClip" | "gap"): void;
+  ttsCounters(): { streamed: number; wholeClip: number; gaps: number };
   turns(): readonly VoiceTurn[];
   current(): VoiceTurn | null;
   clear(): void;
@@ -364,6 +471,7 @@ export function createTimingStore(opts: TimingOptions = {}): TimingStore {
   let closed: VoiceTurn | null = null;
   let count = 0;
   let ver = 0;
+  const counters = { streamed: 0, wholeClip: 0, gaps: 0 };
 
   const bump = () => {
     ver++;
@@ -429,6 +537,17 @@ export function createTimingStore(opts: TimingOptions = {}): TimingStore {
       if (info.endReason) t.endReason = info.endReason;
       if (info.sttPath) t.sttPath = info.sttPath;
       if (info.lateCue) t.lateCue = true;
+      // Facts about the REPLY audio: only for the reply to this turn (its first word is in), first one wins.
+      if (t.marks.ai_first_token !== undefined) {
+        if (info.ttsPath && t.ttsPath === undefined) t.ttsPath = info.ttsPath;
+        if (
+          typeof info.outputLatencyMs === "number" &&
+          Number.isFinite(info.outputLatencyMs) &&
+          t.outputLatencyMs === undefined
+        ) {
+          t.outputLatencyMs = Math.round(info.outputLatencyMs);
+        }
+      }
       bump();
     },
     markAiRequest(at, fresh) {
@@ -443,9 +562,17 @@ export function createTimingStore(opts: TimingOptions = {}): TimingStore {
       startTurn("typed", "ai_request_start", at ?? now());
       bump();
     },
+    noteTts(kind) {
+      if (kind === "streamed") counters.streamed++;
+      else if (kind === "wholeClip") counters.wholeClip++;
+      else counters.gaps++;
+      bump();
+    },
+    ttsCounters: () => ({ ...counters }),
     turns: () => ring,
     current: () => openFresh(),
     clear() {
+      counters.streamed = counters.wholeClip = counters.gaps = 0;
       ring.length = 0;
       open = null;
       closed = null;
@@ -467,7 +594,11 @@ export const voiceTiming: TimingStore = createTimingStore();
 
 // Server durations are nested within the phone measurements. Never subtract
 // server timestamps from the phone clock or retain arbitrary header contents.
-export function captureServerTiming(stage: "stt" | "ai", headers: Headers, store = voiceTiming) {
+export function captureServerTiming(
+  stage: "stt" | "ai" | "tts",
+  headers: Headers,
+  store = voiceTiming,
+) {
   const turn = store.current();
   const raw = headers?.get?.("Server-Timing");
   if (!turn || !raw) return;
@@ -495,6 +626,7 @@ export type ReadoutRow = {
   label: string;
   last: number | null;
   p50: number | null;
+  p90: number | null;
   p95: number | null;
   n: number;
 };
@@ -513,6 +645,7 @@ export function readoutRows(turns: readonly VoiceTurn[]): ReadoutRow[] {
     label,
     last: lastD[id] ?? null,
     p50: st[id]?.p50 ?? null,
+    p90: st[id]?.p90 ?? null,
     p95: st[id]?.p95 ?? null,
     n: st[id]?.n ?? 0,
   }));
