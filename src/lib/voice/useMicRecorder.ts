@@ -79,6 +79,8 @@ export function useMicRecorder(opts: Options = {}) {
   // token stale (cancelled while it awaited the mic / AudioContext) tears itself
   // down instead of opening a capture nobody wants any more.
   const genRef = useRef(0);
+  // stop() of a start that is still "requesting" (waiting for the first audio frame) must abort it; cancel() is defined after stop().
+  const cancelRef = useRef<() => void>(() => {});
   // One getUserMedia at a time: a start that was cancelled during the permission
   // prompt and the next tap share it instead of opening two streams (a leaked live track).
   const inflightStreamRef = useRef<Promise<MediaStream> | null>(null);
@@ -173,6 +175,11 @@ export function useMicRecorder(opts: Options = {}) {
   );
 
   const stop = useCallback(async (): Promise<Blob | null> => {
+    if (stateRef.current === "requesting") {
+      // The user tapped stop before any sound arrived: abort the pending start so it cannot begin recording (and run a command) afterwards.
+      cancelRef.current();
+      return null;
+    }
     if (stateRef.current !== "listening") return null;
     setMicState("encoding");
     const tapAt = nowFn();
@@ -201,6 +208,7 @@ export function useMicRecorder(opts: Options = {}) {
     setMicState("idle");
     setLevel(0);
   }, [pauseGraph, setMicState]);
+  cancelRef.current = cancel;
 
   /** Current state, readable straight after `await start()` (before React re-renders). */
   const getState = useCallback((): MicState => stateRef.current, []);

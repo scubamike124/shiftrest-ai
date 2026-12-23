@@ -292,6 +292,24 @@ describe("resume retry and 'listening' only when sound flows", () => {
     expect(api.getState()).toBe("listening");
   });
 
+  test("stop() while the start is still waiting for its first frame aborts the start: it never begins recording or calls the stop callback", async () => {
+    autoFrame = false;
+    const { api } = mic();
+    let called = 0;
+    const p = api.start(() => { called += 1; });
+    await tick(20);
+    expect(api.getState()).toBe("requesting");
+    const blob = await api.stop(); // user taps stop before any sound arrived
+    expect(blob).toBeNull();
+    await p;
+    expect(api.getState()).toBe("idle");
+    // A late frame from the dead graph must not revive the recording.
+    if (procs[0]?.onaudioprocess) procs[0].onaudioprocess(loud(0.05));
+    await tick(20);
+    expect(api.getState()).toBe("idle");
+    expect(called).toBe(0);
+  });
+
   test("no frame within the timeout: explicit error, the stream is dropped so the next tap asks afresh", async () => {
     autoFrame = false;
     const { api, render } = mic();
