@@ -30,7 +30,8 @@ test("the microphone stream is released, not just muted, when the allowance is u
 });
 
 test("the gate refuses to reopen the mic while the allowance is known to be used up", () => {
-  assert.match(page, /allowanceExhausted: isAllowanceCoolingDown\(\)/);
+  // the cool-down still closes the gate; the voice preflight (fresh "not enough left" snapshot) joins it
+  assert.match(page, /allowanceExhausted:\s*isAllowanceCoolingDown\(\) \|\| voicePreflight\(peekAllowanceSnapshot\(\)\)\.blocked/);
 });
 
 test("tap-to-talk does not open the mic (or call STT/AI) inside the cool-down; it says why once", () => {

@@ -6,16 +6,23 @@
 // Numbers only (see lib/companion/voice-timing.ts): no audio, no transcript, no
 // reply text. Nothing here is sent anywhere.
 
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   latencySummary,
+  medianByKind,
   readoutRows,
   summaryLine,
+  turnCounts,
   turnTable,
   voiceTiming,
   type EndReason,
   type TurnKind,
 } from "@/lib/companion/voice-timing";
+import {
+  nativeSttStats,
+  readNativeSttFlag,
+  writeNativeSttFlag,
+} from "@/lib/voice/native-stt-flag";
 
 const sec = (ms: number | null) => (ms === null ? "—" : `${(ms / 1000).toFixed(2)}`);
 
@@ -44,6 +51,12 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
   const last = turns.length ? turns[turns.length - 1] : null;
   const summary = latencySummary(turns);
   const table = turnTable(turns);
+  const counts = turnCounts(turns);
+  const kinds = medianByKind(turns);
+  // On-device speech recognition test switch (default OFF; this panel is the only place it shows).
+  useSyncExternalStore(nativeSttStats.subscribe, nativeSttStats.version, nativeSttStats.version);
+  const native = nativeSttStats.get();
+  const [nativeOn, setNativeOn] = useState(() => readNativeSttFlag());
 
   return (
     <section
@@ -90,11 +103,56 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
           </>
         )}
       </p>
+      <p className="mt-1" data-testid="voice-timing-counts">
+        {counts.total === 0 ? (
+          "No turns yet this visit."
+        ) : (
+          <>
+            {counts.total} turn{counts.total === 1 ? "" : "s"} this visit: {counts.withSound} with a
+            first sound, {counts.noSound} without (refused, silent, failed or abandoned). Tap{" "}
+            {counts.byKind.tap}, hands-free {counts.byKind.hands_free}, typed {counts.byKind.typed}.
+            Speech to text: on-device {counts.nativeStt}, network {counts.networkStt}. "One moment"
+            cue spoken in {counts.lateCue}.
+          </>
+        )}
+      </p>
+      {(kinds.tap || kinds.hands_free) && (
+        <p className="mt-1" data-testid="voice-timing-kinds">
+          Median to first sound:{" "}
+          {kinds.tap ? `tap ${sec(kinds.tap.median)} s (${kinds.tap.n})` : "tap none"}
+          {" · "}
+          {kinds.hands_free
+            ? `hands-free ${sec(kinds.hands_free.median)} s (${kinds.hands_free.n})`
+            : "hands-free none"}
+        </p>
+      )}
+      <div className="mt-2 rounded border border-border/60 p-2" data-testid="native-stt-switch">
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            checked={nativeOn}
+            onChange={(e) => {
+              const on = e.target.checked;
+              // Reflect what could really be stored: blocked storage keeps it off.
+              setNativeOn(writeNativeSttFlag(on) ? on : false);
+            }}
+          />
+          <span>
+            Test on-device speech recognition (tap turns, iPhone app only; default off)
+          </span>
+        </label>
+        <p className="mt-1 text-[10px] text-muted-foreground">
+          Used {native.used} · handed to the network path {native.fellBack} · faults{" "}
+          {native.faults.prepare + native.faults.begin + native.faults.capture + native.faults.finish}
+          {native.networkOnly ? " · network path only for the rest of this visit" : ""}. Any fault
+          switches this visit back to the network recogniser. Takes effect on the next tap.
+        </p>
+      </div>
       {table.length > 0 && (
         <table className="mt-2 w-full text-left tabular-nums" data-testid="voice-timing-turns">
           <caption className="sr-only">
             Seconds per stage for each of the last 10 turns: silence wait, speech to text, AI first
-            word, first voice clip, and time to first sound
+            word, first voice clip, decode and start, and time to first sound
           </caption>
           <thead>
             <tr className="text-muted-foreground">
@@ -114,6 +172,9 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
                 Voice
               </th>
               <th scope="col" className="px-1 text-right font-normal">
+                Play
+              </th>
+              <th scope="col" className="px-1 text-right font-normal">
                 Sound
               </th>
             </tr>
@@ -129,6 +190,7 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
                 <td className="px-1 text-right">{sec(r.stt)}</td>
                 <td className="px-1 text-right">{sec(r.aiFirstToken)}</td>
                 <td className="px-1 text-right">{sec(r.tts)}</td>
+                <td className="px-1 text-right">{sec(r.play)}</td>
                 <td className="px-1 text-right font-semibold">{sec(r.firstSound)}</td>
               </tr>
             ))}
@@ -137,8 +199,8 @@ export function VoiceTimingReadout({ onClose }: { onClose: () => void }) {
       )}
       <p className="mt-1 text-[10px] text-muted-foreground">
         Wait = silence wait before sending; STT = upload and speech to text; AI = until the first
-        word; Voice = first sentence clip received; Sound = end of your speech to the first reply
-        sound.
+        word; Voice = first sentence clip received; Play = decode and start of that clip; Sound =
+        end of your speech to the first reply sound.
       </p>
       {last && (
         <p className="mt-0.5 text-muted-foreground">

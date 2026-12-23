@@ -27,6 +27,12 @@ export type LateCueDeps = {
   /** Index source (0 <= n < 1), for variety. */
   random?: () => number;
   afterMs?: number;
+  /**
+   * True when the REAL reply is already audible. Checked again at the moment the cue would
+   * speak, so a status event that has not been processed yet can never put the cue on top of
+   * (or in front of) the reply: the cue is then dropped instead of spoken.
+   */
+  isReplyAudible?: () => boolean;
 };
 
 export type LateCue = {
@@ -55,6 +61,7 @@ export function createLateCue(deps: LateCueDeps): LateCue {
       fired = false;
       handle = deps.setTimeout(() => {
         handle = null;
+        if (deps.isReplyAudible?.()) return; // the reply beat the cue
         fired = true;
         deps.speak(pick());
       }, deps.afterMs ?? LATE_CUE_AFTER_MS);

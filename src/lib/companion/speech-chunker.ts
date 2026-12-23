@@ -34,6 +34,12 @@ export type ChunkerOptions = {
   maxChars?: number;
   /** The first chunk is capped lower so the first request is small and fast. */
   firstMaxChars?: number;
+  /**
+   * A first sentence at most this much over `firstMaxChars` is kept whole: cutting it
+   * would leave a few-word tail ("of tea.") that costs its own request and breaks the
+   * sentence for no gain in time to first sound.
+   */
+  firstSliverChars?: number;
   paragraphPauseMs?: number;
   clauseMinChars?: number;
   clauseTailMinChars?: number;
@@ -43,7 +49,10 @@ export const CHUNKER_DEFAULTS: Required<ChunkerOptions> = {
   firstMinChars: 14,
   minChars: 40,
   maxChars: 200,
-  firstMaxChars: 120,
+  // Time to first sound is dominated by the first TTS clip (the page waits for the
+  // whole mp3), so the first chunk is kept near 70 characters (it was 120).
+  firstMaxChars: 70,
+  firstSliverChars: 12,
   paragraphPauseMs: 220,
   clauseMinChars: 40,
   clauseTailMinChars: 25,
@@ -309,8 +318,21 @@ export class StreamingChunker {
       this.carry = "";
     }
     const o = this.o;
-    const cap = () => (this.emitted === 0 ? o.firstMaxChars : o.maxChars);
-    const pieces = splitLong(text, cap(), o.clauseMinChars, o.clauseTailMinChars);
+    const first = this.emitted === 0;
+    const cap = () => (this.emitted === 0 ? o.firstMaxChars + o.firstSliverChars : o.maxChars);
+    let pieces: string[];
+    if (!first) {
+      pieces = splitLong(text, o.maxChars, o.clauseMinChars, o.clauseTailMinChars);
+    } else if (text.length <= o.firstMaxChars + o.firstSliverChars) {
+      pieces = [text];
+    } else {
+      // Only the HEAD is cut to the small first cap; the rest of a long first sentence
+      // is cut like any later chunk (not into a run of 70-character requests).
+      const head = splitLong(text, o.firstMaxChars, o.clauseMinChars, o.clauseTailMinChars)[0];
+      const tail = text.slice(head.length).trim();
+      pieces = [head];
+      if (tail) pieces.push(...splitLong(tail, o.maxChars, o.clauseMinChars, o.clauseTailMinChars));
+    }
     for (let idx = 0; idx < pieces.length; idx++) {
       const piece = pieces[idx];
       if (this.acc && this.acc.length + 1 + piece.length > cap()) this.emit(out, 0);

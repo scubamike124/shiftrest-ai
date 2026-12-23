@@ -28,6 +28,7 @@ import {
   DEFAULT_ASSISTANT_PROFILE,
 } from "@/lib/ai/context.server";
 import { type BudgetHold, requireAIBudget, logAIRequest, estimateTextTokens } from "@/lib/ai/log.server";
+import { AI_CARD_HOLD_UNITS, AI_COACH_HOLD_UNITS } from "@/lib/ai/allowance";
 import { providerFailureResponse } from "@/lib/ai/refusal";
 import { extractAndStoreMemories } from "@/lib/ai/memory-extractor.server";
 import { notifyOwnerAsync } from "@/lib/ops/alert.server";
@@ -378,7 +379,9 @@ export const Route = createFileRoute("/api/ai")({
         // Budget gate
         // Reserve against concurrent automatic cards before contacting the provider.
         // Settle using actual usage. Speech delivery runs in a separate stream.
-        const hold: BudgetHold = { units: body.intent === "coach" ? 2200 : 1800 };
+        const hold: BudgetHold = {
+          units: body.intent === "coach" ? AI_COACH_HOLD_UNITS : AI_CARD_HOLD_UNITS,
+        };
         let streaming = false;
         const budgetRefusal = await requireAIBudget(userId, admin, hold);
         if (budgetRefusal) return budgetRefusal;

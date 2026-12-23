@@ -23,6 +23,14 @@
 export const AI_ALLOWANCE_WINDOW_HOURS = 24;
 export const AI_ALLOWANCE_SUBSCRIBED_CAP = 500_000;
 export const AI_ALLOWANCE_DEFAULT_CAP = 15_000;
+/**
+ * What /api/ai reserves before it starts a reply (log.server reserve_ai_budget). A request is
+ * refused as "used up" when ai_remaining is below this, even though some units are left, so the
+ * meter must not say "N% left" without also saying a reply may not start. Same numbers the route
+ * uses (one place), values unchanged.
+ */
+export const AI_COACH_HOLD_UNITS = 2200;
+export const AI_CARD_HOLD_UNITS = 1800;
 /** Below this share of the cap left the meter turns to its "low" state. */
 export const AI_ALLOWANCE_LOW_SHARE = 0.2;
 
@@ -272,10 +280,75 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
   const raw = cap > 0 ? Math.round((left / cap) * 100) : 0;
   const percent = left > 0 ? Math.min(raw, left < cap ? 99 : 100) : 0;
   const shown = left > 0 ? Math.max(1, percent) : 0;
+  // A little is left, but less than a reply reserves: the server refuses a new voice reply
+  // (and says "used up") until more frees up. Say so here instead of promising a reply.
+  if (left > 0 && left < AI_COACH_HOLD_UNITS) {
+    return {
+      label: `AI allowance: ${shown}% left`,
+      detail: `Not enough left to start a new voice reply. ${
+        next && !next.past ? `More frees up at ${next.sentence}.` : rolling
+      }`,
+      percent: shown,
+      tone: "low",
+    };
+  }
   return {
     label: `AI allowance: ${shown}% left`,
     detail: next && !next.past ? `${rolling} Next frees up at ${next.sentence}.` : rolling,
     percent: shown,
     tone: s.state === "low" ? "low" : "neutral",
+  };
+}
+
+// -------------------------------------------------------- voice-turn preflight
+
+export type VoicePreflight =
+  | { blocked: false }
+  | { blocked: true; message: string; nextFreeAt: string | null; left: number };
+
+/** A snapshot older than this is not trusted to refuse a turn (the server decides instead). */
+export const PREFLIGHT_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Should the page refuse a voice turn BEFORE recording and uploading it?
+ *
+ * Speech to text is charged before /api/ai reaches its reply gate, and the gate refuses any
+ * reply that starts with fewer than AI_COACH_HOLD_UNITS left. So with 1 to 2,199 units left,
+ * every attempt used to burn transcription units and still end in "used up". When the
+ * allowance snapshot the page already holds says there is less than one reply's hold left,
+ * say so now and record nothing.
+ *
+ * This only ever refuses on a trustworthy "not enough" snapshot: unlimited roles, a missing,
+ * errored or old snapshot, or one whose "more frees up" time has already passed (so the number
+ * may be too low now) are all allowed through, and the server stays the authority on every
+ * request. Nothing here changes a charge, a limit or a role.
+ */
+export function voicePreflight(
+  snapshot: AllowanceSnapshot | null | undefined,
+  opts: FormatOptions & { now?: TimeLike } = {},
+): VoicePreflight {
+  const now = ms(opts.now ?? Date.now());
+  const s = snapshot;
+  if (!s || s.unlimited || s.remaining == null || !Number.isFinite(s.remaining)) {
+    return { blocked: false };
+  }
+  const checked = Date.parse(s.checkedAt);
+  if (!Number.isFinite(checked) || now - checked > PREFLIGHT_MAX_AGE_MS || checked > now + 60_000) {
+    return { blocked: false };
+  }
+  if (s.remaining >= AI_COACH_HOLD_UNITS) return { blocked: false };
+  const next = formatNextFree(s.nextFreeAt, now, opts);
+  // Units may have freed up since the snapshot was taken: let the server decide.
+  if (next?.past) return { blocked: false };
+  const lead =
+    s.remaining > 0
+      ? "Not enough AI allowance left to start a new voice reply."
+      : "AI allowance is used up for now.";
+  const tail = next ? `More frees up at ${next.sentence}.` : `It frees up gradually over a rolling ${s.windowHours} h window.`;
+  return {
+    blocked: true,
+    message: `${lead} Nothing was recorded. ${tail}`,
+    nextFreeAt: s.nextFreeAt,
+    left: s.remaining,
   };
 }
