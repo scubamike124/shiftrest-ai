@@ -188,7 +188,7 @@ export class Endpointer {
 export const ACCIDENTAL_STOP_MS = 600;
 /**
  * Nobody taps, says a word and taps again this fast: a hand-stopped recording this short is a
- * double tap even if a block counted as "voice" (the microphone's first block often carries a
+ * double tap even if a block counted as "voice" (the microphone's first block can carry a
  * start-up click).
  */
 export const TOO_SHORT_TO_SPEAK_MS = 400;
