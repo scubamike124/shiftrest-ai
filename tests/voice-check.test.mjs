@@ -175,6 +175,7 @@ function server({
         limit: () => q,
         gt: (k, v) => (f.push((r) => r[k] > v), q),
         eq: (k, v) => (f.push((r) => r[k] === v), q),
+        in: (k, v) => (f.push((r) => v.includes(r[k])), q),
         insert: async (r) => (table.push(r), { error: null }),
         update: (c) => ((change = c), q),
         then(res, rej) {
@@ -256,6 +257,13 @@ test("one dollar in all: the call that could pass it is refused before a provide
     assert.equal(s.calls.length, status === 200 ? 1 : 0);
     await settled();
   }
+});
+
+test("the testers' talks in the Companion count against the same dollar", async () => {
+  const talk = { ...booked(0.89), intent: "live_voice" };
+  const s = server({ rows: [talk], connect: control([]) });
+  assert.equal((await s.mod.startCheckCall(ask("direct"), USER, s.admin)).status, 429);
+  assert.equal(s.calls.length, 0);
 });
 
 test("a sum that cannot be read starts nothing", async () => {

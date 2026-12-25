@@ -1,19 +1,16 @@
 import type { LiveEngine } from "./live-pricing";
 
-/** The engine customers get; decided by cost and the ten-conversation check. */
+/** What a tester gets who has not chosen: the cheaper one, "Voice A" on the page. */
 export const LIVE_ENGINE: LiveEngine = "direct";
 
 /**
- * THE SWITCH. false: customers keep the voice they have (routes/companion.tsx), and only accounts with
- * the tester or admin role get the live voice (the lab gate, api/lab-gate.server.ts). Turn it on
- * together with the consent and privacy text for live conversations, in one change.
+ * THE SWITCH for customers, off: they keep the voice they have. It is turned on together with the consent
+ * and privacy text for live conversations, in one change (branch claude/restpilot-voice-on-2026-12-25).
  */
 export const LIVE_VOICE_OPEN: boolean = false;
 
-export async function mayUseLiveVoice(
-  request: Request,
-): Promise<{ allowed: boolean; test: boolean }> {
+/** Accounts with the tester or admin role, and nobody else (the lab gate, api/lab-gate.server.ts). */
+export async function mayUseLiveVoice(request: Request): Promise<boolean> {
   const { requireLabAccess } = await import("@/lib/api/lab-gate.server");
-  const test = (await requireLabAccess(request)) === null;
-  return { allowed: LIVE_VOICE_OPEN || test, test };
+  return (await requireLabAccess(request)) === null;
 }

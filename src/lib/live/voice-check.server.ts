@@ -2,9 +2,9 @@
  * The voice check: short calls with recorded questions, to compare the two engines on a real phone.
  * SERVER ONLY. Used by /api/live-check, which lets nobody but testers and admins in.
  *
- *  - One hard limit for all check calls together, ever: BUDGET_USD. A call is booked at its highest
- *    possible cost before it starts and corrected to its real cost when it ends, so a call that is
- *    never corrected stays booked at the highest.
+ *  - One hard limit for all real voice calls together, ever: BUDGET_USD (voice-money.server.ts). A call
+ *    is booked at its highest possible cost before it starts and corrected to its real cost when it ends,
+ *    so a call that is never corrected stays booked at the highest.
  *  - Nothing about the account is read or changed: made-up shift worker, no history, no memory. The
  *    rows in ai_log carry no tokens (no allowance is used) and their own intents (no voice minutes).
  *  - Only numbers are stored, never a word that was said.
@@ -21,6 +21,7 @@ import {
   startError,
 } from "./engines.server";
 import { runLiveCall, type LiveControl } from "./live-call.server";
+import { BUDGET_USD, CHECK_CALL_INTENT, spentUsd } from "./voice-money.server";
 import {
   GPT_LIVE_USD_PER_MINUTE,
   realtimeUsd,
@@ -29,12 +30,11 @@ import {
   type RealtimeUsage,
 } from "./live-pricing";
 
-export const BUDGET_USD = 1;
 /** Every call is closed this long after it was asked for, begun or not. The page ends it much earlier. */
 export const CHECK_CALL_SECONDS = 70;
 /** A voice service that has not accepted the call by then is given up. */
 const CONNECT_SECONDS = 20;
-export const CALL_INTENT = "voice_check_call";
+export const CALL_INTENT = CHECK_CALL_INTENT;
 export const RESULT_INTENT = "voice_check_result";
 /** The direct engine is ended when its own token count reaches this. */
 const DIRECT_CALL_USD = 0.06;
@@ -61,22 +61,6 @@ const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 type Admin = Pick<SupabaseClient, "from">;
-
-/** Dollars booked by all check calls so far, whoever ran them. Throws when it cannot be read. */
-export async function spentUsd(admin: Admin): Promise<number> {
-  const { data, error } = await admin
-    .from("ai_log")
-    .select("error")
-    .eq("intent", CALL_INTENT)
-    .limit(1000);
-  if (error || !data || data.length >= 1000) throw new Error("budget_unknown");
-  return (data as { error: string | null }[]).reduce((n, r) => {
-    const usd = (JSON.parse(r.error ?? "{}") as { usd?: unknown }).usd;
-    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0)
-      throw new Error("budget_unknown");
-    return n + usd;
-  }, 0);
-}
 
 /** Money used so far and the measured price per connected minute of each engine. */
 export async function checkState(admin: Admin): Promise<Response> {
@@ -234,7 +218,6 @@ export async function startCheckCall(
   let open = false;
   let unreported = false;
   const cost = () => usage.reduce((n, u) => n + realtimeUsd(u), 0);
-  let connected = 0;
   const call = runLiveCall({
     control,
     firstSeconds: CHECK_CALL_SECONDS,
@@ -244,7 +227,7 @@ export async function startCheckCall(
     },
     gone: page.gone,
     timeLeft: async () => ({ seconds: 0, limit: "minutes" }),
-    charge: async (s) => void (connected += s),
+    book: async () => "saved" as const, // the check keeps its own books
     onUsage: (u) => {
       const x = (u ?? {}) as RealtimeUsage & {
         status?: string;
@@ -261,7 +244,7 @@ export async function startCheckCall(
   }).then(async (r) => {
     clearTimeout(hard);
     // The time from the accepted start counts too: the gateway bills from there.
-    const seconds = Math.max(r.seconds, connected);
+    const { seconds } = r;
     const total = (pick: (u: RealtimeUsage) => number | undefined) =>
       usage.reduce((n, u) => n + (pick(u) ?? 0), 0);
     // The direct engine reports what each finished answer used; the transcription is priced by

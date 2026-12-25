@@ -94,7 +94,6 @@ import {
 } from "@/components/companion/CompanionQuickGrid";
 
 import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
-import { FreeAccessLine, MY_ACCESS, useMyAccess } from "@/components/subscription/FreeAccess";
 import { AI_IDLE_TIMEOUT_MS, startDeadline, type Deadline } from "@/lib/voice/request-deadline";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
 import { pickGreetingVoice } from "@/lib/companion/greeting-voice";
@@ -109,7 +108,7 @@ import {
   isAIConsentRefusal,
   loadAIConsent,
 } from "@/lib/ai/consent-client";
-import { noAccessRefusal, readAIRefusal, toastAIRefusal } from "@/lib/ai/refusal-client";
+import { readAIRefusal, toastAIRefusal } from "@/lib/ai/refusal-client";
 import {
   CRISIS_LOCAL_REPLY,
   hasCrisisCue,
@@ -125,6 +124,8 @@ import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
  * the user to tap. These go to the top of the screen instead.
  */
 const MIC_TOAST = { position: "top-center" } as const;
+
+const TEST_VOICE = "restpilot.testVoice";
 
 /** Inside a tap. The iPhone's silent switch must not mute what is said here (audio-session.ts). */
 function prepareVoicePlayback() {
@@ -182,8 +183,7 @@ function timeGreeting(name: string): { hi: string; sub: string } {
 
 /**
  * The Companion with a live voice conversation (lib/live). Who sees it: live-access.server.ts; everyone
- * else has the page in routes/companion.tsx. When the live voice is switched on for customers, this
- * replaces that page.
+ * else has the page in routes/companion.tsx.
  */
 export function LiveCompanion() {
   const qc = useQueryClient();
@@ -269,14 +269,21 @@ export function LiveCompanion() {
       else if (end === "mic_failed" || end === "mic_lost") track({ event: "mic_error" });
       else if (end === "provider" || end === "network" || end === "connect" || end === "refused")
         track({ event: "voice_turn_failed", stage: "ai" });
-      // The next tap then shows the way on (start the 24 hours, or the plans).
-      if (end === "access" || end === "refused") void qc.invalidateQueries({ queryKey: MY_ACCESS });
       if (line && end !== "mic_denied") toast(line, MIC_TOAST);
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
-  const access = useMyAccess();
+  // Testers compare the two voice services by ear. A is the cheaper one.
+  const [voice, setVoice] = useState<"A" | "B">(() =>
+    localStorage.getItem(TEST_VOICE) === "B" ? "B" : "A",
+  );
+  const chooseVoice = (v: "A" | "B") => {
+    if (v === voice) return;
+    live.end(); // the next talk has the other voice
+    localStorage.setItem(TEST_VOICE, v);
+    setVoice(v);
+  };
 
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
   const navigate = useNavigate();
@@ -643,11 +650,6 @@ export function LiveCompanion() {
       return;
     }
     if (sending) return;
-    // No Premium and no free access: say so, with the way on, before any microphone opens.
-    if (access?.state === "none") {
-      toastAIRefusal(noAccessRefusal(access.reason), "");
-      return;
-    }
     // AI permission is asked before the microphone opens. When it is already given this stays
     // synchronous, so the tap still counts for the microphone and the sound.
     if (getAIConsentState().status !== "granted") {
@@ -668,6 +670,7 @@ export function LiveCompanion() {
     lastTurnViaVoiceRef.current = true;
     live.start(
       localPrefs.handsFreeEnabled ? "handsfree" : "tap",
+      voice === "B" ? "gateway" : "direct",
       withoutCrisisTurns(messages.filter((m) => m.content.trim())).map((m) => ({
         role: m.role,
         content: m.content,
@@ -1330,11 +1333,8 @@ export function LiveCompanion() {
         </div>
       </header>
 
-      {/* Full access until when, and the server's AI allowance (re-read after each reply). */}
-      <div className="mb-2 space-y-0.5 text-center">
-        <FreeAccessLine />
-        <AllowanceMeter line poll />
-      </div>
+      {/* The server's AI allowance, re-read after each reply and on foreground. */}
+      <AllowanceMeter className="mb-3" poll />
 
       {/* First-launch Companion intro (auto-shown once per device). */}
       <CompanionIntroSheet />
@@ -1670,6 +1670,23 @@ export function LiveCompanion() {
               Tap the mic once and we can talk back and forth. Tap again to stop.
             </p>
           )}
+        </div>
+      )}
+
+      {localPrefs.voiceInputEnabled && (
+        <div className="mt-3 flex justify-center gap-2" role="group" aria-label="Voice to test">
+          {(["A", "B"] as const).map((v) => (
+            <Button
+              key={v}
+              type="button"
+              size="sm"
+              variant={voice === v ? "default" : "outline"}
+              aria-pressed={voice === v}
+              onClick={() => chooseVoice(v)}
+            >
+              Voice {v}
+            </Button>
+          ))}
         </div>
       )}
 

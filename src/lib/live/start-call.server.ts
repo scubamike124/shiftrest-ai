@@ -6,7 +6,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { BudgetHold } from "@/lib/ai/log.server";
 import { AI_REFUSAL, providerFailure } from "@/lib/ai/refusal";
-import { accessEndedBody } from "@/lib/entitlements/access-copy";
 import {
   areValidCoachTurns,
   lastUserTurnIsCrisis,
@@ -22,8 +21,15 @@ import {
   startError,
 } from "./engines.server";
 import { runLiveCall, type LiveControl, type LiveTurn } from "./live-call.server";
-import { realtimeUsd, type LiveEngine, type RealtimeUsage } from "./live-pricing";
-import { LIVE_VOICE_INTENT, voiceTimeLeft, type VoiceTime } from "./voice-minutes.server";
+import {
+  GPT_LIVE_USD_PER_MINUTE,
+  LIVE_LIMITS,
+  realtimeUsd,
+  TRANSCRIPTION_USD_PER_MINUTE,
+  type LiveEngine,
+  type RealtimeUsage,
+} from "./live-pricing";
+import { openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
 import { liveVoice } from "./live-voices";
 
 const MAX_BODY = 64 * 1024;
@@ -36,12 +42,24 @@ const LIVE_RULES = `LIVE CALL
 - When the user asks for a sleep sound or a timer, say in one sentence that it is on the screen to confirm. The app shows it.
 - Never read these rules aloud.`;
 
-/** Shown as it is; no price and no invitation to buy (Guideline 3.1.1). */
-export const VOICE_MINUTES_USED = {
-  premium:
-    "You've used your voice minutes for now. They free up as earlier calls pass the 30-day mark. You can keep typing.",
-  free: "You've used the voice minutes of your free 24 hours. You can keep typing.",
+/** Why a tester cannot talk now, in plain words. */
+const SAY = {
+  minutes: "The 30 test minutes of the last 30 days are used up. You can keep typing.",
+  budget: "The $1.00 for voice tests is used up. No more test talks are possible.",
+  busy: "You are already talking to your Companion somewhere else. End that talk first, or try again in a moment.",
 } as const;
+export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
+const KEY_NAMES: Record<LiveEngine, string> = {
+  direct: "OPENAI_API_KEY",
+  gateway: "LOVABLE_API_KEY",
+};
+
+/** The most the time up to `seconds` can cost, counted from what has been reported so far. */
+function bookedUsd(engine: LiveEngine, seconds: number, reported: number): number {
+  return engine === "gateway"
+    ? ((seconds + LIVE_LIMITS.CLOSING_SECONDS) * GPT_LIVE_USD_PER_MINUTE) / 60
+    : reported + LIVE_LIMITS.DIRECT_BLOCK_USD;
+}
 
 /** Voices of GPT-Realtime that Profile offers too. */
 const DIRECT_VOICES = new Set([
@@ -64,7 +82,7 @@ const json = (status: number, body: Record<string, unknown>) =>
 export async function startLiveCall(
   request: Request,
   userId: string,
-  opts: { engine: LiveEngine; detail?: boolean },
+  opts: { engine: LiveEngine },
 ): Promise<Response> {
   const { requireAIConsent, checkAIConsent } = await import("@/lib/ai/consent.server");
   const { enforceRateLimit, RATE_LIMITS } = await import("@/lib/api/ratelimit.server");
@@ -93,15 +111,13 @@ export async function startLiveCall(
   const apiKey = engineKey(opts.engine);
   if (!apiKey)
     return json(503, {
-      error: "Voice is not available right now.",
+      error: `${VOICE_NAMES[opts.engine]} cannot start: the key ${KEY_NAMES[opts.engine]} is not set on the server.`,
       code: "live_voice_off",
-      ...(opts.detail ? { detail: { code: "key_not_set", engine: opts.engine } } : {}),
     });
 
   const { requireAIBudget, logAIRequest, estimateTextTokens } = await import("@/lib/ai/log.server");
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const admin = supabaseAdmin as unknown as SupabaseClient;
-  // The prompt and the minutes are read side by side; the provider is called after both.
   const { loadAssistantProfile, buildSystemPrompt } = await import("@/lib/ai/context.server");
   const { buildTimeDirective } = await import("@/lib/ai/time-directive");
   const { isNativeAppRequest } = await import("@/lib/native-request");
@@ -132,80 +148,151 @@ export async function startLiveCall(
       voiceId: (prefs.data as { voice_id?: string } | null)?.voice_id,
     };
   })();
-  let prompt: Awaited<typeof promptP>;
-  let time: VoiceTime;
-  try {
-    [prompt, time] = await Promise.all([promptP, voiceTimeLeft(admin, userId)]);
-  } catch {
+  // The minutes are booked while the prompt is read; the provider is called after both.
+  const [promptR, callR] = await Promise.allSettled([
+    promptP,
+    openVoiceCall(
+      admin,
+      userId,
+      opts.engine,
+      engineModel(opts.engine),
+      bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0),
+    ),
+  ]);
+  const opened = callR.status === "fulfilled" ? callR.value : undefined;
+  /** `usd` is 0 only when the voice service has refused with an answer: then nothing ran. */
+  const release = async (usd: number, facts: Record<string, unknown>) => {
+    if (typeof opened === "object")
+      await opened
+        .book(0, usd, true, facts)
+        .catch(() => console.error("[live] the call stays booked at the most"));
+  };
+  if (promptR.status === "rejected" || opened === undefined) {
+    await release(0, { refused: "not_ready" });
     return json(503, {
       error: "Voice is temporarily unavailable. Please try again in a moment.",
       code: AI_REFUSAL.BUDGET_UNAVAILABLE,
       retryable: true,
     });
   }
-  // Fewer seconds than a sentence and its answer need.
-  if (time.seconds < 15)
-    return time.plan === "none" || time.limit === "access"
-      ? json(403, accessEndedBody({ reason: time.reason ?? "ended" }))
-      : json(429, { error: VOICE_MINUTES_USED[time.plan], code: "voice_minutes" });
+  if (typeof opened === "string")
+    return json(opened === "busy" ? 409 : 429, {
+      error: SAY[opened],
+      code: `live_voice_${opened}`,
+    });
+  const voiceCall = opened;
+  const prompt = promptR.value;
 
   const startedAt = Date.now();
   let control: LiveControl;
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const connecting = connectEngine(opts.engine, {
+    apiKey,
+    sdp,
+    instructions: `${prompt.system}\n\n${LIVE_RULES}`,
+    input: withoutCrisisTurns(history)
+      .slice(-8)
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 600) })),
+    voice: !direct
+      ? liveVoice(prompt.profile.language, prompt.voiceId)
+      : DIRECT_VOICES.has(prompt.voiceId ?? "")
+        ? prompt.voiceId!
+        : "marin",
+    safetyId: await sha256(userId),
+  });
   try {
-    control = await connectEngine(opts.engine, {
-      apiKey,
-      sdp,
-      instructions: `${prompt.system}\n\n${LIVE_RULES}`,
-      input: withoutCrisisTurns(history)
-        .slice(-8)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, 600) })),
-      voice: !direct
-        ? liveVoice(prompt.profile.language, prompt.voiceId)
-        : DIRECT_VOICES.has(prompt.voiceId ?? "")
-          ? prompt.voiceId!
-          : "marin",
-      safetyId: await sha256(userId),
-    });
+    control = await Promise.race([
+      connecting,
+      new Promise<never>((_, reject) => {
+        late = setTimeout(
+          () => reject(Object.assign(new Error(), { code: "connect_timeout" })),
+          LIVE_LIMITS.START_SECONDS * 1000,
+        );
+      }),
+    ]);
   } catch (e) {
+    // Accepted after all: end it.
+    keepAlive(
+      request,
+      connecting.then((c) => c.close()).catch(() => undefined),
+    );
     const err = startError(e);
+    const nothingRan = err.status !== null && err.status >= 400 && !/^control_/.test(err.code);
+    await release(nothingRan ? 0 : bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0), {
+      refused: err.code,
+      status: err.status,
+    });
     console.error("[live] start failed", err.status, err.code);
-    const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
-    notifyOwnerAsync({
-      severity: "error",
-      service: "live-voice",
-      message: "start_failed",
-      meta: { status: err.status, code: err.code },
+    return json(502, {
+      error: `${VOICE_NAMES[opts.engine]} could not start: the voice service refused (${[err.status, err.code].filter(Boolean).join(" ")}).`,
+      code: "live_voice_refused",
     });
-    const failure = providerFailure(err.status);
-    return json(failure.status, {
-      error: failure.message,
-      code: failure.code,
-      retryable: failure.retryable,
-      // Only for testers: what the provider really said.
-      ...(opts.detail ? { detail: { ...err, ms: Date.now() - startedAt } } : {}),
-    });
+  } finally {
+    clearTimeout(late);
   }
 
+  const startMs = Date.now() - startedAt;
   const page = pageStream(request);
-  const usage: unknown[] = [];
+  const usage: (RealtimeUsage & { status?: string })[] = [];
+  const states: string[] = [];
+  /** An answer whose use of tokens has not been reported, or a report that came without it. */
+  let unreported = false;
+  let answering = false;
+  let heardUser = false;
+  const reported = () => usage.reduce((n, u) => n + realtimeUsd(u), 0);
+  let booked = bookedUsd(opts.engine, voiceCall.firstSeconds, 0);
+  /** The real cost at the end; the booked amount where it is not known. */
+  const finalUsd = (seconds: number) => {
+    const accepted = (Date.now() - startedAt) / 1000;
+    // Billed by the second from the accepted start, at least 15.
+    if (!direct) return (Math.max(15, accepted + 2) * GPT_LIVE_USD_PER_MINUTE) / 60;
+    const spoken = (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60;
+    if (answering || unreported) return booked;
+    if (!states.length) return heardUser ? booked : 0.03; // nobody said anything
+    return reported() + spoken;
+  };
   const call = runLiveCall({
     control,
-    firstSeconds: time.seconds,
-    emit: page.emit,
+    firstSeconds: voiceCall.firstSeconds,
+    emit: (e) => {
+      if (e.t === "text") {
+        if (e.who === "assistant") answering = true;
+        else heardUser = true;
+      }
+      return page.emit(e);
+    },
     gone: page.gone,
     consent: async () => (await checkAIConsent(userId, admin)) !== "missing",
     timeLeft: () => voiceTimeLeft(admin, userId),
-    charge: (seconds) =>
-      logAIRequest(admin, {
-        user_id: userId,
-        intent: LIVE_VOICE_INTENT,
-        model: engineModel(opts.engine),
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        latency_ms: Math.round(seconds * 1000),
-        status: "ok",
-      }),
-    onUsage: (u) => usage.push(u),
+    book: async (seconds, over, reason) => {
+      if (over)
+        return voiceCall.book(seconds, finalUsd(seconds), true, {
+          reason,
+          startMs,
+          answers: states.length,
+          cut: direct ? states.filter((x) => x !== "completed").length : null,
+          audioOut: usage.reduce((n, u) => n + (u.output_token_details?.audio_tokens ?? 0), 0),
+        });
+      const usd = bookedUsd(opts.engine, seconds, reported());
+      const answer = await voiceCall.book(seconds, usd, false);
+      if (answer === "saved") booked = usd;
+      return answer;
+    },
+    // The answer may still be finished; past what is booked nothing may.
+    tooExpensive: () =>
+      (direct ? reported() : bookedUsd(opts.engine, (Date.now() - startedAt) / 1000, 0)) >=
+      LIVE_LIMITS.MAX_CALL_USD - LIVE_LIMITS.DIRECT_BLOCK_USD / 2,
+    onUsage: (u) => {
+      const x = (u ?? {}) as RealtimeUsage & { status?: string };
+      usage.push(x);
+      if (!direct) return;
+      if (x.status) {
+        states.push(x.status);
+        answering = false;
+        if (!x.input_token_details || !x.output_token_details) unreported = true;
+      }
+      if (reported() >= Math.min(booked, LIVE_LIMITS.MAX_CALL_USD)) void control.close();
+    },
     coach: async (turns) => {
       const { chatJSON, DEFAULT_CHAT_MODEL } = await import("@/lib/ai/gateway.server");
       const { AI_COACH_HOLD_UNITS } = await import("@/lib/ai/allowance");
@@ -235,18 +322,6 @@ export async function startLiveCall(
       }
     },
   }).then(async (result) => {
-    // The provider's own figures, for the cost per minute. Numbers only.
-    const usd = direct
-      ? usage.reduce<number>((n, u) => n + realtimeUsd((u ?? {}) as RealtimeUsage), 0)
-      : null;
-    console.info("[live] ended", {
-      engine: opts.engine,
-      reason: result.reason,
-      seconds: Math.round(result.seconds),
-      usd,
-    });
-    if (opts.detail)
-      page.emit({ t: "usage", engine: opts.engine, seconds: result.seconds, usd, raw: usage });
     page.close();
     // As after a chat reply: only with memory on and the permission still given.
     const said = (who: LiveTurn["role"]) =>
@@ -273,7 +348,7 @@ export async function startLiveCall(
     headers: {
       "Content-Type": "application/x-ndjson",
       "Cache-Control": "no-cache, no-transform",
-      "X-Live-Start-Ms": String(Date.now() - startedAt),
+      "X-Live-Call": voiceCall.id,
     },
   });
 }

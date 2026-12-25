@@ -8,10 +8,10 @@ import {
   microphoneReleased,
   microphoneWanted,
 } from "@/lib/voice/audio-session";
-import { mixer } from "@/lib/sounds/mixer";
-import { LiveClient, type LiveMode, type LiveStatus } from "./live-client";
+import { LiveClient, type AnswerNumbers, type LiveMode, type LiveStatus } from "./live-client";
 import type { LiveEnd } from "./live-lines";
 import { steadyStream } from "./steady-stream";
+import type { LiveEngine } from "./live-pricing";
 
 export type LiveHandlers = {
   onText(who: "user" | "assistant", delta: string): void;
@@ -34,6 +34,8 @@ function silentStream() {
   }
 }
 
+const accessToken = async () => (await supabase.auth.getSession()).data.session?.access_token;
+
 export function useLiveVoice(handlers: LiveHandlers) {
   const h = useRef(handlers);
   h.current = handlers;
@@ -44,60 +46,89 @@ export function useLiveVoice(handlers: LiveHandlers) {
   const [denied, setDenied] = useState(false);
 
   /** Call directly inside the tap. */
-  const start = useCallback((m: LiveMode, messages: { role: string; content: string }[]) => {
-    const audio = audioRef.current;
-    if (!audio || clientRef.current?.active) return;
-    setMode(m);
-    setDenied(false);
-    // The iPhone's audio session is WebKit's own choice while a microphone is in use, and sleep
-    // sounds pause for the call. Both are put back in onEnd, however the call ends.
-    microphoneWanted();
-    mixer.pauseForCall();
-    let silence: ReturnType<typeof silentStream> = null;
-    const client = new LiveClient({
-      audio,
-      silence: () => {
-        silence = silentStream();
-        return silence?.stream.getAudioTracks()[0] ?? null;
-      },
-      quiet: () => h.current.quiet(),
-      getUserMedia: (c) =>
-        navigator.mediaDevices?.getUserMedia
-          ? navigator.mediaDevices.getUserMedia(c)
-          : Promise.reject(new Error("no microphone")),
-      createPeer: () => new RTCPeerConnection(),
-      request: async (body, signal) => {
-        const { data } = await supabase.auth.getSession();
-        const token = data.session?.access_token;
-        return aiFetch("/api/live", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body,
-          signal,
+  const start = useCallback(
+    (m: LiveMode, engine: LiveEngine, messages: { role: string; content: string }[]) => {
+      const audio = audioRef.current;
+      if (!audio || clientRef.current?.active) return;
+      setMode(m);
+      setDenied(false);
+      // The iPhone's audio session is WebKit's own choice while a microphone is in use. It is put back in
+      // onEnd, however the call ends.
+      microphoneWanted();
+      let silence: ReturnType<typeof silentStream> = null;
+      let callId: string | null = null;
+      const answers: AnswerNumbers[] = [];
+      /** Numbers only: how fast and how whole the answers were. */
+      const save = (end: LiveEnd) => {
+        if (!callId) return;
+        const body = JSON.stringify({
+          call: callId,
+          page: "companion",
+          engine,
+          mode: m,
+          end,
+          turns: answers.slice(-40),
         });
-      },
-      onStatus: setStatus,
-      onText: (who, d) => h.current.onText(who, d),
-      onUserTurn: (t) => h.current.onUserTurn(t),
-      onCrisis: () => h.current.onCrisis(),
-      onEnd: (end, line) => {
-        silence?.release();
-        microphoneReleased();
-        void mixer.resumeAfterCall();
-        if (end === "mic_denied") setDenied(true);
-        h.current.onEnd(end, line);
-      },
-    });
-    clientRef.current = client;
-    void client.start(m, {
-      messages,
-      localTime: new Date().toISOString(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    });
-  }, []);
+        void accessToken()
+          .then((token) =>
+            fetch("/api/live", {
+              method: "PUT",
+              keepalive: true,
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+              body,
+            }),
+          )
+          .catch(() => undefined);
+      };
+      const client = new LiveClient({
+        audio,
+        silence: () => {
+          silence = silentStream();
+          return silence?.stream.getAudioTracks()[0] ?? null;
+        },
+        quiet: () => h.current.quiet(),
+        getUserMedia: (c) =>
+          navigator.mediaDevices?.getUserMedia
+            ? navigator.mediaDevices.getUserMedia(c)
+            : Promise.reject(new Error("no microphone")),
+        createPeer: () => new RTCPeerConnection(),
+        request: async (body, signal) => {
+          const token = await accessToken();
+          const res = await aiFetch("/api/live", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-live-engine": engine,
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body,
+            signal,
+          });
+          callId = res.headers.get("x-live-call");
+          return res;
+        },
+        onStatus: setStatus,
+        onText: (who, d) => h.current.onText(who, d),
+        onUserTurn: (t) => h.current.onUserTurn(t),
+        onAnswer: (a) => answers.push(a),
+        onCrisis: () => h.current.onCrisis(),
+        onEnd: (end, line) => {
+          silence?.release();
+          microphoneReleased();
+          save(end);
+          if (end === "mic_denied") setDenied(true);
+          h.current.onEnd(end, line);
+        },
+      });
+      clientRef.current = client;
+      void client.start(m, {
+        messages,
+        localTime: new Date().toISOString(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+    },
+    [],
+  );
 
   const tap = useCallback(() => void clientRef.current?.tap(), []);
   const end = useCallback((why?: LiveEnd) => clientRef.current?.end(why), []);

@@ -153,6 +153,7 @@ import {
   withoutCrisisTurns,
 } from "@/lib/safety/crisis-cues";
 import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
+import { useKnownRole } from "@/hooks/use-ai-allowance";
 import { hasLiveVoice } from "@/lib/live/live-access.functions";
 
 const LiveCompanion = lazy(() =>
@@ -245,17 +246,24 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
-/** The page every customer has, unless the server says that this account gets the live voice. */
+/**
+ * Everybody has CompanionPage. An account whose AI allowance (read by that page as always) carries the
+ * tester or admin role asks the server for the live voice under test; for anybody else nothing differs,
+ * not even a request.
+ */
 function Companion() {
-  const user = useSession().session?.user?.id;
-  const live = useQuery({
-    queryKey: ["live-voice", user],
-    queryFn: () => hasLiveVoice(),
-    enabled: !!user,
-    staleTime: Infinity,
-    retry: false,
-  }).data;
-  if (live !== true) return <CompanionPage />;
+  const user = useSession().session?.user?.id ?? null;
+  const role = useKnownRole();
+  const [tester, setTester] = useState<string | null>(null);
+  useEffect(() => {
+    if (!user || !role || tester === user) return;
+    void hasLiveVoice()
+      .then((yes) => {
+        if (yes) setTester(user);
+      })
+      .catch(() => undefined);
+  }, [user, role, tester]);
+  if (!user || tester !== user) return <CompanionPage />;
   return (
     <Suspense fallback={null}>
       <LiveCompanion />

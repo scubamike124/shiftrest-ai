@@ -25,7 +25,6 @@ const check = (name, ok, more = "") => {
   if (!ok) failed++;
   console.log(ok ? "PASS" : "FAIL", name, more);
 };
-const access = (v) => fetch(`${sb}/__access?v=${encodeURIComponent(JSON.stringify(v))}`);
 await fetch(`${sb}/__tester?v=1`);
 
 async function open({ handsFree = false, mic = "ok", wait } = {}) {
@@ -106,6 +105,8 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
   );
   const p = await c.newPage();
   const errors = [];
+  const asked = [];
+  p.on("request", (r) => asked.push(r.url()));
   p.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
   await p.goto(`${site}/companion`);
   if (wait) await wait(p);
@@ -123,7 +124,7 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
     if (await b.isVisible().catch(() => false)) await b.tap().catch(() => undefined);
   }
   if (handsFree) await p.locator("#hands-free-toggle").tap();
-  return { p, c, errors, user: session.user.id };
+  return { p, c, errors, asked, user: session.user.id };
 }
 const mic = (p, name) => p.getByRole("button", { name }).tap();
 const says = (p, t) => p.getByText(t, { exact: true }).first().waitFor({ timeout: 20_000 });
@@ -131,7 +132,6 @@ const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const starts = () => prov.log.filter((l) => l.what === "start").length;
 const closes = () => prov.log.filter((l) => /hangup|session.close/.test(l.what)).length;
 
-await access({ state: "premium" });
 for (const handsFree of +count ? [false, true] : []) {
   const name = handsFree ? "hands-free" : "tap to talk";
   const { p, c, errors } = await open({ handsFree });
@@ -250,28 +250,6 @@ prov.state.textLateMs = 500;
   prov.state.heard = "When should I nap?";
   await c.close();
 }
-for (const [name, state, text] of [
-  ["24 hours over", { state: "none", reason: "ended" }, "Your free 24 hours are over."],
-  [
-    "24 hours not started",
-    { state: "none", reason: "not_started" },
-    "Start your free 24 hours to use this.",
-  ],
-]) {
-  await access(state);
-  const { p, c } = await open();
-  const n = starts();
-  await mic(p, "Start voice conversation");
-  await p.getByText(text).first().waitFor({ timeout: 10_000 });
-  check(
-    `${name}: said before any microphone or call`,
-    starts() === n && (await p.evaluate(() => window.probe.mics.length)) === 0,
-  );
-  if (process.env.SHOTS)
-    await p.screenshot({ path: `${process.env.SHOTS}/companion-${state.reason}.png` });
-  await c.close();
-}
-await access({ state: "premium" });
 {
   const { p, c } = await open({ mic: "NotAllowedError" });
   const n = starts();
@@ -288,7 +266,8 @@ await access({ state: "premium" });
   const { p, c } = await open();
   await mic(p, "Start voice conversation");
   await p
-    .getByText("Voice isn't available right now. You can keep typing.")
+    .getByText("Voice A could not start: the voice service refused (503")
+    .first()
     .waitFor({ timeout: 10_000 });
   check(
     "voice service down: one plain sentence, microphone closed",
@@ -296,28 +275,71 @@ await access({ state: "premium" });
   );
   await c.close();
 }
+prov.state.refuse = {};
 {
-  prov.state.refuse = {};
-  await fetch(`${sb}/__tester?v=0`);
-  const n = starts();
-  const asked = [];
-  const { p, c, errors } = await open({
-    wait: (page) => {
-      page.on("request", (r) => /api\/live/.test(r.url()) && asked.push(r.url()));
-      return page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 });
-    },
-  });
+  const { p, c } = await open({ handsFree: true });
+  const before = prov.log.filter((l) => l.what === "start" && l.engine === "gateway").length;
+  await p.getByRole("button", { name: "Voice B" }).tap();
+  await mic(p, "Start voice conversation");
+  await says(p, "Listening…");
+  await p.evaluate(() => window.probe.ask());
+  await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
   check(
-    "a customer has the page and the voice of before",
+    "Voice B is the other service",
+    prov.log.filter((l) => l.what === "start" && l.engine === "gateway").length === before + 1,
+  );
+  // A second page of the same account is told so; the first goes on.
+  const q = await c.newPage();
+  await q.goto(`${site}/companion`);
+  await q.locator("[data-companion-composer]").waitFor({ timeout: 60_000 });
+  await q.waitForTimeout(1500);
+  const n = starts();
+  await mic(q, "Start voice conversation");
+  await q
+    .getByText("You are already talking to your Companion somewhere else.")
+    .first()
+    .waitFor({ timeout: 10_000 });
+  check("a second call of the same account is refused in one plain sentence", starts() === n);
+  await c.close();
+}
+{
+  await fetch(`${sb}/__tester?v=0`);
+  const { p, c, errors, asked } = await open({
+    wait: (page) => page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 }),
+  });
+  await p.waitForTimeout(3000);
+  check(
+    "a customer has the page of before, and nothing asks for the live voice",
     (await p.locator("[data-companion-composer]").count()) === 0 &&
-      starts() === n &&
-      !asked.length &&
+      (await p.getByRole("button", { name: /^Voice [AB]$/ }).count()) === 0 &&
+      !asked.some(
+        (u) =>
+          /\/api\/live|LiveCompanion/.test(u) ||
+          (/_serverFn/.test(u) &&
+            /live/i.test(
+              Buffer.from(u.split("_serverFn/")[1].split("?")[0], "base64url").toString(),
+            )),
+      ) &&
       !errors.length,
   );
   await c.close();
 }
 const rows = (await (await fetch(`${sb}/__state`)).json()).T.ai_log ?? [];
 const voice = rows.filter((r) => r.intent === "live_voice");
+const money = [...voice, ...rows.filter((r) => r.intent === "voice_check_call")].reduce(
+  (n, r) => n + JSON.parse(r.error).usd,
+  0,
+);
+check("all money is in one sum below $1", money > 0 && money <= 1, `$${money.toFixed(3)}`);
+const saved = rows.filter((r) => r.intent === "voice_check_result").map((r) => JSON.parse(r.error));
+check(
+  "times and lengths of the answers are saved",
+  saved
+    .flatMap((r) => r.turns)
+    .filter((t) => t.complete && t.firstSoundMs > 500 && t.firstSoundMs < 2500).length >=
+    +count * 2,
+  JSON.stringify(saved[0]),
+);
 check(
   "charged in seconds, without tokens",
   voice.length > 0 && voice.every((r) => r.prompt_tokens + r.completion_tokens === 0),
