@@ -313,7 +313,10 @@ export const Route = createFileRoute("/legal/privacy")({
           </tr>
           <tr>
             <td>Billing records</td>
-            <td>As required by tax law (typically 7 years)</td>
+            <td>
+              Kept by our payment provider as required by tax law (typically 7
+              years)
+            </td>
           </tr>
           <tr>
             <td>Backups</td>

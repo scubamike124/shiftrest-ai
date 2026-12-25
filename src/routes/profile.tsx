@@ -815,8 +815,8 @@ function Profile() {
           onClick={async () => {
             const ok = window.confirm(
               freeApp
-                ? "Delete your account?\n\nThis permanently removes your account and personal data. For tax and legal reasons we keep past billing records, if you have any, and your legal acceptance log. This cannot be undone."
-                : "Delete your account?\n\nThis permanently removes your account and personal data. For tax and legal reasons we keep canceled subscription records and your legal acceptance log. This cannot be undone.\n\nSubscribed through the App Store? Deleting your account does not cancel it: cancel in iPhone Settings → your name → Subscriptions.",
+                ? "Delete your account?\n\nThis permanently removes your account and the data stored with it. Backups are overwritten within 30 days. Records of past payments, if any, stay with our payment provider, and we keep a log of the emails sent to your address. This cannot be undone."
+                : "Delete your account?\n\nThis permanently removes your account and the data stored with it. Backups are overwritten within 30 days. Records of past payments, if any, stay with our payment provider, and we keep a log of the emails sent to your address. This cannot be undone.\n\nSubscribed through the App Store? Deleting your account does not cancel it: cancel in iPhone Settings → your name → Subscriptions.",
             );
             if (!ok) return;
             const sure = window.confirm("Are you absolutely sure? This is final.");
