@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>RestPilot Companion voice harness</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #0b1020; color: #e8eaf6; margin: 0; }
+      button { min-height: 32px; }
+      /* The app's stylesheet is not built for the harness: keep pictures from covering the controls. */
+      img, svg, canvas, video { max-width: 72px; max-height: 72px; }
+      .sr-only, .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/bundle.js"></script>
+  </body>
+</html>
