@@ -95,6 +95,8 @@ if (scenario !== "customer") {
     if (/^(Finished|Stopped)/.test(t)) break;
     if (scenario === "hiccup" && /conversation 5/.test(t)) break;
   }
+  console.log("shown:", await text());
+  if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/check-${scenario}.png` });
   const rows = ((await (await fetch(sb + "/__state")).json()).T.ai_log ?? []).filter(
     (r) => r.user_id === session.user.id,
   );

@@ -112,6 +112,30 @@ test("the first sound is the time of the sound, also when the text comes half a 
   assert.deepEqual(play([[1000, 3000]], null, 2500), [null, 0, false], "sound without any text");
 });
 
+test("the page says in words why an engine could not start: key missing, or refused with the service's code", () => {
+  const no = (e, refused) => ({ ...talk(1, e, "handsfree"), refused, turns: [], cut: null });
+  assert.deepEqual([...plan.report([])], []);
+  assert.deepEqual(
+    [
+      ...plan.report([
+        no("gateway", "key_not_set"),
+        no("direct", "refused:429:insufficient_quota"),
+      ]),
+    ],
+    [
+      "GPT-Live through Lovable: could not start. The key LOVABLE_API_KEY is not set on the server.",
+      "GPT-Realtime mini at OpenAI: could not start. The service refused the call (429:insufficient_quota).",
+    ],
+  );
+  assert.deepEqual(
+    [...plan.report([no("gateway", "refused:503:busy"), begun[0], { ...begun[1], cut: null }])],
+    [
+      "GPT-Live through Lovable: 1 of 2 conversations good, typical wait 1.2 s.",
+      "GPT-Realtime mini at OpenAI: 1 of 1 conversations good, typical wait 1.2 s, 1 without the service's own report.",
+    ],
+  );
+});
+
 test("two failures, or five slow conversations, hand over to the other engine", () => {
   const silent = run(begun, (s) =>
     talk(2, s.engine, s.mode, s.engine === "direct" ? { firstSoundMs: null } : {}),

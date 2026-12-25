@@ -83,3 +83,33 @@ export function nextStep(
   }
   return { done: "failed", engine: null };
 }
+
+const NAMES: Record<LiveEngine, string> = {
+  gateway: "GPT-Live through Lovable",
+  direct: "GPT-Realtime mini at OpenAI",
+};
+const KEYS: Record<LiveEngine, string> = { gateway: "LOVABLE_API_KEY", direct: "OPENAI_API_KEY" };
+
+/** What the page shows about each engine: one line that can be read from a screenshot. */
+export function report(results: CheckResult[]): string[] {
+  return ENGINES.flatMap((engine) => {
+    const mine = results.filter((r) => r.engine === engine);
+    if (!mine.length) return [];
+    const started = mine.filter((r) => r.refused === null);
+    if (!started.length) {
+      const why = mine[mine.length - 1].refused ?? "";
+      return [
+        why === "key_not_set"
+          ? `${NAMES[engine]}: could not start. The key ${KEYS[engine]} is not set on the server.`
+          : `${NAMES[engine]}: could not start. The service refused the call (${why.replace(/^refused:/, "")}).`,
+      ];
+    }
+    const mid = median(soundTimes(started));
+    const wait = mid === null ? "no answer heard" : `typical wait ${(mid / 1000).toFixed(1)} s`;
+    const unknown = engine === "direct" ? started.filter((r) => r.cut === null).length : 0;
+    return [
+      `${NAMES[engine]}: ${mine.filter(passed).length} of ${mine.length} conversations good, ${wait}` +
+        (unknown ? `, ${unknown} without the service's own report.` : "."),
+    ];
+  });
+}

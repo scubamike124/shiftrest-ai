@@ -11,7 +11,13 @@ import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { LiveClient } from "@/lib/live/live-client";
 import type { LiveEngine } from "@/lib/live/live-pricing";
-import { CONVERSATIONS, nextStep, passed, type CheckResult } from "@/lib/live/voice-check-plan";
+import {
+  CONVERSATIONS,
+  nextStep,
+  passed,
+  report,
+  type CheckResult,
+} from "@/lib/live/voice-check-plan";
 import { runConversation, speechEnd, type Clip } from "@/lib/live/voice-check-run";
 import { steadyStream } from "@/lib/live/steady-stream";
 
@@ -38,7 +44,7 @@ function load(): Saved {
 
 /** The server settles a call a moment after it has ended. */
 async function cutAnswers(id: string): Promise<number | null> {
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 10; i++) {
     await new Promise((r) => setTimeout(r, 700));
     const res = await call("GET", undefined, undefined, `?call=${id}`).catch(() => null);
     const { cut } = (res?.ok ? await res.json() : {}) as { cut?: number | null };
@@ -76,6 +82,7 @@ const STOPPED: Record<string, string> = {
 function VoiceCheck() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [line, setLine] = useState("Ready. It takes about nine minutes. Keep this page open.");
+  const [facts, setFacts] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [started, setStarted] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -88,6 +95,7 @@ function VoiceCheck() {
       .then((r) => setAllowed(r.ok))
       .catch(() => setAllowed(false));
     setStarted(load().results.length > 0);
+    setFacts(report(load().results));
     const left = () => {
       if (document.visibilityState !== "hidden") return;
       stopRef.current = "hidden";
@@ -193,6 +201,7 @@ function VoiceCheck() {
         saved.results.push(result);
         localStorage.setItem(KEY, JSON.stringify(saved));
         setStarted(true);
+        setFacts(report(saved.results));
         const kept = await call(
           "PUT",
           JSON.stringify({ run: saved.run, n: n + 1, ok: passed(result), ...result }),
@@ -228,6 +237,13 @@ function VoiceCheck() {
       <p className="mt-6 text-base" role="status" aria-live="polite">
         {line}
       </p>
+      {facts.length > 0 && (
+        <ul className="mt-4 space-y-1 text-sm text-muted-foreground">
+          {facts.map((f) => (
+            <li key={f}>{f}</li>
+          ))}
+        </ul>
+      )}
       {!running && (
         <button
           className="mt-4 rounded-full bg-primary px-6 py-3 text-base font-semibold text-primary-foreground"
