@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Sparkles, Check, X, Clock } from "lucide-react";
 import type { RoutineSuggestion, RoutineStep } from "@/lib/memory/suggestions";
+import { alarmNotice } from "@/lib/alarm/availability";
 
 function describeStep(step: RoutineStep): string {
   switch (step.type) {
@@ -13,7 +14,8 @@ function describeStep(step: RoutineStep): string {
     case "stop_sound":
       return "Stop sound";
     case "set_alarm":
-      return `Set alarm for ${step.time}`;
+      // The iPhone app has no wake alarm.
+      return alarmNotice() ? `Get up at ${step.time}` : `Set alarm for ${step.time}`;
     case "set_timer":
       return `${step.minutes}-minute sleep timer`;
     case "start_sleep_mode":

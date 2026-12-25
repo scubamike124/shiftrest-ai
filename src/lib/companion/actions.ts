@@ -12,6 +12,7 @@
 import { mixer } from "@/lib/sounds/mixer";
 import { TRACK_BY_SLUG, PRESETS } from "@/lib/sounds/catalog";
 import { createEvent, deleteEvent } from "@/lib/events";
+import { alarmNotice } from "@/lib/alarm/availability";
 import { addMemory, deleteMemory } from "@/lib/ai-memory";
 import { savePrefs, type Prefs } from "@/lib/prefs";
 import { saveLocalPrefs } from "@/lib/companion/voice-action-prefs";
@@ -368,6 +369,12 @@ export async function executeAction(a: CompanionAction, ctx: ActionContext): Pro
   const d = describeAction(a);
   if (d.unavailable) {
     return fail("unavailable", d.unavailableReason ?? "That action isn't available yet.");
+  }
+
+  // The iPhone app cannot ring a wake alarm, so it never claims to set one.
+  if (a.kind === "create_alarm" || a.kind === "snooze_alarm" || a.kind === "recommend_smart_alarm") {
+    const notice = alarmNotice();
+    if (notice) return fail("unavailable", notice);
   }
 
   // Quickly fail DB-touching actions when offline so we don't hang.

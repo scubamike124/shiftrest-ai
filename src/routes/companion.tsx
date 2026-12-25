@@ -135,6 +135,7 @@ import { VoiceTimingReadout } from "@/components/companion/VoiceTimingReadout";
 import { emitDebug, emitHttpStatus } from "@/lib/companion/debug-bus";
 import { useSession } from "@/hooks/use-session";
 import { isNativeApp, useIsNativeApp } from "@/lib/native-app";
+import { alarmNotice } from "@/lib/alarm/availability";
 import { dailyLimitBody, describeAIRefusal } from "@/lib/ai/refusal";
 import {
   aiFetch,
@@ -1392,6 +1393,15 @@ function CompanionPage() {
         return;
       }
       setPendingSoundIntent(null);
+    }
+
+    // The iPhone app has no wake alarm: say so at once, before the AI could
+    // answer as if one had been set.
+    const noAlarm = crisis ? null : alarmNotice();
+    if (noAlarm && parseIntent(text).intent.kind === "wake_at") {
+      setMessages([...baseMessages, { role: "assistant", content: noAlarm }]);
+      void speakIfEnabled(noAlarm);
+      return;
     }
 
     // A crisis message is never turned into a sound, alarm or other action.

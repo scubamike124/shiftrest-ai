@@ -18,9 +18,10 @@
 // a purchase button.
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { NATIVE_APP_UA_TOKEN } from "./native-request";
 
-export const NATIVE_APP_UA_TOKEN = "RestPilotApp/";
-export const NATIVE_APP_HEADER = "x-restpilot-native-app";
+export { NATIVE_APP_HEADER, NATIVE_APP_UA_TOKEN, isNativeAppRequest } from "./native-request";
+
 export const NATIVE_PURCHASE_UNAVAILABLE = "Subscriptions aren't available in the app yet.";
 
 type CapacitorGlobal = { isNativePlatform?: () => boolean };
@@ -63,11 +64,4 @@ export function useWebOnlyAfterMount(): boolean {
     setWeb(!isNativeApp());
   }, []);
   return web;
-}
-
-/** Server: does this request come from the app shell? (Spoofable; see above.) */
-export function isNativeAppRequest(headers: Headers | null | undefined): boolean {
-  if (!headers) return false;
-  if (headers.get(NATIVE_APP_HEADER) === "1") return true;
-  return (headers.get("user-agent") ?? "").includes(NATIVE_APP_UA_TOKEN);
 }

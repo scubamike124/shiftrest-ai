@@ -3,6 +3,7 @@
 import { Calendar, Cloud, Shirt, AlarmClock, MoonStar, ListChecks, Plane, Sparkles, Wind } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import type { EveningBriefDTO } from "@/lib/companion/types";
+import { useIsNativeApp } from "@/lib/native-app";
 
 function fmtTime(iso: string) {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -64,13 +65,15 @@ export function ClothingCard({ clothing }: { clothing: EveningBriefDTO["clothing
 }
 
 export function SmartAlarmCard({ alarm }: { alarm: EveningBriefDTO["smartAlarm"] }) {
+  // Advice only, no alarm is set: the iPhone app has none, so it is not named one there.
+  const inNativeApp = useIsNativeApp();
   if (!alarm) return null;
   return (
     <Card className="p-4">
       <div className="flex items-start gap-3">
         <AlarmClock className="mt-0.5 h-4 w-4 text-primary" />
         <div className="min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Smart alarm</p>
+          <p className="text-xs uppercase tracking-wide text-muted-foreground">{inNativeApp ? "Suggested wake time" : "Smart alarm"}</p>
           <p className="mt-0.5 text-sm">
             Wake by{" "}
             <span className="font-semibold">{fmtTime(alarm.suggestedWakeISO)}</span> · target{" "}

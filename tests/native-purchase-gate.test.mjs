@@ -159,8 +159,8 @@ test('hydration always matches the server, and components mounted later start hi
     const calls = [];
     const useSyncExternalStore = (subscribe, getSnapshot, getServerSnapshot) => { calls.push({ subscribe, getSnapshot, getServerSnapshot }); return getSnapshot(); };
     const ts = process.getBuiltinModule('node:module').stripTypeScriptTypes;
-    const js = ts(read('src/lib/native-app.ts')).replace(/^import[\s\S]*?;\n/gm, '').replaceAll('export ', '');
-    const m = new Function('useSyncExternalStore', 'window', 'navigator', `${js}; return { useIsNativeApp };`)(useSyncExternalStore, win, { userAgent: 'x' });
+    const js = ts(read('src/lib/native-app.ts')).replace(/^(import|export \{)[\s\S]*?;\n/gm, '').replaceAll('export ', '');
+    const m = new Function('useSyncExternalStore', 'window', 'navigator', `const NATIVE_APP_UA_TOKEN = 'RestPilotApp/'; ${js}; return { useIsNativeApp };`)(useSyncExternalStore, win, { userAgent: 'x' });
     return { m, calls };
   };
   const app = load({ Capacitor: { isNativePlatform: () => true } });

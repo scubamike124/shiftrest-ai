@@ -36,6 +36,7 @@ import { keepAlive } from "@/lib/api/keep-alive.server";
 import { persistRecommendation } from "@/lib/ai/recommendations.server";
 import { BRIEF_SYSTEM as SHARED_BRIEF_SYSTEM, languageDirective } from "@/lib/ai/prompts.server";
 import { buildTimeDirective } from "@/lib/ai/time-directive";
+import { isNativeAppRequest } from "@/lib/native-request";
 import { classifyIntent } from "@/lib/ai/intent-hint.server";
 import {
   areValidCoachTurns,
@@ -415,7 +416,11 @@ export const Route = createFileRoute("/api/ai")({
               expand: body.expand ?? false,
               intentHint,
             });
-            const systemWithTime = system + timeDirective;
+            // The iPhone app has no wake alarm (lib/alarm/availability.ts).
+            const appDirective = isNativeAppRequest(request.headers)
+              ? "\n\nThe user is in the RestPilot iPhone app, which cannot set wake alarms. Never say you set one; tell them to use the Clock app on their iPhone."
+              : "";
+            const systemWithTime = system + timeDirective + appDirective;
 
             // Only role and content go to the provider: extra client-supplied
             // keys (name, tool_calls, ...) are not forwarded.

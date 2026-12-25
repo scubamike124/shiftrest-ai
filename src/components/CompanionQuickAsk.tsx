@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { currentBriefPeriod } from "@/lib/companion/brief-window";
+import { useIsNativeApp } from "@/lib/native-app";
 
 const PROMPTS: Record<"morning" | "afternoon" | "evening", string[]> = {
   morning: [
@@ -41,7 +42,11 @@ export function CompanionQuickAsk() {
       return "morning" as const;
     }
   }, []);
-  const prompts = PROMPTS[period] ?? PROMPTS.morning;
+  // The iPhone app has no wake alarm (see lib/alarm/availability.ts).
+  const inNativeApp = useIsNativeApp();
+  const prompts = (PROMPTS[period] ?? PROMPTS.morning).filter(
+    (p) => !(inNativeApp && /\balarm\b/i.test(p)),
+  );
 
   const send = (prompt: string) => {
     setOpen(false);

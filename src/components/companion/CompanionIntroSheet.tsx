@@ -19,6 +19,7 @@ import { HowMemoryWorks } from "@/components/memory/HowMemoryWorks";
 import { hasSeenCompanionIntro, markCompanionIntroSeen } from "@/lib/companion/intro-flag";
 import { track } from "@/lib/companion/analytics";
 import { cn } from "@/lib/utils";
+import { useIsNativeApp } from "@/lib/native-app";
 
 const STEPS = [
   {
@@ -87,6 +88,10 @@ export function CompanionIntroSheet() {
 
   const isLast = step === STEPS.length - 1;
   const StepIcon = STEPS[step].icon;
+  // The iPhone app has no wake alarm (see lib/alarm/availability.ts).
+  const body = useIsNativeApp()
+    ? STEPS[step].body.replace("sounds, alarms, and", "sounds and").replace("alarms or sounds", "sounds")
+    : STEPS[step].body;
 
   return (
     <Sheet open={open && !aiConsentOpen} onOpenChange={handleOpenChange}>
@@ -100,7 +105,7 @@ export function CompanionIntroSheet() {
           </div>
           <SheetTitle className="text-xl">{STEPS[step].title}</SheetTitle>
           <SheetDescription className="text-sm leading-relaxed text-muted-foreground">
-            {STEPS[step].body}
+            {body}
           </SheetDescription>
         </SheetHeader>
 

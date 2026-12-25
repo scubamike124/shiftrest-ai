@@ -3,6 +3,7 @@
 // generous touch targets (min-h-[88px]), accessible button semantics, and
 // light/dark mode via semantic tokens.
 import { cn } from "@/lib/utils";
+import { useIsNativeApp } from "@/lib/native-app";
 
 export type CompanionQuickActionId =
   | "fall_asleep"
@@ -78,6 +79,9 @@ export function CompanionQuickGrid({
   compact?: boolean;
   className?: string;
 }) {
+  // The iPhone app has no wake alarm (see lib/alarm/availability.ts).
+  const inNativeApp = useIsNativeApp();
+  const tiles = inNativeApp ? TILES.filter((t) => t.id !== "smart_alarm") : TILES;
   if (compact) {
     return (
       <div
@@ -87,7 +91,7 @@ export function CompanionQuickGrid({
         )}
         aria-label="Quick actions"
       >
-        {TILES.map((t) => (
+        {tiles.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -115,7 +119,7 @@ export function CompanionQuickGrid({
       role="group"
       aria-label="Quick actions"
     >
-      {TILES.map((t) => (
+      {tiles.map((t) => (
         <button
           key={t.id}
           type="button"

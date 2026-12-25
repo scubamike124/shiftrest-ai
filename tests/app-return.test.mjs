@@ -185,9 +185,9 @@ test("a cold-launch URL delivered during addListener is handled", async () => {
 // ---- native configuration and wiring --------------------------------------------------------
 
 test("the shell user-agent token is the one the rest of the app already uses", () => {
-  // src/lib/native-app.ts is the single definition of the shell UA token (appendUserAgent in
+  // src/lib/native-request.ts is the single definition of the shell UA token (appendUserAgent in
   // ios-app/capacitor.config.json). app-return.ts must key off the same token.
-  const nativeApp = text("src/lib/native-app.ts");
+  const nativeApp = text("src/lib/native-request.ts");
   assert.match(nativeApp, /NATIVE_APP_UA_TOKEN = "RestPilotApp\/"/);
   assert.equal(isRestPilotShell("Mozilla/5.0 (iPhone) RestPilotWebOAuth/1 RestPilotApp/1.0.0"), true);
   assert.equal(isRestPilotShell("Mozilla/5.0 (iPhone) Safari/604.1"), false);

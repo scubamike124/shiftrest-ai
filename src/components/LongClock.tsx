@@ -9,6 +9,7 @@ import { endAbsolute } from "@/lib/shifts";
 import type { Prefs } from "@/lib/prefs";
 import { sunTimes } from "@/lib/sleep-engine";
 import { detectDeviceTz } from "@/lib/tz";
+import { useIsNativeApp } from "@/lib/native-app";
 import { useDecisionsByIntent } from "@/lib/ai/decisions";
 import {
   RecommendationActions,
@@ -86,6 +87,8 @@ export function LongClock({
   prefs: Prefs;
   now: Date;
 }) {
+  // No alarm is set by this marker, and the iPhone app has none.
+  const inNativeApp = useIsNativeApp();
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const tz = prefs.currentTz ?? prefs.homeTz ?? detectDeviceTz() ?? undefined;
   const { sunrise, sunset } = useMemo(
@@ -162,7 +165,7 @@ export function LongClock({
       markers.push({
         id: "alarm",
         at: sleepEnd,
-        label: "Alarm",
+        label: inNativeApp ? "Wake up" : "Alarm",
         color: "var(--primary)",
         icon: AlarmClock,
         reason: `Wake target ${fmtTime(sleepEnd)} — the end of your planned sleep window.`,
@@ -203,7 +206,7 @@ export function LongClock({
     }
 
     return { bands, markers };
-  }, [shift, prefs.windDownMin, prefs.sleepHours, prefs.lat, prefs.lon, sunrise, sunset]);
+  }, [shift, prefs.windDownMin, prefs.sleepHours, prefs.lat, prefs.lon, sunrise, sunset, inNativeApp]);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);

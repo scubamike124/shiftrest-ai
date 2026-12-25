@@ -4,6 +4,7 @@
 
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
+import { useIsNativeApp } from "@/lib/native-app";
 import { cloneElement, useEffect, useId, useMemo, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronUp, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
@@ -203,6 +204,8 @@ function LayoutEditor<T extends string>({
 }
 
 function CompanionSettings() {
+  // The iPhone app has no wake alarm (see lib/alarm/availability.ts).
+  const inNativeApp = useIsNativeApp();
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [enabled, setEnabled] = useState(DEFAULT_BRIEF_ENABLED);
 
@@ -366,7 +369,7 @@ function CompanionSettings() {
           Morning cards
         </p>
         <LayoutEditor<BriefCardId>
-          order={mOrder}
+          order={inNativeApp ? mOrder.filter((id) => id !== "alarm") : mOrder}
           hidden={mHidden}
           labels={MORNING_LABELS}
           onMove={(id, d) => setMOrder((o) => move(o, id, d))}
@@ -394,7 +397,9 @@ function CompanionSettings() {
         <LayoutEditor<EveningCardId>
           order={eOrder}
           hidden={eHidden}
-          labels={EVENING_LABELS}
+          labels={
+            inNativeApp ? { ...EVENING_LABELS, smartAlarm: "Suggested wake time" } : EVENING_LABELS
+          }
           onMove={(id, d) => setEOrder((o) => move(o, id, d))}
           onToggle={(id) => setEHidden((s) => toggle(s, id))}
         />

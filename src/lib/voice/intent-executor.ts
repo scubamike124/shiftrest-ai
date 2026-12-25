@@ -8,6 +8,7 @@
  * Mode through the global app-layer toggle.
  */
 import type { Intent } from "./intent-router";
+import { alarmNotice } from "@/lib/alarm/availability";
 import { mixer } from "@/lib/sounds/mixer";
 import { TRACK_BY_SLUG, PRESETS } from "@/lib/sounds/catalog";
 import { saveMix as saveMixDb } from "@/lib/sounds/mixes";
@@ -83,6 +84,8 @@ export async function executeIntent(
     }
 
     case "wake_at": {
+      const notice = alarmNotice();
+      if (notice) return { ok: false, message: notice };
       const hh = String(intent.hour).padStart(2, "0");
       const mm = String(intent.minute).padStart(2, "0");
       ctx.navigate("/events", { wake: `${hh}:${mm}` });

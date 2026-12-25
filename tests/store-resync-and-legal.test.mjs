@@ -26,7 +26,7 @@ function loadRealNativeApp(inApp) {
   const module = { exports: {} };
   const win = inApp ? { Capacitor: { isNativePlatform: () => true } } : {};
   vm.compileFunction(js, ['module', 'exports', 'require', 'window', 'navigator'])(
-    module, module.exports, (n) => { if (n === 'react') return React; throw new Error('unexpected ' + n); }, win, { userAgent: inApp ? 'RestPilotApp/1.0' : 'Safari' });
+    module, module.exports, (n) => { if (n === 'react') return React; if (n === './native-request') return loadTs('src/lib/native-request.ts'); throw new Error('unexpected ' + n); }, win, { userAgent: inApp ? 'RestPilotApp/1.0' : 'Safari' });
   return module.exports;
 }
 function renderPage(file, mode) {
