@@ -165,7 +165,7 @@ export function LongClock({
         label: "Alarm",
         color: "var(--primary)",
         icon: AlarmClock,
-        reason: `Wake target ${fmtTime(sleepEnd)} — aligned to end of a sleep cycle.`,
+        reason: `Wake target ${fmtTime(sleepEnd)} — the end of your planned sleep window.`,
       });
 
       // Recovery window: 90 min after wake

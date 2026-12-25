@@ -1,0 +1,36 @@
+// Statements that were not true of the product, corrected for App Review
+// (Guidelines 1.4.1 and 2.3.1): they must not come back by accident.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
+
+test("no page claims to wake you at a chosen sleep stage: the alarm code uses exact times only", () => {
+  const files = [
+    "src/routes/science.tsx",
+    "src/lib/notifications/copy.ts",
+    "src/components/LongClock.tsx",
+    "src/routes/index.tsx",
+    "src/routes/safety.tsx",
+  ];
+  for (const f of files)
+    assert.doesNotMatch(
+      read(f),
+      /lightest (sleep )?moment|bias your wake|toward the end of a cycle|aligned to end of a sleep cycle/i,
+      f,
+    );
+  assert.match(read("src/components/SmartAlarmCard.tsx"), /exact-time-only/);
+});
+
+test("/science does not equate RestPilot with clinical practice", () => {
+  const s = read("src/routes/science.tsx");
+  assert.doesNotMatch(s, /framework we use is the same one|occupational sleep-medicine practice|aren't generated advice/);
+  assert.match(s, /Not a medical device/);
+  assert.match(s, /can be wrong/);
+});
+
+test("the home page carries no testimonials without a source", () => {
+  const s = read("src/routes/index.tsx");
+  assert.doesNotMatch(s, /Testimonials|What people say|ICU RN, Boston|Devin ·|Priya ·/);
+});

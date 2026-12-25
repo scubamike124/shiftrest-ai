@@ -27,7 +27,7 @@ export const REMINDER_DESC: Record<ReminderKind, string> = {
   "bright-light": "On wake — 10–20 min bright light to lock in alertness.",
   "shift-start": "15 min before clock-in so you're ready, not rushing.",
   "shift-end-recovery": "On clock-out — hydration, light protein, wind-down.",
-  "smart-alarm": "Wakes you at the lightest sleep moment inside your window.",
+  "smart-alarm": "Fires at the exact time you set.",
   "calendar-prep": "Heads-up before a calendar event so you're not blindsided.",
   "commute-leave": "Leave-by ping based on your travel + prep buffer.",
 };
@@ -64,7 +64,7 @@ export function copyFor(kind: ReminderKind, ctx?: { title?: string }): Copy {
     case "smart-alarm":
       return {
         title: "Time to wake 🌅",
-        body: "Lightest moment in your window — sit up, lights on, water.",
+        body: "Sit up, lights on, water.",
       };
     case "calendar-prep":
       return {

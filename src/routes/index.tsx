@@ -9,7 +9,6 @@ import {
   Shield,
   ArrowRight,
   Check,
-  Quote,
   AlertTriangle,
   Car,
   Lightbulb,
@@ -110,7 +109,6 @@ function Landing() {
           <CompanionShowcaseSection ctaHref={ctaHref} />
           <DayInLifeSection />
           <DashboardSection />
-          <Testimonials />
           {/* Prices and trial calls to action are website-only (not in the iPhone app). */}
           <WebOnly>
             <PricingPreview ctaHref={ctaHref} />
@@ -958,56 +956,6 @@ function RecoveryPlaybookSection() {
               </div>
             ))}
           </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================ TESTIMONIALS */
-
-function Testimonials() {
-  const quotes = [
-    {
-      q: "The first sleep tool that doesn't pretend my schedule is normal. The long clock is genuinely new.",
-      a: "Maya · ICU RN, Boston",
-    },
-    {
-      q: "Wind-down in the cockpit hotel actually works. I land sharper than I have in years.",
-      a: "Devin · Captain, regional airline",
-    },
-    {
-      q: "The commute alerts after a 24-hour shift made me realize how close I'd been driving to the edge.",
-      a: "Priya · Firefighter / paramedic",
-    },
-  ];
-  return (
-    <section className="py-24 lg:py-32">
-      <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
-        <div className="text-center">
-          <Eyebrow>What people say</Eyebrow>
-          <h2 className="mx-auto mt-3 max-w-2xl text-4xl leading-tight tracking-tight lg:text-5xl">
-            Built with night people, not for them.
-          </h2>
-        </div>
-        <div className="mt-14 grid gap-5 lg:grid-cols-3">
-          {quotes.map((t, i) => (
-            <figure
-              key={i}
-              className="flex h-full flex-col justify-between rounded-3xl border border-border/60 bg-card/50 p-7"
-            >
-              <Quote className="h-6 w-6 text-indigo-glow/70" />
-              <blockquote
-                className="mt-4 text-lg leading-relaxed"
-                style={{ fontFamily: "var(--font-display)" }}
-              >
-                "{t.q}"
-              </blockquote>
-              <figcaption className="mt-6 text-xs uppercase tracking-widest text-muted-foreground">
-                {t.a}
-              </figcaption>
-            </figure>
-          ))}
         </div>
       </div>
     </section>

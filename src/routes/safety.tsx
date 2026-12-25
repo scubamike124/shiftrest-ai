@@ -101,8 +101,7 @@ function SafetyCenter() {
       <div className="mt-12 space-y-12">
         <Block id="ai" icon={Brain} title="AI limitations">
           <p>
-            Smart Alarm, Right Now, Tomorrow Preview, Daily Review, the Long
-            Clock, Pattern Alerts, voice briefings, and the AI Decision Center
+            Right Now, Tomorrow Preview, Daily Review, the Long Clock, Pattern Alerts, voice briefings, and the AI Decision Center
             all use third-party AI models. AI output can be inaccurate,
             incomplete, or out of date.
           </p>
@@ -143,7 +142,7 @@ function SafetyCenter() {
             healthcare, public safety, transportation, industrial roles).
           </p>
           <ul>
-            <li>Pull over before reading Smart Alarm, Right Now, or Companion.</li>
+            <li>Pull over before reading Right Now or Companion.</li>
             <li>
               Follow your employer's fatigue and fitness-for-duty policies and
               any applicable regulations.
@@ -241,7 +240,7 @@ function SafetyCenter() {
           <ul>
             <li>Set up RestPilot when you're rested — not after a 16-hour shift.</li>
             <li>
-              Start with one or two features (Smart Alarm + Long Clock) before
+              Start with one or two features (Today's Plan + Long Clock) before
               layering on Companion and Pattern Alerts.
             </li>
             <li>

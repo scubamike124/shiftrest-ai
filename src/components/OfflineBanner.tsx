@@ -50,7 +50,7 @@ export function OfflineBanner({ userId }: { userId: string | null | undefined })
         <span className="font-medium text-foreground">Offline mode active. Using your last saved plan.</span>
         <span className="text-xs text-muted-foreground">
           {savedAt
-            ? `Saved ${timeAgo(savedAt)}. Smart Alarm and your wind-down reminders still work locally.`
+            ? `Saved ${timeAgo(savedAt)}. Your saved plan stays available here.`
             : "No saved plan yet — open this page once while connected so RestPilot can cache it."}
           {stale ? " Heads up: this plan is more than a day old." : ""}
         </span>

@@ -88,7 +88,7 @@ const PILLARS: Pillar[] = [
         The plans RestPilot builds — sleep anchors, wake windows, off-day
         drift limits — target the same misalignment shift-work sleep
         specialists address in clinic. We can't diagnose, and we don't
-        replace a specialist. But the framework we use is the same one.
+        replace a specialist.
       </>
     ),
     citations: [
@@ -176,8 +176,9 @@ const PILLARS: Pillar[] = [
       "Human sleep cycles run roughly 90 minutes. Waking near the end of a cycle feels dramatically better than being pulled out of deep sleep — even for the same total duration.",
     detail: (
       <>
-        Smart Alarm and our wake-time nudges use this: we bias your wake
-        moment toward the end of a cycle within a window you control.
+        RestPilot plans your sleep window around your shifts and your sleep
+        goal. It does not detect your sleep stage or pick the moment you
+        wake: you set your own wake time.
       </>
     ),
     citations: [
@@ -203,11 +204,11 @@ function SciencePage() {
           Grounded in circadian and shift-work research.
         </h1>
         <p className="mt-5 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-          RestPilot's recommendations aren't generated advice. Every plan we
-          build — sleep anchors, wake windows, light timing, caffeine
-          cutoffs, off-day recovery — is grounded in decades of peer-reviewed
-          sleep science and the fatigue-management guidance used by NIOSH,
-          the AASM, and operational safety bodies.
+          The plan RestPilot builds from your shifts — sleep anchors, wake
+          windows, light timing, caffeine cutoffs, off-day recovery — draws
+          on peer-reviewed sleep science and fatigue-management guidance
+          such as NIOSH's. Coach replies and AI cards are written by AI and
+          can be wrong.
         </p>
       </header>
 
@@ -268,8 +269,8 @@ function SciencePage() {
               Step 2
             </p>
             <p className="mt-2 text-sm text-foreground/90">
-              We model your likely circadian phase using the same principles
-              used in occupational sleep-medicine practice.
+              We estimate your likely circadian phase from your schedule and
+              sleep times.
             </p>
           </li>
           <li className="rounded-2xl border border-border/50 bg-background/40 p-5">
@@ -277,9 +278,9 @@ function SciencePage() {
               Step 3
             </p>
             <p className="mt-2 text-sm text-foreground/90">
-              We turn that into plain-English recommendations chosen from
-              interventions with real research behind them — not generated
-              on the fly.
+              We turn that into plain-English recommendations about light,
+              caffeine, naps and sleep timing, the measures the research above
+              covers.
             </p>
           </li>
         </ol>
