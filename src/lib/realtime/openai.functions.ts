@@ -10,6 +10,7 @@
  * deprecated /v1/realtime/sessions flow).
  */
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { buildTimeDirective } from "@/lib/ai/time-directive";
 import { loadTrialUsageState } from "@/lib/realtime/trial-usage.functions";
@@ -122,6 +123,15 @@ export const mintRealtimeSession = createServerFn({ method: "POST" })
     // local crisis card do not use this function.
     if (process.env.REALTIME_VOICE_ENABLED !== "1") {
       throw new Error("voice_disabled: Voice is temporarily unavailable.");
+    }
+
+    // Testers and admins only, whatever the setting says. No page of the website asks for it: the
+    // Companion's call to it is compiled out (VITE_REALTIME_VOICE_ENABLED is not set).
+    {
+      const { requireLabAccess } = await import("@/lib/api/lab-gate.server");
+      const request = getRequest();
+      if (!request || (await requireLabAccess(request)))
+        throw new Error("voice_disabled: Voice is temporarily unavailable.");
     }
 
     // Per-user mint rate limit: each mint opens a paid realtime session.

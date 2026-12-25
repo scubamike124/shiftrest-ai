@@ -21,7 +21,7 @@ export type LiveEnd =
 export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
   no_speech: "I didn't hear anything. Tap the mic and try again.",
   minutes: "Your voice minutes are used up. You can keep typing.",
-  budget: "The $1.00 for voice tests is used up. No more test talks are possible.",
+  budget: "The $1.00 for voice tests is used up. You can keep typing.",
   idle: "I stopped listening because it was quiet. Tap the mic to talk again.",
   time_limit: "That was a long talk, so I paused. Tap the mic to go on.",
   consent:

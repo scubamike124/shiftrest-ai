@@ -252,18 +252,17 @@ function timeGreeting(name: string): { hi: string; sub: string } {
  * not even a request.
  */
 function Companion() {
-  const user = useSession().session?.user?.id ?? null;
   const role = useKnownRole();
-  const [tester, setTester] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
+  const asked = useRef(false);
   useEffect(() => {
-    if (!user || !role || tester === user) return;
+    if (!role || asked.current) return;
+    asked.current = true;
     void hasLiveVoice()
-      .then((yes) => {
-        if (yes) setTester(user);
-      })
+      .then(setLive)
       .catch(() => undefined);
-  }, [user, role, tester]);
-  if (!user || tester !== user) return <CompanionPage />;
+  }, [role]);
+  if (!live) return <CompanionPage />;
   return (
     <Suspense fallback={null}>
       <LiveCompanion />

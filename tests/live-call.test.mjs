@@ -180,7 +180,7 @@ test("refused before a voice service is asked, each in one plain sentence", asyn
       { rows: [check(0.95)] },
       429,
       "live_voice_budget",
-      /\$1\.00 for voice tests is used up/,
+      /\$1\.00 for voice tests is used up\. You can keep typing/,
     ],
     [
       "money cannot be read",
@@ -239,12 +239,26 @@ test("the real cost replaces the booked one; what is not known stays at the most
     0.12,
     "a report without tokens",
   );
-  assert.equal((await end([])).usd, 0.03, "nobody said anything");
-  assert.equal(
-    (await end([], { engineName: "gateway" })).usd,
-    0.0125,
-    "voice B: at least 15 seconds",
+  const second = await end([
+    said("Can I nap?"),
+    answered("Yes."),
+    usedUp(500),
+    said("And tomorrow?"),
+  ]);
+  assert.ok(
+    Math.abs(second.usd - 0.06) < 0.001,
+    `${second.usd}: the answer nobody saw yet is counted`,
   );
+  const near = await end([
+    said("Can I nap?"),
+    answered("Yes."),
+    usedUp(5000),
+    said("And tomorrow?"),
+  ]);
+  assert.ok(Math.abs(near.usd - 0.12) < 0.001, `${near.usd}: but not more than was booked`);
+  assert.equal((await end([])).usd, 0.03, "nobody said anything");
+  const b = (await end([], { engineName: "gateway" })).usd;
+  assert.ok(b >= 0.0125 && b < 0.0127, `${b}: voice B is booked 15 seconds for closing`);
   const refused = await startCall({
     refuse: Object.assign(new Error("secret text"), {
       code: "insufficient_quota",
@@ -261,6 +275,22 @@ test("the real cost replaces the booked one; what is not known stays at the most
     refuse: Object.assign(new Error(), { code: "network_error" }),
   });
   assert.equal(facts(unclear.admin.rows[0]).usd, 0.12);
+});
+
+test("when no call can start any more, the Companion of before comes back", async () => {
+  const ready = async (setup) => (await startCall({ only: "ready", ...setup })).ready;
+  assert.equal(await ready({}), true);
+  assert.equal(await ready({ env: { LOVABLE_API_KEY: "example" } }), true, "one voice is enough");
+  assert.equal(await ready({ env: {} }), false, "no key for either voice");
+  assert.equal(await ready({ rows: [check(0.95)] }), false, "money");
+  assert.equal(await ready({ rows: [check(0.9)] }), true, "still enough for voice B");
+  assert.equal(
+    await ready({ rows: [check(0.9)], env: { OPENAI_API_KEY: "example" } }),
+    false,
+    "but not for voice A",
+  );
+  assert.equal(await ready({ rows: [block(1, 1790)] }), false, "minutes");
+  await assert.rejects(ready({ rowsFail: true }));
 });
 
 test("the money limit of one call ends it, although the service would go on", async () => {

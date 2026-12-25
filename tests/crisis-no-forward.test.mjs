@@ -490,6 +490,8 @@ function loadRealtime(db, calls) {
       },
     },
     "@/integrations/supabase/auth-middleware": { requireSupabaseAuth: {} },
+    "@tanstack/react-start/server": { getRequest: () => new Request("https://x.test") },
+    "@/lib/api/lab-gate.server": { requireLabAccess: async () => null },
     "@/lib/realtime/trial-usage.functions": {
       loadTrialUsageState: async () => ({
         isTrial: false,
