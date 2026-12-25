@@ -180,14 +180,20 @@ export class Endpointer {
 
 /** A recording stopped by hand sooner than this, with no voice in it, is a double tap, not an utterance. */
 export const ACCIDENTAL_STOP_MS = 600;
+/**
+ * Nobody taps, says a word and taps again this fast: a hand-stopped recording this short is a
+ * double tap even if a block counted as "voice" (the microphone's first block often carries a
+ * start-up click).
+ */
+export const TOO_SHORT_TO_SPEAK_MS = 400;
 
 /**
- * True for a recording the user stopped by hand almost at once and in which no voice was heard:
- * a double tap on the mic. One audio block (85 ms) is already a valid upload, so such a tap used
- * to be sent to speech to text (a paid request, "Transcribing…", and whatever words the
- * recogniser makes up for a fraction of a second of room noise). Anything else is left to the
- * transcript as before: a recording in which voice was heard, one that ended by itself, and a
- * longer hand-stopped one (a quiet speaker whose words stayed under the voice level).
+ * True for a recording the user stopped by hand almost at once: a double tap on the mic. One
+ * audio block (85 ms) is already a valid upload, so such a tap used to be sent to speech to text
+ * (a paid request, "Transcribing…", and whatever words the recogniser makes up for a fraction of
+ * a second of room noise). Anything else is left to the transcript as before: a recording that
+ * ended by itself, one with voice in it that lasted long enough to hold a word, and a longer
+ * hand-stopped one without detected voice (a quiet speaker whose words stayed under the voice level).
  * `wavBytes` is the size of the 16 kHz / 16-bit mono WAV from wav-encoder.ts.
  */
 export function isAccidentalStop(
@@ -195,9 +201,9 @@ export function isAccidentalStop(
   heardVoice: boolean,
   wavBytes: number,
 ): boolean {
-  if (reason !== "manual" || heardVoice) return false;
+  if (reason !== "manual") return false;
   const ms = (Math.max(0, wavBytes - 44) / 32000) * 1000;
-  return ms < ACCIDENTAL_STOP_MS;
+  return ms < TOO_SHORT_TO_SPEAK_MS || (!heardVoice && ms < ACCIDENTAL_STOP_MS);
 }
 
 export type TrimOptions = {

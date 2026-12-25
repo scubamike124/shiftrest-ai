@@ -14,6 +14,7 @@ import {
 } from "../src/lib/voice/request-deadline";
 import {
   ACCIDENTAL_STOP_MS,
+  TOO_SHORT_TO_SPEAK_MS,
   ENDPOINT_DEFAULTS,
   Endpointer,
   isAccidentalStop,
@@ -201,9 +202,15 @@ describe("double tap on the mic", () => {
     expect(isAccidentalStop("manual", false, wav(ACCIDENTAL_STOP_MS - 10))).toBe(true);
   });
 
+  test("a start-up click that counted as voice does not make a 90 ms tap an utterance", () => {
+    expect(isAccidentalStop("manual", true, wav(90))).toBe(true);
+    expect(isAccidentalStop("manual", true, wav(TOO_SHORT_TO_SPEAK_MS - 10))).toBe(true);
+  });
+
   test("everything else is still left to the transcript", () => {
-    // Voice was heard, however short ("yes").
-    expect(isAccidentalStop("manual", true, wav(300))).toBe(false);
+    // Voice was heard and there was time for a word ("yes").
+    expect(isAccidentalStop("manual", true, wav(TOO_SHORT_TO_SPEAK_MS + 10))).toBe(false);
+    expect(isAccidentalStop("manual", true, wav(700))).toBe(false);
     // A longer hand-stopped recording of a quiet speaker.
     expect(isAccidentalStop("manual", false, wav(ACCIDENTAL_STOP_MS + 10))).toBe(false);
     expect(isAccidentalStop("manual", false, wav(4000))).toBe(false);
