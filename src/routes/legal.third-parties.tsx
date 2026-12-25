@@ -14,8 +14,9 @@ type Row = {
 const ACTIVE: Row[] = [
   {
     name: "Lovable Cloud (managed Supabase)",
-    purpose: "Hosting, authentication, database, file storage",
-    shared: "Account, profile, shifts, preferences, AI memory & logs",
+    purpose: "Hosting, authentication, database, file storage, visitor statistics",
+    shared:
+      "Account, profile, shifts, preferences, AI memory & logs; for the statistics: pages opened, time on page, loading speed, errors, device type and approximate country, not linked to your account",
     policy: "https://lovable.dev/privacy",
   },
   {

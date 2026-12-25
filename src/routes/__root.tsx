@@ -158,7 +158,9 @@ function RootShell({ children }: { children: ReactNode }) {
       <head>
         <HeadContent />
       </head>
-      <body>
+      {/* The host's visitor statistics must not record which button was tapped: in this app a tap
+          can be a feeling, a sleep rating or a health answer (legal.privacy.tsx, section 1). */}
+      <body data-lov-no-capture="">
         {children}
         <Scripts />
       </body>
