@@ -11,6 +11,7 @@ import {
   AI_IDLE_TIMEOUT_MS,
   STT_TIMEOUT_MS,
   startDeadline,
+  sttTimeoutFor,
 } from "../src/lib/voice/request-deadline";
 import {
   ACCIDENTAL_STOP_MS,
@@ -104,9 +105,17 @@ describe("request deadline", () => {
     expect(AI_IDLE_TIMEOUT_MS).toBeLessThanOrEqual(45_000);
   });
 
+  test("a longer recording gets a longer limit for its upload, within bounds", () => {
+    const wav = (s: number) => 44 + s * 32000;
+    expect(sttTimeoutFor(0)).toBe(STT_TIMEOUT_MS);
+    expect(sttTimeoutFor(wav(3))).toBe(STT_TIMEOUT_MS + 3000);
+    expect(sttTimeoutFor(wav(15))).toBe(STT_TIMEOUT_MS + 15_000);
+    expect(sttTimeoutFor(wav(600))).toBe(STT_TIMEOUT_MS + 20_000); // never more than 40 s
+  });
+
   test("the Companion page uses both limits", () => {
     const page = readFileSync(new URL("../src/routes/companion.tsx", import.meta.url), "utf8");
-    expect(page).toMatch(/startDeadline\(STT_TIMEOUT_MS\)/);
+    expect(page).toMatch(/startDeadline\(sttTimeoutFor\(\(blob as Blob\)\.size\)\)/);
     expect(page).toMatch(/signal: sttDeadline\.signal/);
     expect(page).toMatch(/startDeadline\(AI_IDLE_TIMEOUT_MS, \{ controller: ac \}\)/);
     expect(page).toMatch(/aiDeadline\?\.touch\(\)/);

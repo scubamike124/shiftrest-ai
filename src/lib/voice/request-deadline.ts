@@ -7,8 +7,19 @@
 //
 // Pure + dependency-free (no React, no DOM): plain `bun` / `node` tests can load it.
 
-/** Longest the page waits for /api/stt (upload + transcription of one utterance of at most 15 s). */
+/** Longest the page waits for /api/stt, before the allowance for the upload itself (sttTimeoutFor). */
 export const STT_TIMEOUT_MS = 20_000;
+
+/**
+ * The limit for one transcription request: 20 s plus the length of the recording itself, so a long
+ * utterance on a weak connection (the upload is 32 KB per second of speech) is not given up on
+ * while it is still arriving. A 3 s utterance gets 23 s, the longest one (15 s) 35 s.
+ * `wavBytes` is the size of the 16 kHz / 16-bit mono WAV from wav-encoder.ts.
+ */
+export function sttTimeoutFor(wavBytes: number): number {
+  const audioMs = (Math.max(0, wavBytes - 44) / 32000) * 1000;
+  return STT_TIMEOUT_MS + Math.min(20_000, Math.round(audioMs));
+}
 /** Longest the page waits for the next piece of the AI reply (the first word included). */
 export const AI_IDLE_TIMEOUT_MS = 30_000;
 

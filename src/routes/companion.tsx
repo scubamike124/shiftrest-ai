@@ -123,7 +123,7 @@ import { createLateCue } from "@/lib/voice/late-cue";
 import { isAccidentalStop } from "@/lib/voice/endpointing";
 import {
   AI_IDLE_TIMEOUT_MS,
-  STT_TIMEOUT_MS,
+  sttTimeoutFor,
   startDeadline,
   type Deadline,
 } from "@/lib/voice/request-deadline";
@@ -982,7 +982,7 @@ function CompanionPage() {
       tapCueRef.current?.arm();
     }
     // A transcription that never answers must not leave the page on "Transcribing…" (the mic
-    // button is disabled meanwhile): after STT_TIMEOUT_MS the request is aborted and the turn
+    // button is disabled meanwhile): after sttTimeoutFor() the request is aborted and the turn
     // ends like any other failed transcription.
     let sttDeadline: Deadline | null = null;
     try {
@@ -994,7 +994,7 @@ function CompanionPage() {
         const { data } = await supabase.auth.getSession();
         const token = data.session?.access_token;
         if (stale()) return;
-        sttDeadline = startDeadline(STT_TIMEOUT_MS);
+        sttDeadline = startDeadline(sttTimeoutFor((blob as Blob).size));
         const res = await aiFetch("/api/stt", {
           method: "POST",
           body: form,
