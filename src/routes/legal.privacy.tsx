@@ -60,6 +60,13 @@ export const Route = createFileRoute("/legal/privacy")({
           listed there.
         </li>
         <li>
+          <strong>App Store subscriptions:</strong> if you subscribe in the
+          iPhone app, Apple takes the payment and we never see your card. The
+          app passes our server the purchase record that Apple signed:
+          product, dates, transaction numbers, renewal state and the id of
+          your RestPilot account.
+        </li>
+        <li>
           <strong>Contact form:</strong> if you write to us through the contact
           form, the name, email address and message you enter.
         </li>
@@ -85,6 +92,14 @@ export const Route = createFileRoute("/legal/privacy")({
         <li>
           <strong>Device &amp; usage:</strong> browser type, operating system,
           coarse approximate timezone, and basic diagnostic info.
+        </li>
+        <li>
+          <strong>Free access for 24 hours:</strong> when yours started and
+          ended. So that it is given once per person, we also make one-way
+          codes from your email address and, if you use them, your Google or
+          Apple sign-in; the codes do not show the address. To stop mass
+          abuse we count the starts from one network in a day, with a one-way
+          code of the network address that changes every day.
         </li>
         <li>
           <strong>Location (only on request):</strong> in the iPhone app or in
@@ -136,7 +151,11 @@ export const Route = createFileRoute("/legal/privacy")({
         <li>To operate, secure, and improve the Service.</li>
         <li>To generate your circadian schedule, alarms, and recovery plan.</li>
         <li>To send notifications you opt into.</li>
-        <li>To process payments through our payment processor.</li>
+        <li>
+          To process payments through our payment processor, and to open
+          Premium for the account an App Store subscription belongs to.
+        </li>
+        <li>To give the free 24 hours once per person and to limit abuse.</li>
         <li>To comply with law and enforce our agreements.</li>
       </ul>
       <p>
@@ -148,7 +167,9 @@ export const Route = createFileRoute("/legal/privacy")({
       <p>
         Where the GDPR applies, we process personal data under the following
         bases: performance of a contract (operating the Service), legitimate
-        interests (security, product improvement, fraud prevention), consent
+        interests (security, product improvement, fraud prevention, giving the
+        free 24 hours once per person, and being able to restore a purchase
+        after an account was deleted), consent
         (location, Apple Health in the iPhone app, push notifications, wearables, optional AI
         memory, and sharing your data with AI providers), and
         compliance with legal obligations.
@@ -326,6 +347,30 @@ export const Route = createFileRoute("/legal/privacy")({
             </td>
           </tr>
           <tr>
+            <td>Start and end of your free 24 hours</td>
+            <td>
+              Until you delete your account
+            </td>
+          </tr>
+          <tr>
+            <td>One-way codes that show the free 24 hours were used</td>
+            <td>
+              Up to 24 months, also after you delete your account
+            </td>
+          </tr>
+          <tr>
+            <td>One-way network codes of free starts</td>
+            <td>
+              Not used after the day they were made; removed when someone next starts free access after two days
+            </td>
+          </tr>
+          <tr>
+            <td>App Store purchase records</td>
+            <td>
+              While RestPilot offers App Store subscriptions; after you delete your account they are kept without a link to it, so that the purchase can be restored to a new account
+            </td>
+          </tr>
+          <tr>
             <td>Backups</td>
             <td>Rolling 30 days</td>
           </tr>
@@ -355,9 +400,13 @@ export const Route = createFileRoute("/legal/privacy")({
         personal data, and to withdraw consent at any time. You can exercise
         most of these rights directly from{" "}
         <Link to="/profile">Profile</Link>: download your data, manage AI
-        memory, or delete your account. Account deletion is permanent and
-        removes associated personal data within 30 days, except where we are
-        required to retain it.
+        memory, or delete your account. Account deletion is permanent: your
+        account and the data stored with it are removed at once, and copies in
+        backups are overwritten within 30 days. What stays afterwards is
+        listed in section 8: the one-way codes of the free 24 hours, App Store
+        purchase records without your account, records at our payment provider,
+        and a log of the emails sent to your address. Deleting your account
+        does not cancel an App Store subscription.
       </p>
       <p>
         California residents: under the CCPA/CPRA, you have rights to know,

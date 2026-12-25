@@ -5,9 +5,16 @@
 -- are no longer written. So do not run this while people pay through Apple unless a replacement is ready.
 -- Free access: everyone goes back to the daily allowance of before. Who had a window stays on record, closed to
 -- everyone, so applying the change again gives nobody a second one.
--- 'storekit2' stays an allowed provider word, because such rows may exist.
+--
+-- What still differs from the database of before, on purpose:
+--   * the tables apple_subscriptions and free_access_settings, _windows, _claims, _secret and _openings stay, closed to
+--     every API role, with their rows (and the small trigger function that keeps a window from being changed);
+--   * store_entitlements.provider still allows 'storekit2', and rows written by a purchase stay until they expire.
+-- Every function that existed before is word for word the old one, with the old rights.
 
 begin;
+-- A busy table makes this stop cleanly instead of holding up customers; then simply run it again.
+set local lock_timeout = '5s';
 
 drop function if exists public.apple_record(jsonb, jsonb, uuid);
 drop function if exists public.apple_refresh_entitlement(uuid, text);
@@ -66,6 +73,7 @@ END $$;
 revoke all on function public.ai_remaining(uuid) from public, anon, authenticated;
 drop function if exists public.open_free_access(uuid, text);
 drop function if exists public.free_access_remember(uuid);
+drop function if exists public.free_access_alert();
 drop function if exists public.app_access(uuid);
 drop function if exists public.free_access_hashes(uuid);
 drop function if exists public.free_access_normal_email(text);

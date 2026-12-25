@@ -20,6 +20,8 @@
 // and are ignored for this: they last at most 10 minutes and are released when
 // the request finishes, so they never produce "exhausted" or a reset time.
 
+import { noAccessCopy, type NoAccessReason } from "@/lib/entitlements/access-copy";
+
 export const AI_ALLOWANCE_WINDOW_HOURS = 24;
 export const AI_ALLOWANCE_SUBSCRIBED_CAP = 500_000;
 export const AI_ALLOWANCE_DEFAULT_CAP = 15_000;
@@ -43,7 +45,9 @@ export type AllowanceSnapshot = {
   unlimited: boolean;
   /** Set only when unlimited, so the screen can say "(tester)". */
   role: AllowanceRole | null;
-  plan: "unlimited" | "subscribed" | "capped";
+  /** "free": the one 24-hour period; "none": it is over or not started, and no Premium. */
+  plan: "unlimited" | "subscribed" | "capped" | "free" | "none";
+  noAccess?: NoAccessReason;
   /** Units left in the rolling window, or null when unlimited. */
   remaining: number | null;
   cap: number | null;
@@ -261,13 +265,24 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
       tone: "neutral",
     };
   }
+  if (s.plan === "none") {
+    return {
+      label: noAccessCopy(s.noAccess ?? "ended", false).title,
+      detail: "",
+      percent: null,
+      tone: "neutral",
+    };
+  }
   const cap = s.cap ?? 0;
   const left = s.remaining ?? 0;
   const next = formatNextFree(s.nextFreeAt, now, opts);
-  const rolling = `Rolling ${s.windowHours} h window, not a midnight reset.`;
+  const rolling =
+    s.plan === "free"
+      ? "For the whole of your free 24 hours."
+      : `Rolling ${s.windowHours} h window, not a midnight reset.`;
   if (s.state === "exhausted") {
     return {
-      label: "AI allowance: used up for now",
+      label: s.plan === "free" ? "AI allowance: used up" : "AI allowance: used up for now",
       detail: next
         ? next.past
           ? "More should be free now."
@@ -285,7 +300,7 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
   if (left > 0 && left < AI_COACH_HOLD_UNITS) {
     return {
       label: `AI allowance: ${shown}% left`,
-      detail: `Not enough left to start a new voice reply. ${
+      detail: `Not enough left for another reply. ${
         next && !next.past ? `More frees up at ${next.sentence}.` : rolling
       }`,
       percent: shown,

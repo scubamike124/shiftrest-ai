@@ -212,7 +212,6 @@ function voice({ env = {}, stripeRow = null, store = { data: [], error: null } }
       '@/integrations/supabase/auth-middleware': { requireSupabaseAuth: {} },
       '@/lib/trial-limits': { TRIAL_VOICE_SECONDS_CAP: 600 },
       '@/integrations/supabase/client.server': { supabaseAdmin },
-      '@/lib/entitlements/merge': merge,
     },
     globals: { process: { env } },
   });
@@ -220,20 +219,14 @@ function voice({ env = {}, stripeRow = null, store = { data: [], error: null } }
 }
 const appleRow = (o = {}) => ({ environment: 'live', plan: 'monthly', period_type: 'trial', expires_at: iso(Date.now() + 10 * DAY), grace_expires_at: null, will_renew: true, ...o });
 
-test('voice: App Store free-trial users are metered like Stripe trial users once IAP is on', async () => {
-  assert.equal((await voice({ env: ENV_ON, store: { data: [appleRow()], error: null } }).state()).isTrial, true);
-  assert.equal((await voice({ env: ENV_ON, store: { data: [appleRow({ period_type: 'normal' })], error: null } }).state()).isTrial, false, 'paid Apple: passthrough');
-});
-
-test('voice: unchanged with IAP off, for lifetime / active Stripe, and when the table is missing', async () => {
-  const off = voice({ store: { data: [appleRow()], error: null } });
-  assert.equal((await off.state()).isTrial, false); assert.equal(off.storeReads, 0, 'IAP off: store never read');
-  assert.equal((await voice({ env: ENV_ON, stripeRow: { status: 'trialing' } }).state()).isTrial, true, 'Stripe trial unchanged');
-  for (const status of ['lifetime', 'active']) {
-    const v = voice({ env: ENV_ON, stripeRow: { status }, store: { data: [appleRow()], error: null } });
-    assert.equal((await v.state()).isTrial, false, status); assert.equal(v.storeReads, 0);
+test('voice: only a running website trial is metered as a trial; the App Store is never asked, whatever is set', async () => {
+  for (const env of [{}, ENV_ON]) {
+    assert.equal((await voice({ env, stripeRow: { status: 'trialing' } }).state()).isTrial, true);
+    for (const stripeRow of [null, { status: 'lifetime' }, { status: 'active' }]) {
+      const v = voice({ env, stripeRow, store: { data: [appleRow()], error: null } });
+      assert.equal((await v.state()).isTrial, false); assert.equal(v.storeReads, 0);
+    }
   }
-  assert.equal((await voice({ env: ENV_ON, store: { data: null, error: MISSING } }).state()).isTrial, false, 'missing table: no Apple trial, no error');
 });
 
 test('isolated repair matches the reviewed Stripe and Apple check and changes nothing else', () => {

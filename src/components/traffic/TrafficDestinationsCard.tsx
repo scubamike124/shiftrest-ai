@@ -3,7 +3,17 @@
 // manual address entry is offered alongside.
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, MapPin, Search, ShieldCheck, Trash2, Plus, Home, Briefcase, Pin } from "lucide-react";
+import {
+  Loader2,
+  MapPin,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Plus,
+  Home,
+  Briefcase,
+  Pin,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useServerFn } from "@tanstack/react-start";
 
@@ -31,13 +41,17 @@ const KIND_META: Record<DestinationKind, { label: string; icon: typeof Home }> =
 
 export function TrafficDestinationsCard({
   flagOn,
+  savedOnly = false,
   onSaved,
 }: {
   flagOn: boolean;
+  /** Travel times are not offered now: show what is still stored so it can be deleted, and nothing when nothing is. */
+  savedOnly?: boolean;
   onSaved?: () => void;
 }) {
   const [dests, setDests] = useState<TrafficDestinationDTO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [adding, setAdding] = useState<DestinationKind | null>(null);
   const [label, setLabel] = useState("");
@@ -54,16 +68,18 @@ export function TrafficDestinationsCard({
     try {
       const rows = await list();
       setDests(rows);
+      setFailed(false);
     } catch {
       // empty list on error — keep card usable
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [list]);
 
   useEffect(() => {
-    if (flagOn) void refresh();
-  }, [flagOn, refresh]);
+    if (flagOn || savedOnly) void refresh();
+  }, [flagOn, savedOnly, refresh]);
 
   const startAdd = (kind: DestinationKind) => {
     setAdding(kind);
@@ -181,7 +197,22 @@ export function TrafficDestinationsCard({
     [remove, refresh],
   );
 
-  if (!flagOn) {
+  if (savedOnly && failed) {
+    return (
+      <Card className="p-3 text-xs text-muted-foreground">
+        Your saved places couldn&apos;t be loaded.{" "}
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          className="min-h-11 font-semibold underline"
+        >
+          Try again
+        </button>
+      </Card>
+    );
+  }
+  if (savedOnly && dests.length === 0) return null;
+  if (!flagOn && !savedOnly) {
     return (
       <Card className="border-dashed p-3">
         <p className="text-[11px] text-muted-foreground">
@@ -199,11 +230,13 @@ export function TrafficDestinationsCard({
       <div className="flex items-start gap-2">
         <ShieldCheck className="mt-0.5 h-4 w-4 text-primary" aria-hidden />
         <div className="flex-1">
-          <p className="text-sm font-semibold">Traffic destinations</p>
+          <p className="text-sm font-semibold">
+            {savedOnly ? "Saved places" : "Traffic destinations"}
+          </p>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-            Save Home, Work, or any place you go often. RestPilot estimates drive
-            time and warns when traffic is worse than normal. Read-only — RestPilot
-            never starts navigation for you.
+            {savedOnly
+              ? "Travel times are not available now. These places are still stored in your account; you can delete them."
+              : "Save Home, Work, or any place you go often. RestPilot estimates drive time and warns when traffic is worse than normal. Read-only — RestPilot never starts navigation for you."}
           </p>
         </div>
       </div>
@@ -258,7 +291,7 @@ export function TrafficDestinationsCard({
         </ul>
       )}
 
-      {adding === null ? (
+      {savedOnly ? null : adding === null ? (
         <div className="flex flex-wrap gap-2">
           {!hasHome && (
             <Button

@@ -123,7 +123,7 @@ export const Route = createFileRoute("/api/brief")({
         const hold: BudgetHold = { units: 1800 };
         try {
           const userId = auth.userId;
-          const overBudget = await requireAIBudget(userId, undefined, hold, request.headers);
+          const overBudget = await requireAIBudget(userId, undefined, hold);
           if (overBudget) return overBudget;
 
           // Load language pref up front so the briefing is generated directly in

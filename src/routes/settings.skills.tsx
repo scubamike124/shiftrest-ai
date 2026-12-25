@@ -267,6 +267,10 @@ function SkillsSettings() {
         })
       )}
 
+      {!loading && runtime.some((s) => s.id === "travel" && s.status === "coming_soon") && (
+        <TrafficDestinationsCard flagOn={flagOn} savedOnly />
+      )}
+
       <Separator className="my-2" />
       <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
         RestPilot never executes a skill silently. Every destructive action shows a confirmation

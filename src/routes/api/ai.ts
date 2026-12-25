@@ -383,7 +383,7 @@ export const Route = createFileRoute("/api/ai")({
           units: body.intent === "coach" ? AI_COACH_HOLD_UNITS : AI_CARD_HOLD_UNITS,
         };
         let streaming = false;
-        const budgetRefusal = await requireAIBudget(userId, admin, hold, request.headers);
+        const budgetRefusal = await requireAIBudget(userId, admin, hold);
         if (budgetRefusal) return budgetRefusal;
 
         try {
@@ -572,7 +572,6 @@ export const Route = createFileRoute("/api/ai")({
                         userId,
                         userTurn,
                         assistantTurn: assistant,
-                        headers: request.headers,
                       });
                     }
                   } catch (e) {

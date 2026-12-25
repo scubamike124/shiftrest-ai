@@ -10,6 +10,7 @@ const FAKES = new Set([
   "@/lib/entitlements/entitlement.functions",
   "@/lib/entitlements/app-access.functions",
   "@/lib/ai/allowance.functions",
+  "@/lib/traffic/traffic.functions",
 ]);
 const result = await Bun.build({
   entrypoints: [join(here, "main.tsx")],

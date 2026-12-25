@@ -11,6 +11,8 @@
 -- Neither has a subscription or a role. Everything happens in one transaction, or nothing does.
 
 begin;
+-- A busy table makes this stop cleanly instead of holding up customers; then simply run it again.
+set local lock_timeout = '5s';
 
 -- Returns the account's id, or null when there is no account with this address yet.
 create or replace function public.reviewer_account_reset(_email text) returns uuid

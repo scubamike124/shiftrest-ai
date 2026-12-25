@@ -47,7 +47,18 @@ export const startMyFreeAccess = createServerFn({ method: "POST" })
         );
         return { error: SAY.failed };
       }
-      const reason = (data as { reason?: unknown } | null)?.reason;
+      const { reason, alert } = (data ?? {}) as { reason?: unknown; alert?: unknown };
+      if (alert === 80 || alert === 100) {
+        const { notifyOwner } = await import("@/lib/ops/alert.server");
+        await notifyOwner({
+          severity: "warning",
+          service: "free-access",
+          message:
+            alert === 100
+              ? "All free 24-hour starts of today are used: further new customers are asked to come back tomorrow. The number is in free_access_settings."
+              : "80% of today's free 24-hour starts are used. The number is in free_access_settings.",
+        }).catch(() => undefined); // never in the way of the customer
+      }
       if (reason === "paused") {
         console.warn("[free-access] a daily ceiling is reached: no new windows for now");
         return { error: SAY.paused };

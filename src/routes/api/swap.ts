@@ -48,7 +48,7 @@ export const Route = createFileRoute("/api/swap")({
 
           {
             const { requireAIBudget } = await import("@/lib/ai/log.server");
-            const overBudget = await requireAIBudget(auth.userId, undefined, hold, request.headers);
+            const overBudget = await requireAIBudget(auth.userId, undefined, hold);
             if (overBudget) return overBudget;
           }
 

@@ -134,7 +134,43 @@ describe("docs/storekit/2026-12-25-premium.sql", { skip: db.skip || false }, () 
     db.sql("update public.free_access_settings set openings_per_day = 0;");
     assert.equal(open(account(), null).reason, "paused");
     db.sql("update public.free_access_settings set openings_per_network = 25, openings_per_day = 100;");
-    assert.equal(db.json("select count(*)::int as n from public.free_access_openings where network like '%db8%'")[0].n, 0, "no address is stored");
+    assert.equal(db.json("select count(*)::int as n from public.free_access_openings where network like '%:%' or network like '%.%'")[0].n, 0, "no address is stored");
+  });
+
+  test("the owner hears of 80% and of 100% of a day's windows, once each", () => {
+    db.sql(`delete from public.free_access_openings; update public.free_access_settings set openings_per_day = 5;`);
+    const alerts = Array.from({ length: 7 }, () => open(account()).alert);
+    assert.deepEqual(alerts, [null, null, null, 80, 100, null, null]);
+    assert.equal(open(account()).reason, "paused");
+    db.sql("update public.free_access_settings set openings_per_day = 100; delete from public.free_access_openings;");
+  });
+
+  test("an allowance the owner raised by hand stays a daily one; the old default of 60,000 is not one", () => {
+    const cap = (n) => {
+      const id = account();
+      db.sql(`insert into public.user_prefs (user_id, ai_daily_token_cap) values ('${id}', ${n})
+        on conflict (user_id) do update set ai_daily_token_cap = excluded.ai_daily_token_cap;`);
+      return id;
+    };
+    const raised = cap(200000);
+    assert.deepEqual([access(raised).state, access(raised).reason, units(raised), open(raised).state], ["premium", "personal", 200000, "premium"]);
+    record(bought({ account_token: raised }), raised);
+    assert.equal(units(raised), 500000, "a subscription counts first");
+    for (const n of [60000, 15000]) assert.deepEqual([access(cap(n)).reason, units(cap(n))], ["not_started", 0], String(n));
+    const mine = cap(15000);
+    db.sql(`set role authenticated; select set_config('request.jwt.claim.sub', '${mine}', false); update public.user_prefs set ai_daily_token_cap = 200000 where user_id = '${mine}';`);
+    assert.equal(access(mine).reason, "not_started", "a customer cannot raise it");
+  });
+
+  test("a busy sign-in table stops the three files within seconds instead of holding up customers", async () => {
+    const files = [APPLY, UNDO, file("docs/storekit/2026-12-25-reviewer-account.sql")];
+    for (const text of files) assert.match(text, /\nbegin;\n(--[^\n]*\n)?set local lock_timeout = '5s';\n/);
+    const busy = spawn("psql", ["-Xq", "-d", db.url, "-c", "begin; lock table public.store_entitlements in row exclusive mode; select pg_sleep(9); rollback;"]);
+    const over = new Promise((done) => busy.on("close", done));
+    await new Promise((r) => setTimeout(r, 700));
+    assert.throws(() => db.sql(APPLY), /lock timeout/);
+    await over;
+    db.sql(APPLY);
   });
 
   test("testers and website subscribers are premium and use up no window", () => {
@@ -189,6 +225,7 @@ describe("docs/storekit/2026-12-25-premium.sql", { skip: db.skip || false }, () 
     assert.equal(record(nameless, b), "mine");
     assert.equal(record(nameless, a), "other");
     db.sql(`delete from auth.users where id = '${a}';`);
+    assert.equal(db.json(`select count(*)::int as n from public.apple_subscriptions s where to_jsonb(s)::text like '%${a}%'`)[0].n, 0, "nothing in the record names the deleted account");
     const c = account();
     assert.equal(record(t, c), "mine", "the buyer's new account can restore it");
     // Bought again (lapsed in between) while signed in to another account: Apple's newest word decides, and it moves.

@@ -47,7 +47,7 @@ test("memory extraction must independently reserve funds, even after a successfu
     { Response, setTimeout, clearTimeout },
   )("src/lib/ai/memory-extractor.server.ts");
   await extractAndStoreMemories({ admin, userId: USER, userTurn: "Hi", assistantTurn: "Hello" });
-  assert.deepEqual(admin.rpcCalls, ["reserve_ai_budget"]);
+  assert.deepEqual(admin.rpcCalls, ["reserve_ai_budget", "app_access"], "the second only says why it was refused");
   assert.equal(calls, 0);
 });
 

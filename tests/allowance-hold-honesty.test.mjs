@@ -29,10 +29,10 @@ test("limits are untouched: 15,000 default and 500,000 subscribed", () => {
   assert.equal(a.AI_ALLOWANCE_SUBSCRIBED_CAP, 500000);
 });
 
-test("less than one reply's hold left: the meter says a new voice reply cannot start, with the time more frees up", () => {
+test("less than one reply's hold left: the meter says another reply cannot start, with the time more frees up", () => {
   const m = view(snap(1900));
   assert.match(m.label, /13% left/);
-  assert.match(m.detail, /Not enough left to start a new voice reply/);
+  assert.match(m.detail, /Not enough left for another reply/);
   assert.match(m.detail, /More frees up at/);
   assert.equal(m.tone, "low");
 });

@@ -28,7 +28,7 @@ async function phone(path, { world = {}, store = {}, plugin = true } = {}) {
     return url.hostname === "app.test" && route.request().resourceType() === "document" ? route.fulfill({ contentType: "text/html", body: html }) : route.abort();
   });
   await page.addInitScript(([w, s, installed]) => {
-    window.world = { user: null, access: null, owner: null, stripe: false, iapReady: true, serverDown: false, calls: [], ...w };
+    window.world = { user: null, access: null, owner: null, stripe: false, iapReady: true, serverDown: false, calls: [], places: [], ...w };
     const products = [{ id: "restpilot_monthly", name: "Monthly", price: "$7.99", period: "month" }, { id: "restpilot_annual", name: "Annual", price: "$49.99", period: "year" }];
     window.store = { canPay: true, products, held: [], buy: "bought", native: [], ...s };
     const proofs = () => ({ held: window.store.held, past: [], renewals: [] });
@@ -221,6 +221,23 @@ const cases = {
     await sees(old, "Your free 24 hours are over.");
     assert.equal(await button(old, "See plans").count(), 0);
     return old;
+  },
+  async "places saved earlier can be seen and deleted while travel times are not offered; nobody else sees the card"() {
+    const page = await phone("/skills", { world: { places: [{ id: "1", kind: "home", label: "Home", address: "1 Example St" }, { id: "2", kind: "work", label: "Work", address: "2 Example St" }] } });
+    page.on("dialog", (d) => d.accept());
+    await sees(page, /Travel times are not available now/);
+    assert.equal(await button(page, /^Add/).count(), 0);
+    await button(page, "Remove Home").click();
+    await page.getByText("1 Example St").waitFor({ state: "detached" });
+    await button(page, "Remove Work").click();
+    await page.getByText("Saved places").waitFor({ state: "detached" });
+    const empty = await phone("/skills");
+    await sees(empty, "Skills");
+    await empty.waitForTimeout(300);
+    assert.equal(await empty.getByText("Saved places").count(), 0);
+    const down = await phone("/skills", { world: { serverDown: true } });
+    await sees(down, /saved places couldn.t be loaded/);
+    return page;
   },
 };
 

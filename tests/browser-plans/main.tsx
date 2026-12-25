@@ -14,6 +14,7 @@ import { Toaster } from "sonner";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
 import { FreeAccessLine, FreeAccessNote } from "@/components/subscription/FreeAccess";
 import { StoreEntitlementResync } from "@/components/subscription/StoreEntitlementResync";
+import { TrafficDestinationsCard } from "@/components/traffic/TrafficDestinationsCard";
 import { accessEndedBody } from "@/lib/entitlements/access-copy";
 import { useAIAllowance } from "@/hooks/use-ai-allowance";
 import { readAIRefusal, toastAIRefusal } from "@/lib/ai/refusal-client";
@@ -75,11 +76,22 @@ const paywall = createRoute({
     typeof s.from === "string" ? { from: s.from } : {},
   component: AppSubscriptionScreen,
 });
+const skills = createRoute({
+  getParentRoute: () => root,
+  path: "/skills",
+  component: () => (
+    <main>
+      <h1>Skills</h1>
+      <TrafficDestinationsCard flagOn={false} savedOnly />
+    </main>
+  ),
+});
 const page = (path: string) =>
   createRoute({ getParentRoute: () => root, path, component: () => <h1>{path}</h1> });
 const router = createRouter({
   routeTree: root.addChildren([
     home,
+    skills,
     companion,
     paywall,
     page("/auth"),

@@ -24,6 +24,8 @@
 -- The Stripe table and every existing row stay as they are.
 
 begin;
+-- A busy table makes this stop cleanly instead of holding up customers; then simply run it again.
+set local lock_timeout = '5s';
 
 create table if not exists public.apple_subscriptions (
   -- 'live' is Apple's Production; 'sandbox' is TestFlight, App Review and Apple's sandbox testers. Both words come from
@@ -33,8 +35,8 @@ create table if not exists public.apple_subscriptions (
   -- The one RestPilot account this subscription opens Premium for. When that account is deleted the purchase stays on
   -- record without an owner, so its buyer can link it to a new account.
   user_id uuid references auth.users (id) on delete set null,
-  -- The account id the app gave Apple with the newest purchase (Apple's appAccountToken).
-  account_token uuid,
+  -- The account the app named to Apple with the newest purchase (Apple's appAccountToken); empty when it is gone.
+  account_token uuid references auth.users (id) on delete set null,
   product_id text not null check (product_id in ('restpilot_monthly', 'restpilot_annual')),
   transaction_id text not null,
   purchased_at timestamptz not null,
@@ -136,7 +138,7 @@ begin
 
   insert into public.apple_subscriptions as s (environment, original_transaction_id, account_token, product_id,
     transaction_id, purchased_at, expires_at, revoked_at, transaction_signed_at)
-  values (env, original, nullif(_transaction->>'account_token', '')::uuid, _transaction->>'product_id',
+  values (env, original, (select u.id from auth.users u where u.id = nullif(_transaction->>'account_token', '')::uuid), _transaction->>'product_id',
     _transaction->>'transaction_id',
     (_transaction->>'purchased_at')::timestamptz, (_transaction->>'expires_at')::timestamptz,
     (_transaction->>'revoked_at')::timestamptz, (_transaction->>'signed_at')::timestamptz)
@@ -157,8 +159,7 @@ begin
 
   select * into current_row from public.apple_subscriptions s
    where s.environment = env and s.original_transaction_id = original;
-  select u.id into owner from auth.users u where u.id = current_row.account_token;
-  if owner is null then owner := current_row.user_id; end if;
+  owner := coalesce(current_row.account_token, current_row.user_id);
   if owner is null then select u.id into owner from auth.users u where u.id = _claimant; end if;
   if owner is distinct from current_row.user_id then
     update public.apple_subscriptions s set user_id = owner, updated_at = now()
@@ -245,7 +246,8 @@ create table if not exists public.free_access_secret (
 insert into public.free_access_secret (only_row, salt)
 values (true, sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text || gen_random_uuid()::text, 'UTF8')))
 on conflict (only_row) do nothing;
--- How many windows opened on a day, per network ('' is everyone). The network is a hash that changes daily; two days are kept.
+-- How many windows opened on a day, per network ('' is everyone; '80%' and '100%' mark
+-- that the owner was told on that day). The network is a hash that changes daily; two days are kept.
 create table if not exists public.free_access_openings (
   day date not null,
   network text not null,
@@ -343,6 +345,8 @@ revoke execute on function public.free_access_hashes(uuid) from public, anon, au
 
 -- THE rule: what this account may use now. Every reader asks here; change it here.
 --   premium            a paid subscription (Stripe or Apple), or the admin or tester role
+--   premium/personal   a daily allowance the owner raised by hand for this account (user_prefs.ai_daily_token_cap above
+--                      15000). 60000 is not one: it was the column's default until June 2026, for everyone.
 --   free               the one 24-hour window is running
 --   none/not_started   it has not been opened yet
 --   none/ended         it is over
@@ -356,6 +360,10 @@ begin
      or public.has_active_subscription(_user_id, 'live') or public.has_active_subscription(_user_id, 'sandbox') then
     return jsonb_build_object('state', 'premium', 'server_now', now());
   end if;
+  if exists (select 1 from public.user_prefs p
+              where p.user_id = _user_id and p.ai_daily_token_cap > 15000 and p.ai_daily_token_cap <> 60000) then
+    return jsonb_build_object('state', 'premium', 'reason', 'personal', 'server_now', now());
+  end if;
   select * into w from public.free_access_windows f where f.user_id = _user_id;
   return jsonb_build_object(
     'state', case when w.ends_at > now() then 'free' else 'none' end,
@@ -366,10 +374,24 @@ end $$;
 revoke all on function public.app_access(uuid) from public, anon, authenticated;
 grant execute on function public.app_access(uuid) to service_role;
 
+-- 80 or 100 when that share of today's windows is used and the owner has not been told today; otherwise null.
+create or replace function public.free_access_alert() returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  share integer;
+begin
+  select case when o.opened >= s.openings_per_day then 100 when o.opened >= 0.8 * s.openings_per_day then 80 end into share
+    from public.free_access_settings s, public.free_access_openings o where o.day = current_date and o.network = '';
+  if share is null then return null; end if;
+  insert into public.free_access_openings (day, network) values (current_date, share || '%') on conflict do nothing;
+  return case when found then share end;
+end $$;
+revoke all on function public.free_access_alert() from public, anon, authenticated, service_role;
+
 -- Opens the account's one window and answers as app_access does. Called only when the customer has read the welcome note
 -- and starts it. The start is this database's clock. A second or parallel call finds the decision made.
 -- Extra answers: 'unconfirmed' (address not confirmed yet) and 'paused' (a daily ceiling is reached); neither decides
--- anything, so the customer can start later.
+-- anything, so the customer can start later. 'alert' (80 or 100) asks the server to tell the owner.
 create or replace function public.open_free_access(_user_id uuid, _network text default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -404,7 +426,7 @@ begin
        >= coalesce(numbers.openings_per_day, 0)
      or (net is not null and coalesce((select o.opened from public.free_access_openings o
            where o.day = current_date and o.network = net), 0) >= numbers.openings_per_network) then
-    return answer || '{"reason":"paused"}';
+    return answer || jsonb_build_object('reason', 'paused', 'alert', public.free_access_alert());
   end if;
 
   delete from public.free_access_claims c where c.claimed_on < current_date - interval '24 months';
@@ -426,7 +448,7 @@ begin
       select current_date, n.network, 1 from unnest(array['', net]) as n (network) where n.network is not null
       on conflict (day, network) do update set opened = o.opened + 1;
   end if;
-  return public.app_access(_user_id);
+  return public.app_access(_user_id) || jsonb_build_object('alert', public.free_access_alert());
 end $$;
 revoke all on function public.open_free_access(uuid, text) from public, anon, authenticated;
 grant execute on function public.open_free_access(uuid, text) to service_role;
@@ -459,9 +481,9 @@ begin
     return 9223372036854775807;
   end if;
   access := public.app_access(_user_id);
-  if access->>'state' = 'premium' then
+  if access->>'state' = 'premium' and access->>'reason' is null then
     cap := 500000;
-  elsif not exists (select 1 from public.free_access_windows) then
+  elsif access->>'reason' = 'personal' or not exists (select 1 from public.free_access_windows) then
     cap := coalesce((select ai_daily_token_cap from public.user_prefs where user_id=_user_id),15000);
   elsif access->>'state' = 'free' then
     cap := (select ai_units from public.free_access_settings);

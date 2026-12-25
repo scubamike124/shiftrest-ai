@@ -147,3 +147,30 @@ test("the access answer: strict, and the daily allowance of before goes on until
   await assert.rejects(access.getAppAccess(old({ live: { data: null, error: { code: "57014" } } }), USER));
   await assert.rejects(access.getAppAccess({ rpc: async () => ({ data: null, error: { code: "57014" } }) }, USER), "not known is an error, never access");
 });
+
+test("80% and 100% of a day's free starts reach the owner; a failing message never reaches the customer", async () => {
+  const alerts = [];
+  let data;
+  let broken = false;
+  const access = loadTs(`${L}app-access.server.ts`, { modules: { "./store-errors": loadTs(`${L}store-errors.ts`) } });
+  const { startMyFreeAccess } = loadTs(`${L}app-access.functions.ts`, {
+    modules: {
+      "@tanstack/react-start": { createServerFn: () => ({ middleware() { return this; }, handler: (fn) => fn }) },
+      "@tanstack/react-start/server": { getRequest: () => new Request("https://x.test/", { headers: { "cf-connecting-ip": "203.0.113.7" } }) },
+      "@/integrations/supabase/auth-middleware": { requireSupabaseAuth: {} },
+      "@/integrations/supabase/client.server": { supabaseAdmin: { rpc: async () => ({ data, error: null }) } },
+      "@/lib/ops/alert.server": { notifyOwner: async (a) => { if (broken) throw new Error("mail"); alerts.push(a); } },
+      "./access-copy": copy, "./store-errors": loadTs(`${L}store-errors.ts`), "./app-access.server": access,
+    },
+    globals: { console: { warn() {}, error() {} } },
+  });
+  const start = (answer) => ((data = answer), startMyFreeAccess({ context: { userId: USER } }));
+  const free = { state: "free", started_at: "s", ends_at: "e" };
+  assert.equal((await start({ ...free, alert: 80 })).access.state, "free");
+  assert.deepEqual(await start({ state: "none", reason: "paused", alert: 100 }), { error: copy.OPEN_FREE_ACCESS_MESSAGES.paused });
+  await start({ ...free, alert: null });
+  assert.deepEqual(alerts.map((a) => a.message.slice(0, 3)), ["80%", "All"]);
+  assert.doesNotMatch(JSON.stringify(alerts), /203\.0|1111/, "no address and no account in it");
+  broken = true;
+  assert.equal((await start({ ...free, alert: 100 })).access.state, "free");
+});

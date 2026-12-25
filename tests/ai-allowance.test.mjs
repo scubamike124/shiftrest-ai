@@ -272,6 +272,8 @@ function fakeAdmin({
     calls.push(["rpc", name, args]);
     const who = args?._user_id ?? args?.user_uuid;
     if (who && who !== userId) return { data: false, error: null };
+    // docs/storekit not applied: the daily allowance of before (with it: access-and-allowance.test.mjs).
+    if (name === "app_access") return { data: null, error: { code: "PGRST202", message: "" } };
     if (name === "has_role") return { data: roles.includes(args._role), error: null };
     if (name === "has_active_subscription") {
       if (subDenied) return { data: null, error: { code: "42501", message: "permission denied" } };

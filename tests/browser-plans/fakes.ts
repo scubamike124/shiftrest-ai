@@ -8,6 +8,7 @@ type World = {
   iapReady: boolean;
   serverDown: boolean;
   calls: string[];
+  places: { id: string; kind: string; label: string; address: string }[];
 };
 const world = () => (window as unknown as { world: World }).world;
 const called = (name: string) => world().calls.push(name);
@@ -97,3 +98,12 @@ export async function getAIAllowanceFn() {
   called("allowance");
   return {};
 }
+export async function listTrafficDestinations() {
+  down();
+  return world().places;
+}
+export async function deleteTrafficDestination({ data }: { data: { id: string } }) {
+  world().places = world().places.filter((p) => p.id !== data.id);
+}
+export const geocodeTrafficQuery = async () => ({ ok: false });
+export const upsertTrafficDestination = async () => undefined;

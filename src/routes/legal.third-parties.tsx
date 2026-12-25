@@ -33,6 +33,13 @@ const ACTIVE: Row[] = [
     policy: "https://www.apple.com/legal/privacy/",
   },
   {
+    name: "Apple (App Store)",
+    purpose: "Payment, renewal and refund of subscriptions bought in the iPhone app",
+    shared:
+      "The id of your RestPilot account with the purchase; Apple sends us signed records about the subscription",
+    policy: "https://www.apple.com/legal/privacy/",
+  },
+  {
     name: "Lovable AI Gateway (Google Gemini)",
     purpose:
       "AI text generation for the coach, briefings, plans, insights and shift-swap advice. Only after you allow AI features.",

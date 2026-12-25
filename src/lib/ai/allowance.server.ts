@@ -5,12 +5,13 @@
 // for the number to show. It never writes, reserves, releases or charges.
 // All reads are for ONE user id that the caller took from the verified session.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isNativeAppRequest } from "@/lib/native-request";
+import { readAppAccess } from "@/lib/entitlements/app-access.server";
 import {
   AI_ALLOWANCE_WINDOW_HOURS,
   computeAllowance,
   counted,
   nextFreeFrom,
+  rowUnits,
   type AllowanceRole,
   type AllowanceSnapshot,
   type UsageRow,
@@ -39,58 +40,14 @@ async function readLogRows(admin: Admin, userId: string, now: Date): Promise<Usa
   return (res.data ?? []) as unknown as UsageRow[];
 }
 
-/**
- * The iPhone app sells nothing while App Store purchases are off, so inside it
- * every customer has the same free allowance, including people who subscribed on
- * the website (Guideline 3.1.3(b): a web subscription may unlock features in the
- * app only when the app also sells it). Tester and admin roles are not affected.
- */
-export function appUsesFreeAllowance(
-  headers: Headers | null | undefined,
-  env?: Record<string, string | undefined>,
-): boolean {
-  return isNativeAppRequest(headers) && (env ?? process.env).IAP_ENABLED !== "true";
-}
-
-/**
- * May this request from the free app start? Only a website subscriber needs the
- * extra look: for everyone else the database applies the same cap by itself.
- * `reserved` settles when the request's own hold has been placed (or refused) and
- * names it: the hold is not counted against the request it belongs to.
- */
-export async function checkFreeAllowance(
-  admin: Admin,
-  userId: string,
-  units: number,
-  reserved: Promise<string | undefined> = Promise.resolve(undefined),
-): Promise<"ok" | "exhausted" | "unavailable"> {
-  const [live, sandbox] = await Promise.all([
-    admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "live" }),
-    admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "sandbox" }),
-  ]);
-  if (live.data === false && sandbox.data === false) return "ok";
-  const ownHold = await reserved;
-  const now = new Date();
-  const free = await loadAllowance(admin, userId, now, { free: true, ownHold });
-  if (free.unlimited || (free.remaining ?? 0) >= Math.max(1, units)) return "ok";
-  // As in the database: a temporary hold is not proof of settled exhaustion.
-  const holds = await admin
-    .from("ai_reservations")
-    .select("id,units")
-    .eq("user_id", userId)
-    .gt("expires_at", now.toISOString());
-  const others = ((holds.data ?? []) as { id?: string }[]).filter((h) => !ownHold || h.id !== ownHold);
-  return holds.error || others.length > 0 ? "unavailable" : "exhausted";
-}
-
 export async function loadAllowance(
   admin: Admin,
   userId: string,
   now: Date | number = new Date(),
-  opts: { free?: boolean; ownHold?: string } = {},
 ): Promise<AllowanceSnapshot> {
   const at = typeof now === "number" ? new Date(now) : now;
-  const [adminRole, testerRole, live, sandbox] = await Promise.all([
+  const [access, adminRole, testerRole, live, sandbox] = await Promise.all([
+    readAppAccess(admin, userId),
     admin.rpc("has_role", { _user_id: userId, _role: "admin" }),
     admin.rpc("has_role", { _user_id: userId, _role: "tester" }),
     admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "live" }),
@@ -109,33 +66,43 @@ export async function loadAllowance(
     readLogRows(admin, userId, at),
     admin
       .from("ai_reservations")
-      .select("id,units")
+      .select("units")
       .eq("user_id", userId)
       .gt("expires_at", at.toISOString()),
     admin.rpc("ai_remaining", { _user_id: userId }),
   ]);
   const holdUnits = holds.error
     ? 0 // before migration 0006 there are no holds
-    : ((holds.data ?? []) as { id?: string; units: number }[]).reduce(
-        (n, h) => n + (opts.ownHold && h.id === opts.ownHold ? 0 : (h.units ?? 0)),
-        0,
-      );
+    : ((holds.data ?? []) as { units: number }[]).reduce((n, h) => n + (h.units ?? 0), 0);
   const serverRemaining =
     !remaining.error && typeof remaining.data === "number" && remaining.data < UNLIMITED_SENTINEL
       ? remaining.data
       : null;
+  // Premium without a subscription is a personal allowance raised by hand: its cap is the stored one.
   const subscribed = live.data === true || sandbox.data === true;
-  if (opts.free && (subscribed || !subscriptionKnown)) {
-    // ai_remaining answers for the website's cap; count against the free one instead.
-    if (holds.error) throw new Error("allowance_unavailable");
-    return computeAllowance({
-      now: at,
-      role: null,
-      subscribed: false,
-      prefCap: (prefs.data as { ai_daily_token_cap?: number } | null)?.ai_daily_token_cap ?? null,
-      rows,
-      holdUnits,
-    });
+  if (access && access.state !== "premium") {
+    // One 24-hour period, not a rolling window: nothing frees up. Its size is ai_remaining's.
+    if (serverRemaining === null) throw new Error("allowance_unavailable");
+    const free = access.state === "free";
+    const used = free
+      ? rows.filter((r) => Date.parse(r.created_at) > Date.parse(access.startedAt))
+      : [];
+    return {
+      ...computeAllowance({
+        now: at,
+        role: null,
+        subscribed: false,
+        capOverride: used.reduce((n, r) => n + rowUnits(r), 0) + serverRemaining + (free ? holdUnits : 0),
+        prefCap: null,
+        rows: used,
+        holdUnits,
+        serverRemaining,
+      }),
+      plan: free ? "free" : "none",
+      nextFreeAt: null,
+      nextFreeUnits: 0,
+      ...(access.state === "none" ? { state: "exhausted" as const, noAccess: access.reason } : {}),
+    };
   }
   if (!subscriptionKnown && serverRemaining === null) throw new Error("allowance_unavailable");
   const settled = counted(rows, at).reduce((n, c) => n + c.units, 0);

@@ -5,7 +5,9 @@
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, dailyLimitBody } from "./refusal";
-import { appUsesFreeAllowance, checkFreeAllowance, loadNextFree } from "./allowance.server";
+import { accessEndedBody, freeAccessLimitBody } from "@/lib/entitlements/access-copy";
+import { readAppAccess } from "@/lib/entitlements/app-access.server";
+import { loadNextFree } from "./allowance.server";
 
 type LogRow = {
   reservation_id?: string;
@@ -255,54 +257,20 @@ export async function recordAIUsage(
   }
 }
 
-async function freeAllowanceGate(
-  admin: SupabaseClient,
-  userId: string,
-  units: number,
-  reserved: Promise<string | undefined>,
-): Promise<"ok" | "exhausted" | "unavailable"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("free allowance timeout")), BUDGET_RPC_TIMEOUT_MS);
-    });
-    return await Promise.race([checkFreeAllowance(admin, userId, units, reserved), timeout]);
-  } catch (e) {
-    console.error("free allowance check failed", e);
-    return "unavailable";
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 /**
  * Route gate. Returns a refusal Response (429 `daily_limit` over cap, 503
  * `ai_budget_unavailable` retryable when the cap cannot be verified) or null
  * when the request may proceed. Run it AFTER consent and rate limit. Pass
  * `admin` if the route already has one. Clients tell the refusals apart by
- * `code` (src/lib/ai/refusal.ts), never by the status alone. Pass the request's
- * `headers`: requests from the iPhone app get the free allowance (see
- * appUsesFreeAllowance). A failed look-up there is "unavailable", never "ok".
+ * `code` (src/lib/ai/refusal.ts), never by the status alone.
  */
 export async function requireAIBudget(
   userId: string,
   admin?: SupabaseClient | null,
   hold?: BudgetHold,
-  headers?: Headers | null,
 ): Promise<Response | null> {
   const client = admin ?? serviceClient();
-  let budget: "ok" | "exhausted" | "unavailable" = client ? "ok" : "unavailable";
-  if (client) {
-    // Side by side: one after the other they were an extra round trip on each of the
-    // three requests of a spoken turn. A refused request gives its hold back.
-    const reservation = checkAIBudget(client, userId, hold);
-    const free = appUsesFreeAllowance(headers)
-      ? freeAllowanceGate(client, userId, hold?.units ?? 1, reservation.then(() => hold?.id))
-      : Promise.resolve("ok" as const);
-    const [full, app] = await Promise.all([reservation, free]);
-    budget = app === "ok" ? full : app;
-    if (budget !== "ok") await hold?.release?.();
-  }
+  const budget = client ? await checkAIBudget(client, userId, hold) : "unavailable";
   if (budget === "ok") return null;
   const json = (status: number, body: Record<string, unknown>, extra?: Record<string, string>) =>
     new Response(JSON.stringify(body), {
@@ -310,6 +278,11 @@ export async function requireAIBudget(
       headers: { "Content-Type": "application/json", ...extra },
     });
   if (budget === "exhausted") {
+    // Only a refusal needs to know which of the three it is: Premium and used up, the free
+    // 24 hours and used up, or neither. Premium when that cannot be read: it promises least.
+    const access = client ? await readAppAccess(client, userId).catch(() => null) : null;
+    if (access?.state === "none") return json(403, accessEndedBody(access));
+    if (access?.state === "free") return json(429, freeAccessLimitBody());
     // The window is rolling (has_ai_budget sums the last 24 hours), so the
     // message must not promise a reset at midnight. The body carries when the
     // oldest still-counted usage ages out (best effort; absent if the lookup
