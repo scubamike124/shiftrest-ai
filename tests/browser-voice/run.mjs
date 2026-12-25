@@ -2,8 +2,9 @@
 // local stand-ins for speech to text / AI / text to speech). No paid call, no account, no customer data.
 //
 //   node tests/browser-voice/run.mjs <scenario> [--bundle out] [--pcm 1|0] [--turns 10]
-//   scenarios: latency-tap, latency-handsfree, denied, silence, taps, barge, pause, long, think,
-//              fail-stt, fail-ai, fail-tts, hang-stt, hang-ai, hang-tts, hidden, interrupted, all
+//   scenarios: conversation, latency-tap, latency-handsfree, trace, denied, silence, taps, barge, pause,
+//              long, think, fail-stt, fail-ai, fail-tts, hang-stt, hang-ai, hang-tts, stall-tts, hidden,
+//              interrupted, audio-session, all
 //
 // Each scenario prints one JSON line starting with RESULT and exits 0 when its checks hold.
 import { join } from "node:path";
@@ -21,11 +22,12 @@ const pcm = opt("pcm", "1") !== "0";
 const turnsWanted = Number(opt("turns", "10"));
 const wavOf = (name) => join(HERE, "out", name);
 const SHORT_REPLY = "Okay. Let's keep tonight simple and calm.";
+const REPLY_LONG = "That sounds like a long shift. Dim the lights, put your phone away, and give yourself twenty minutes to wind down before bed.";
 
 async function session({ wav, reply, delays, localPrefs, permission, query }) {
   const srv = await startServer({ pcm, delays });
   srv.state.bundleDir = join(HERE, bundle);
-  if (reply) srv.state.reply = reply;
+  if (reply !== undefined) srv.state.reply = reply;
   const s = await openPage({ origin: srv.origin, wav: wavOf(wav), localPrefs, permission, query });
   return {
     ...s,
@@ -120,6 +122,146 @@ const scenarios = {
       await s.end();
     }
   },
+  /**
+   * One whole conversation in one page session: two tap turns, an interruption, a failed
+   * transcription and the retry, a typed message, then hands-free for three turns and its Stop.
+   */
+  async conversation() {
+    const s = await session({ wav: "short-loop.wav", reply: "" });
+    const { page, srv } = s;
+    const steps = [];
+    const step = async (name, fn) => {
+      const t0 = Date.now();
+      try {
+        const extra = (await fn()) ?? {};
+        steps.push({ step: name, ok: true, ms: Date.now() - t0, ...extra });
+      } catch (e) {
+        steps.push({ step: name, ok: false, ms: Date.now() - t0, error: String(e.message ?? e).slice(0, 160) });
+        throw e;
+      }
+    };
+    const firstSound = async () => (await turnDurations(page)).at(-1)?.d.time_to_first_sound ?? null;
+    try {
+      await step("tap turn 1", async () => {
+        await tapTurn(page);
+        return { firstSoundMs: await firstSound() };
+      });
+      await step("tap turn 2, interrupted by a tap on the mic", async () => {
+        srv.state.reply = REPLY_LONG;
+        await micButton(page).tap();
+        await waitFor(page, (x) => x.listening, { what: "listening" });
+        await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 25000 });
+        await sleep(900);
+        srv.state.reply = "";
+        await micButton(page).tap();
+        const l = await waitFor(page, (x) => x.listening, { what: "listening after the interruption", timeout: 5000 });
+        if (l.speakingButton) throw new Error("the old reply is still speaking while the mic listens");
+      });
+      await step("turn 3 (the words said after interrupting)", async () => {
+        await waitFor(page, (x) => !x.listening, { what: "capture end", timeout: 25000 });
+        await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
+        await replyDone(page);
+        return { firstSoundMs: await firstSound() };
+      });
+      await step("transcription fails once", async () => {
+        srv.state.fail.stt = 503;
+        await micButton(page).tap();
+        await waitFor(page, (x) => x.listening, { what: "listening" });
+        await waitFor(page, (x) => !x.listening, { what: "capture end", timeout: 25000 });
+        const told = await waitFor(page, (x) => x.toasts.length > 0, { what: "a message about the failure", timeout: 8000 });
+        await waitFor(page, (x) => !x.micDisabled && !/Transcribing/.test(x.statusLine), { what: "mic free again", timeout: 8000 });
+        return { message: told.toasts[0] };
+      });
+      await step("retry after the failure", async () => {
+        await tapTurn(page);
+        return { firstSoundMs: await firstSound() };
+      });
+      await step("typed message, spoken reply", async () => {
+        await page.getByPlaceholder("Message your Companion").fill("What time should I go to bed?");
+        await page.getByRole("button", { name: "Send", exact: true }).tap();
+        await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
+        await replyDone(page);
+      });
+      await step("hands-free: three turns after one tap", async () => {
+        await page.getByRole("switch", { name: "Hands-free conversation" }).tap();
+        const before = (await turnDurations(page)).length;
+        await micButton(page).tap();
+        await waitFor(page, (x) => x.handsFreeOn, { what: "hands-free on", timeout: 8000 });
+        const deadline = Date.now() + 60000;
+        let n = 0;
+        while (Date.now() < deadline) {
+          const t = await turnDurations(page);
+          n = t.slice(before).filter((x) => x.kind === "hands_free" && x.d.time_to_first_sound !== undefined).length;
+          if (n >= 3) break;
+          await sleep(300);
+        }
+        if (n < 3) throw new Error(`only ${n} hands-free turns in 60 s`);
+        return { turns: n };
+      });
+      await step("stop hands-free", async () => {
+        await page.getByRole("button", { name: "Stop hands-free conversation" }).first().tap();
+        await waitFor(page, (y) => !y.handsFreeOn && !y.listening, { what: "hands-free off", timeout: 8000 });
+        // Words that were being said at the moment of the tap are still sent and answered: let that finish.
+        await sleep(1200);
+        await replyDone(page, 30000);
+        await sleep(1500);
+        return { stillListening: (await snapshot(page)).listening };
+      });
+      const ev = await page.evaluate(() => window.__rp.events.map((e) => ({ type: e.type, status: e.detail?.status, text: e.detail?.text })));
+      const spoken = ev.filter((e) => e.type === "companion:speaking-text").map((e) => e.text);
+      const repeats = spoken.filter((t, i) => spoken.indexOf(t) !== i);
+      // "started" must never follow "started" without an "ended" in between (two replies at once).
+      let speaking = false;
+      let overlaps = 0;
+      for (const e of ev.filter((x) => x.type === "companion:voice-status")) {
+        if (e.status === "started") {
+          if (speaking) overlaps++;
+          speaking = true;
+        } else if (e.status === "ended" || e.status === "failed") speaking = false;
+      }
+      const final = await snapshot(page);
+      const calls = (k) => srv.state.log.filter((l) => l.kind === k).length;
+      return { ok: repeats.length === 0 && overlaps === 0 && !final.listening && !final.micDisabled && !final.speakingButton, steps, sentencesSpoken: spoken.length, repeatedSentences: repeats, overlappingReplies: overlaps, requests: { stt: calls("stt"), ai: calls("ai"), tts: calls("tts") }, finalStatus: final.statusLine };
+    } catch (e) {
+      return { ok: false, steps, error: String(e.message ?? e).slice(0, 300) };
+    } finally {
+      await s.end();
+    }
+  },
+  /**
+   * When the page sets navigator.audioSession.type (a recording stand-in; WebKit-only API):
+   * "playback" for replies while no microphone is held, "auto" before every microphone request.
+   * Only meaningful for a build that contains src/lib/voice/audio-session.ts.
+   */
+  async "audio-session"() {
+    const s = await session({ wav: "short-loop.wav", reply: "" });
+    const { page } = s;
+    const sessionType = () => page.evaluate(() => window.__audioSession.type);
+    try {
+      // 1. A typed message: the reply is spoken with no microphone in use.
+      await page.getByPlaceholder("Message your Companion").fill("Hello");
+      await page.getByRole("button", { name: "Send", exact: true }).tap();
+      await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
+      const duringTypedReply = await sessionType();
+      await replyDone(page);
+      // 2. A spoken turn: the type must be back to "auto" BEFORE the microphone is asked for.
+      await tapTurn(page);
+      const gum = await page.evaluate(() => window.__gumLog);
+      const afterSpokenReply = await sessionType();
+      // 3. The user releases the microphone: replies go back to "playback".
+      await page.getByRole("button", { name: "Release microphone" }).tap();
+      await sleep(300);
+      const afterRelease = await sessionType();
+      // 4. And a new spoken turn asks for the microphone under "auto" again.
+      await tapTurn(page);
+      const gum2 = await page.evaluate(() => window.__gumLog);
+      const log = await page.evaluate(() => window.__audioSession.log.map((e) => e.type));
+      const micUnderAuto = gum2.length >= 2 && gum2.every((g) => g.sessionType === "auto");
+      return { ok: duringTypedReply === "playback" && micUnderAuto && afterSpokenReply === "auto" && afterRelease === "playback", duringTypedReply, sessionTypeAtEachMicRequest: gum2.map((g) => g.sessionType), whileMicHeldAfterReply: afterSpokenReply, afterRelease, typeChanges: log, micRequests: gum2.length, firstMicRequests: gum.length };
+    } finally {
+      await s.end();
+    }
+  },
   /** Microphone permission refused, then allowed: the big "Tap to talk" picture must work again. */
   async denied() {
     const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY, permission: "denied" });
@@ -183,9 +325,9 @@ const scenarios = {
       await s.end();
     }
   },
-  /** Five quick taps on the mic, then one normal turn. */
+  /** Five quick taps on the mic (nothing is said for the first 3 s), then one normal turn. */
   async taps() {
-    const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY });
+    const s = await session({ wav: "late-loop.wav", reply: SHORT_REPLY });
     try {
       for (let i = 0; i < 5; i++) {
         await micButton(s.page).tap({ timeout: 2000 }).catch(() => undefined);
@@ -310,6 +452,42 @@ const scenarios = {
   },
   async "hang-tts"() {
     return hang("tts");
+  },
+  /** The voice answer starts arriving and then stops (connection left open). The reply must end and the next turn must work. */
+  async "stall-tts"() {
+    const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY });
+    try {
+      s.srv.state.stall.tts = true;
+      await micButton(s.page).tap();
+      await waitFor(s.page, (x) => x.listening, { what: "listening" });
+      await waitFor(s.page, (x) => !x.listening, { what: "capture end", timeout: 25000 });
+      const t0 = Date.now();
+      let settled = null;
+      let sawSpeaking = false;
+      while (Date.now() - t0 < 60000) {
+        const x = await snapshot(s.page);
+        if (x.speakingButton) sawSpeaking = true;
+        const busy = x.sendingStop || x.micDisabled || x.speakingButton || /Transcribing|Speaking/.test(x.statusLine);
+        if (!busy && Date.now() - t0 > 5000) {
+          settled = Date.now() - t0;
+          break;
+        }
+        await sleep(200);
+      }
+      s.srv.state.stall = {};
+      let next = true;
+      let nextError = null;
+      try {
+        await tapTurn(s.page);
+      } catch (e) {
+        next = false;
+        nextError = e.message.slice(0, 200);
+      }
+      const ev = await events(s.page);
+      return { ok: settled !== null && next, replyAudibleBeforeTheStall: sawSpeaking, settledAfterMs: settled, statusEvents: ev.filter((e) => e.type === "voice-status").map((e) => e.status + (e.reason ? ":" + e.reason : "")), nextTurnWorked: next, nextError };
+    } finally {
+      await s.end();
+    }
   },
   /** The app goes to the background while listening, then comes back. */
   async hidden() {

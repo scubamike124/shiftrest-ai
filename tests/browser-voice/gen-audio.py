@@ -9,6 +9,7 @@ Writes into the directory given as argv[1]:
   quiet.wav         10 s of room noise only
   noisy-loop.wav    speech-loop over steady loud room noise (RMS ~0.02)
   short-loop.wav    0.3 s quiet, 2.2 s speech, 2.7 s quiet (5.2 s loop, for many turns in little time)
+  late-loop.wav     3 s quiet, 2.2 s speech, 3 s quiet (8.2 s loop: nothing is said right after the mic opens)
 Chromium's fake microphone plays the chosen file in a loop.
 """
 import sys, wave
@@ -53,3 +54,4 @@ write(f"{out}/quiet.wav", [quiet(10.0)])
 noisy = np.concatenate([quiet(0.8), speech(2.4), quiet(4.8)]) + rng.normal(0, 0.02, 8 * RATE)
 write(f"{out}/noisy-loop.wav", [noisy])
 write(f"{out}/short-loop.wav", [quiet(0.3), speech(2.2), quiet(2.7)])
+write(f"{out}/late-loop.wav", [quiet(3.0), speech(2.2), quiet(3.0)])

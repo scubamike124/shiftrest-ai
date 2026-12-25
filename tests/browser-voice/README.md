@@ -29,7 +29,8 @@ node tests/browser-voice/run.mjs all --parallel 4 --wait 36000
 node tests/browser-voice/run.mjs latency-tap --turns 12      # alone, for clean numbers
 ```
 
-`PLAYWRIGHT_MODULE` points at Playwright's `index.mjs` when it is not in the default place.
+Playwright is imported as `playwright`; set `PLAYWRIGHT_MODULE` to the path of its `index.mjs` when it is
+installed globally (for example `PLAYWRIGHT_MODULE=$(npm root -g)/playwright/index.mjs`).
 `--pcm 0` makes the stand-in answer mp3 only (a gateway that does not serve raw PCM).
 `bun tests/browser-voice/build.ts <other checkout> tests/browser-voice/out-old` and
 `--bundle out-old` run the same scenarios against older code for a before/after comparison.
@@ -38,6 +39,7 @@ node tests/browser-voice/run.mjs latency-tap --turns 12      # alone, for clean 
 
 | Name | What it checks |
 |------|----------------|
+| `conversation` | One session: two tap turns, an interruption, a failed transcription and the retry, a typed message, three hands-free turns and Stop; no sentence spoken twice, no two replies at once |
 | `latency-tap`, `latency-handsfree` | Per-stage time from the user's last word to the first reply sound (median, p90) |
 | `trace` | One turn with every page mark and every stand-in request on one clock |
 | `denied` | Microphone refused, then allowed: "Tap to talk" works again |
@@ -49,8 +51,10 @@ node tests/browser-voice/run.mjs latency-tap --turns 12      # alone, for clean 
 | `long` | 19 s of speech: exactly the 15 s limit is sent |
 | `fail-stt`, `fail-ai`, `fail-tts` | A service error once; the next turn works |
 | `hang-stt`, `hang-ai`, `hang-tts` | A service that never answers; the page frees itself and the next turn works |
+| `stall-tts` | The voice answer starts arriving and then stops: the reply ends by itself and the next turn works |
 | `hidden` | The app goes to the background while listening: nothing is uploaded, the next turn works |
 | `interrupted` | The audio context is suspended mid-reply: the page settles and the next turn works |
+| `audio-session` | For a build with `src/lib/voice/audio-session.ts`: when the page would set `navigator.audioSession.type` (a recording stand-in; the API exists only in WebKit) |
 
 ## Limits
 

@@ -7,8 +7,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
-const PLAYWRIGHT = process.env.PLAYWRIGHT_MODULE ?? "/opt/node22/lib/node_modules/playwright/index.mjs";
-export const { chromium } = await import(PLAYWRIGHT);
+// Playwright from the usual place, or from PLAYWRIGHT_MODULE (the path of its index.mjs) when it is
+// installed somewhere Node does not look (a global install).
+export const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { sleep };
@@ -57,6 +58,8 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
     pcm,
     fail: {},
     hang: {},
+    /** stall.tts = true: the voice answer starts, then stops arriving (the connection stays open). */
+    stall: {},
     log: [],
     transcript: "I just got home from a long shift and I can't switch off.",
     reply: REPLY,
@@ -183,6 +186,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
           const step = 2400; // 100 ms of audio per write
           for (let i = 0; i < total; i += step) {
             if (res.destroyed) return;
+            if (state.stall.tts && i >= step * 4) return; // 400 ms of audio arrived, then silence on the wire
             const n = Math.min(step, total - i);
             const chunk = Buffer.alloc(n * 2);
             for (let k = 0; k < n; k++) {
@@ -208,6 +212,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
         const total = (seconds * 1000) / state.delays.ttsBodyRate;
         for (let i = 0; i < pieces; i++) {
           if (res.destroyed) return;
+          if (state.stall.tts && i >= 2) return; // a quarter of the clip arrived, then nothing
           res.write(clip.subarray(i * size, (i + 1) * size));
           await sleep(total / pieces);
         }
@@ -264,12 +269,33 @@ export async function openPage({ origin, wav, permission = "granted", gestureReq
   await context.addInitScript((denied) => {
     window.__micDenied = denied;
     window.__gumCalls = 0;
+    // Chromium has no navigator.audioSession (WebKit only). A recording stand-in shows WHEN the
+    // page would set the type, relative to its microphone requests; it proves nothing about iOS.
+    window.__audioSession = { type: "auto", log: [] };
+    try {
+      Object.defineProperty(navigator, "audioSession", {
+        configurable: true,
+        value: {
+          get type() {
+            return window.__audioSession.type;
+          },
+          set type(v) {
+            window.__audioSession.type = v;
+            window.__audioSession.log.push({ at: performance.now(), type: v });
+          },
+        },
+      });
+    } catch {
+      /* leave it absent */
+    }
+    window.__gumLog = [];
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = (c) => {
       window.__gumCalls += 1;
       if (window.__micDenied) return Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
       // Chromium starts the WAV loop from its beginning for every new stream.
       window.__gumAt = performance.now();
+      window.__gumLog.push({ at: window.__gumAt, sessionType: window.__audioSession.type });
       return real(c);
     };
   }, permission !== "granted");
