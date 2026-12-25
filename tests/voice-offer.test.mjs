@@ -6,7 +6,7 @@ import { fakeDb, GRANTED, makeLoader, read, ROOT, USER } from "./_ai-route-harne
 
 const { LIVE_VOICE_OPEN } = makeLoader()("src/lib/live/live-access.server.ts");
 const copy = makeLoader()("src/lib/entitlements/access-copy.ts");
-// These say where recordings go, and name every way of talking there has been. They offer nothing.
+// These say where a voice goes. They name the live conversation exactly while customers have it.
 const DISCLOSURES = [
   "src/routes/legal.privacy.tsx",
   "src/routes/legal.third-parties.tsx",
@@ -55,6 +55,19 @@ test("no other text for customers says live voice", () => {
         !(LIVE_VOICE_OPEN && f === "src/lib/entitlements/access-copy.ts"),
     );
   assert.deepEqual(found, []);
+});
+
+test("permission screen, privacy policy and processors name the live conversation only while customers have it", () => {
+  for (const f of DISCLOSURES) assert.equal(/live\s+voice/i.test(text(f)), LIVE_VOICE_OPEN, f);
+});
+
+test("on the app's plan screen the cookie button does not cover Manage subscription", () => {
+  const src = read("src/components/legal/CookieBanner.tsx");
+  const pill = src.slice(src.indexOf('if (mode === "pill") {'));
+  assert.match(
+    pill,
+    /^if \(mode === "pill"\) \{\s*\/\/[^\n]*\n\s*if \(isNativeApp\(\) && \/\^\\\/\(paywall\|pricing\)\\\/\?\$\/\.test\(path\)\) return null;/,
+  );
 });
 
 test("the old live voice opens for testers and admins only, even when its setting is on", async () => {
