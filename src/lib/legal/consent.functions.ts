@@ -1,7 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getRequest } from "@tanstack/react-start/server";
-import { LEGAL_DOCS, LEGAL_EFFECTIVE } from "./meta";
+import { findLegalDoc, LEGAL_DOCS, LEGAL_EFFECTIVE, LEGAL_REVISED } from "./meta";
+
+/** The version of a document that is accepted now. */
+const versionOf = (slug: string) => findLegalDoc(slug)?.effective ?? LEGAL_EFFECTIVE;
 
 export type ConsentSource =
   | "signup"
@@ -36,14 +39,14 @@ export const recordAcceptanceFn = createServerFn({ method: "POST" })
     const ua = req?.headers.get("user-agent") ?? null;
 
     const snapshot = {
-      effective: LEGAL_EFFECTIVE,
+      effective: LEGAL_REVISED,
       docs: LEGAL_DOCS.map((d) => ({ slug: d.slug, title: d.title, version: d.effective })),
     };
 
     const rows = data.documents.map((slug) => ({
       user_id: context.userId,
       document_slug: slug,
-      document_version: LEGAL_EFFECTIVE,
+      document_version: versionOf(slug),
       source: data.source,
       ip,
       user_agent: ua,
@@ -59,7 +62,7 @@ export const recordAcceptanceFn = createServerFn({ method: "POST" })
     }
 
     const flagPatch: ConsentFlags = { ...(data.flags ?? {}) };
-    for (const slug of data.documents) flagPatch[slug] = LEGAL_EFFECTIVE;
+    for (const slug of data.documents) flagPatch[slug] = versionOf(slug);
     flagPatch.last_source = data.source;
     flagPatch.last_at = new Date().toISOString();
 

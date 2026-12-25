@@ -26,7 +26,7 @@ import {
   storeErrorCode,
   type StoreState,
 } from "@/lib/entitlements/iap-bridge";
-import { ALWAYS_FREE } from "@/lib/entitlements/access-copy";
+import { ALWAYS_FREE, VOICE_OFFER } from "@/lib/entitlements/access-copy";
 import { planReturn } from "@/lib/entitlements/plan-navigation";
 import { refreshAIAllowance } from "@/hooks/use-ai-allowance";
 import { FreeAccessLine, MY_ACCESS } from "./FreeAccess";
@@ -497,8 +497,7 @@ export function NativeSubscription() {
       {sellable && (
         <>
           <p className="text-sm text-muted-foreground">
-            Premium keeps the AI sleep coach, spoken answers and live voice conversations open, with
-            a larger allowance. {ALWAYS_FREE}
+            Premium keeps the AI sleep coach, {VOICE_OFFER} open, with a larger allowance. {ALWAYS_FREE}
           </p>
           {store === "loading" ? (
             <p className="text-muted-foreground" aria-live="polite">

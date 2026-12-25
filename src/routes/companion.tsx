@@ -2513,6 +2513,12 @@ function CompanionPage() {
           </Button>
         )}
       </form>
+      {/* Always here: a message that could not be read or answered must not leave someone without help. */}
+      <p className="mt-2 text-center text-xs text-muted-foreground">
+        <Link to="/safety" hash="emergency" className="underline">
+          In a crisis? Get help now
+        </Link>
+      </p>
       {realtimeActive && (
         <div className="mt-2 flex items-center justify-center gap-2">
           <button

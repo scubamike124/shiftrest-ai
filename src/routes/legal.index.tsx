@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { iapAvailable } from "@/lib/entitlements/iap-bridge";
-import { LEGAL_EFFECTIVE, listedLegalDocs } from "@/lib/legal/meta";
+import { LEGAL_REVISED, listedLegalDocs } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
 export const Route = createFileRoute("/legal/")({
@@ -46,7 +46,7 @@ function LegalIndex() {
         </h1>
         <p className="mt-3 max-w-2xl text-sm text-muted-foreground">
           The full set of agreements, disclaimers, and disclosures that apply to
-          your use of RestPilot AI. Effective {formatDate(LEGAL_EFFECTIVE)}.
+          your use of RestPilot AI. Last revised {formatDate(LEGAL_REVISED)}.
         </p>
       </header>
 

@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { RenewalDisclosure } from "@/components/legal/RenewalDisclosure";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
 import { isNativeApp, useIsNativeApp, useWebOnlyAfterMount } from "@/lib/native-app";
-import { ALWAYS_FREE } from "@/lib/entitlements/access-copy";
+import { ALWAYS_FREE, VOICE_OFFER, VOICE_OFFER_TITLE } from "@/lib/entitlements/access-copy";
 import { PLAN_RETURN_KEY, planReturn } from "@/lib/entitlements/plan-navigation";
 import { FreeAccessLine } from "@/components/subscription/FreeAccess";
 import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
@@ -40,7 +40,7 @@ export const Route = createFileRoute("/paywall")({
       {
         name: "description",
         content:
-          "The AI sleep coach, spoken answers and live voice conversations, with a larger allowance. Monthly or yearly.",
+          `The AI sleep coach, ${VOICE_OFFER}, with a larger allowance. Monthly or yearly.`,
       },
     ],
   }),
@@ -54,7 +54,7 @@ export const Route = createFileRoute("/paywall")({
 
 const PERKS = [
   { title: "AI sleep coach", desc: "Ask whenever a shift throws you off. It knows your schedule, and remembers only what you allow." },
-  { title: "Spoken answers and live voice", desc: "Talk instead of typing, and hear your brief." },
+  { title: VOICE_OFFER_TITLE, desc: "Talk instead of typing, and hear your brief." },
   { title: "AI brief, insights and shift-swap advice", desc: "Made from your own shifts and sleep." },
   { title: "Larger AI allowance", desc: "Much more than the free 24 hours include, within fair-use limits." },
 ];
@@ -193,8 +193,7 @@ function Paywall() {
           Sleep like the sun never moved.
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          RestPilot Premium keeps the AI sleep coach, spoken answers and live voice conversations
-          open, with a larger allowance.
+          RestPilot Premium keeps the AI sleep coach, {VOICE_OFFER} open, with a larger allowance.
         </p>
         <FreeAccessLine className="mt-2 text-sm text-muted-foreground" />
       </div>
@@ -233,7 +232,7 @@ function Paywall() {
           sub="per month"
           selected={checkoutOn && selectedTier === "monthly"}
           onSelect={checkoutOn ? () => setSelectedTier("monthly") : undefined}
-          perks={["AI sleep coach with memory", "Spoken answers and live voice", "Larger AI allowance"]}
+          perks={["AI sleep coach with memory", VOICE_OFFER_TITLE, "Larger AI allowance"]}
         />
         <PlanCard
           label="Annual"

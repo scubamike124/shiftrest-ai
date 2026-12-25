@@ -10,8 +10,10 @@ export type LegalDoc = {
   category: "core" | "policy" | "disclosure" | "ip" | "billing";
 };
 
-// Update `effective` whenever a doc is materially revised.
 export const LEGAL_EFFECTIVE = "2026-06-27";
+
+/** The day the revised documents are published. ON THE PUBLISHING DAY CHANGE ONLY THIS LINE. */
+export const LEGAL_REVISED = "2026-12-25";
 
 export const LEGAL_DOCS: LegalDoc[] = [
   {
@@ -19,7 +21,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     path: "/legal/terms",
     title: "Terms of Service",
     summary: "The agreement that governs your use of RestPilot AI.",
-    effective: "2026-12-25", // governing law and disputes completed: set to the day it is published
+    effective: LEGAL_REVISED,
     category: "core",
   },
   {
@@ -27,7 +29,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     path: "/legal/privacy",
     title: "Privacy Policy",
     summary: "What data we collect, why, how long we keep it, and your rights.",
-    effective: "2026-12-25", // Apple Health, location, addresses and calendars added
+    effective: LEGAL_REVISED,
     category: "core",
   },
   {
@@ -69,7 +71,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     title: "Subscription Terms",
     summary:
       "Billing, auto-renewal, cancellation, refunds, free access, and existing lifetime access.",
-    effective: LEGAL_EFFECTIVE,
+    effective: LEGAL_REVISED,
     category: "billing",
   },
   {
@@ -77,7 +79,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     path: "/legal/third-parties",
     title: "Subprocessors & Integrations",
     summary: "Third parties we share data with and what they receive.",
-    effective: "2026-12-25", // Apple Health, location, addresses and calendars added
+    effective: LEGAL_REVISED,
     category: "disclosure",
   },
   {
@@ -136,7 +138,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     title: "Regional Disclosures",
     summary:
       "Additional rights and disclosures for the EU, UK, California, Canada, Australia, and Brazil.",
-    effective: LEGAL_EFFECTIVE,
+    effective: LEGAL_REVISED,
     category: "disclosure",
   },
 ];

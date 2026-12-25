@@ -5,9 +5,16 @@
 
 export type NoAccessReason = "not_started" | "ended" | "used_before";
 
+/**
+ * What talking is called in every text that offers it. While the live voice is switched off for customers
+ * (LIVE_VOICE_OPEN, lib/live/live-access.server.ts) this says what they have today; a test ties the two together.
+ */
+export const VOICE_OFFER = "spoken answers and hands-free conversation";
+export const VOICE_OFFER_TITLE = VOICE_OFFER[0].toUpperCase() + VOICE_OFFER.slice(1);
+
 /** What the AI needs Premium (or the running 24 hours) for, and what never does. */
 export const FREE_ACCESS_INCLUDES =
-  "the AI sleep coach, spoken answers and live voice conversations, within fair-use limits";
+  `the AI sleep coach, ${VOICE_OFFER}, within fair-use limits`;
 export const ALWAYS_FREE =
   "Your account, shift planner, sleep log, history, settings and sleep sounds stay free, and everything you saved stays.";
 
@@ -63,7 +70,7 @@ export const PLAN_TABLE: readonly {
     premium: "Larger allowance",
   },
   {
-    label: "Spoken answers and live voice conversations",
+    label: VOICE_OFFER_TITLE,
     free: false,
     day: "Within limits",
     premium: "Larger allowance",
@@ -85,7 +92,7 @@ export function noAccessCopy(
       reason === "ended"
         ? "Your free 24 hours are over."
         : "Your free 24 hours were already used with another account.",
-    description: `${sells ? "AI coaching and live voice are part of RestPilot Premium." : "AI coaching and live voice are closed now."} ${ALWAYS_FREE}`,
+    description: `${sells ? `AI coaching, ${VOICE_OFFER} are part of RestPilot Premium.` : `AI coaching, ${VOICE_OFFER} are closed now.`} ${ALWAYS_FREE}`,
   };
 }
 

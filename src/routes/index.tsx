@@ -1,4 +1,4 @@
-import { FREE_START } from "@/lib/entitlements/access-copy";
+import { FREE_START, VOICE_OFFER_TITLE } from "@/lib/entitlements/access-copy";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
@@ -972,8 +972,8 @@ function PricingPreview({ ctaHref }: { ctaHref: string }) {
       price: "$7.99",
       cadence: "/ month",
       perks: [
-        "AI sleep coach and spoken answers",
-        "Live voice conversations",
+        "AI sleep coach",
+        VOICE_OFFER_TITLE,
         "Larger AI allowance",
       ],
       featured: false,

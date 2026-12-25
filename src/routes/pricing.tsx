@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check } from "lucide-react";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
 import { useIsNativeApp, useWebOnlyAfterMount } from "@/lib/native-app";
-import { FREE_START, PLAN_TABLE } from "@/lib/entitlements/access-copy";
+import { FREE_START, PLAN_TABLE, VOICE_OFFER_TITLE } from "@/lib/entitlements/access-copy";
 import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
 
 export const Route = createFileRoute("/pricing")({
@@ -39,7 +39,7 @@ const tiers = [
     price: "$7.99",
     cadence: "/ month",
     note: "Cancel anytime",
-    perks: ["AI sleep coach with memory", "Spoken answers and live voice", "Larger AI allowance"],
+    perks: ["AI sleep coach with memory", VOICE_OFFER_TITLE, "Larger AI allowance"],
     featured: false,
   },
   {

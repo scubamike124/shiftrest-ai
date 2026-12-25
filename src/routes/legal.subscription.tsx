@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LegalLayout } from "@/components/legal/LegalLayout";
+import { VOICE_OFFER } from "@/lib/entitlements/access-copy";
 import { findLegalDoc } from "@/lib/legal/meta";
 import { useWebOnlyAfterMount } from "@/lib/native-app";
 
@@ -126,8 +127,8 @@ function SubscriptionTerms() {
         Every person can use the paid features free of charge once, for 24
         hours from the moment they start them, within fair-use limits. This is
         not a subscription: we ask for no payment details, nothing is charged
-        and nothing renews. When the 24 hours end, the AI sleep coach, spoken
-        answers and live voice need a subscription; your account, planner,
+        and nothing renews. When the 24 hours end, the AI sleep coach,{" "}
+        {VOICE_OFFER} need a subscription; your account, planner,
         sleep log, history, settings and sleep sounds stay free, and nothing
         you saved is removed. To give the 24 hours once per person, we keep a
         one-way code made from your email address and, if you use them, your
