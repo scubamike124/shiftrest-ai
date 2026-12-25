@@ -234,7 +234,6 @@ export async function startCheckCall(
   let open = false;
   let unreported = false;
   const cost = () => usage.reduce((n, u) => n + realtimeUsd(u), 0);
-  let connected = 0;
   const call = runLiveCall({
     control,
     firstSeconds: CHECK_CALL_SECONDS,
@@ -244,7 +243,7 @@ export async function startCheckCall(
     },
     gone: page.gone,
     timeLeft: async () => ({ seconds: 0, limit: "minutes" }),
-    charge: async (s) => void (connected += s),
+    book: async () => {}, // the check keeps its own books, in money
     onUsage: (u) => {
       const x = (u ?? {}) as RealtimeUsage & {
         status?: string;
@@ -261,7 +260,7 @@ export async function startCheckCall(
   }).then(async (r) => {
     clearTimeout(hard);
     // The time from the accepted start counts too: the gateway bills from there.
-    const seconds = Math.max(r.seconds, connected);
+    const { seconds } = r;
     const total = (pick: (u: RealtimeUsage) => number | undefined) =>
       usage.reduce((n, u) => n + (pick(u) ?? 0), 0);
     // The direct engine reports what each finished answer used; the transcription is priced by

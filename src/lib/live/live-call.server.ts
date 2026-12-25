@@ -2,7 +2,7 @@
  * One live voice call. SERVER ONLY.
  *
  * The browser's audio goes straight to the voice model over WebRTC. This server starts the call,
- * holds its control connection for as long as it lasts, and is the only one that can: it charges
+ * holds its control connection for as long as it lasts, and is the only one that can: it books
  * the voice minutes by its own clock, ends the call when the minutes, the time or the user ends it,
  * watches the transcript for a crisis message, answers the model's requests for the coach, and
  * passes the transcript on to the page. Everything it needs is passed in, so tests can run it with
@@ -48,12 +48,17 @@ export type LivePageEvent =
 
 export type LiveCallDeps = {
   control: LiveControl;
-  /** Seconds granted before the call was started. */
+  /** Seconds booked before the call was started. */
   firstSeconds: number;
-  /** What is left on the plan, not counting the current block; asked shortly before it ends. */
+  /** What is left on the plan besides everything booked; asked shortly before a block ends. */
   timeLeft(): Promise<{ seconds: number; limit: "minutes" | "access" }>;
-  /** Record connected seconds. Never called with 0: a call that did not connect costs nothing. */
-  charge(seconds: number): Promise<void>;
+  /**
+   * Save the call's time, in seconds from its start: each block before it begins, and with `over` the
+   * connected time at the end (0 when it never connected). When a block cannot be saved the call ends.
+   */
+  book(seconds: number, over: boolean): Promise<void>;
+  /** The call has reached its limit in money. */
+  tooExpensive?(): boolean;
   /** Returns false once the page is gone. */
   emit(event: LivePageEvent): boolean;
   /** Aborted when the page goes away. */
@@ -96,18 +101,28 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   let blockSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, deps.firstSeconds);
   let next: number | null = null; // seconds granted for the next block
   let limit: "minutes" | "access" = "minutes"; // what ends the call when none are
-  let total = 0;
+  let settled: { seconds: number; saved: Promise<void> } | null = null;
   let work: Promise<void> = Promise.resolve();
 
   const elapsed = () => (startedAt === null ? 0 : (now() - startedAt) / 1000);
   const end = (why: LiveEndReason) => {
     if (reason !== null) return;
     reason = why;
+    void settle();
     void control.close().catch(() => undefined);
   };
-  const charge = async (seconds: number) => {
-    if (seconds > 0)
-      await deps.charge(seconds).catch((e) => console.error("[live] charge failed", e));
+  /** Once, as soon as the call is ending: closing can take long, and the next call must not wait for it. */
+  const settle = () => {
+    if (!settled) {
+      const seconds = elapsed();
+      settled = {
+        seconds,
+        saved: deps
+          .book(seconds, true)
+          .catch((e) => console.error("[live] the end was not saved; the booked time stays", e)),
+      };
+    }
+    return settled;
   };
 
   const tick = async () => {
@@ -133,29 +148,34 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       closingAt = { at: now(), why };
       emit({ t: "closing", reason: why });
     };
-    if (t >= LIVE_LIMITS.MAX_CALL_SECONDS) return wrapUp("time_limit");
+    if (t >= LIVE_LIMITS.MAX_CALL_SECONDS || deps.tooExpensive?.()) return wrapUp("time_limit");
     if (now() - lastSpeechAt >= LIVE_LIMITS.IDLE_SECONDS * 1000) return end("idle");
     const blockEnd = blockStart + blockSeconds;
     if (next === null && t >= blockEnd - LIVE_LIMITS.RESERVE_AHEAD_SECONDS) {
       try {
         if (deps.consent && !(await deps.consent())) return end("consent");
         const left = await deps.timeLeft();
-        // The current block is charged when it ends; its minutes are not free any more. Access
-        // ends by the clock, so there the rest of the current block is what is spoken for.
-        const spoken = left.limit === "access" ? Math.max(0, blockEnd - elapsed()) : blockSeconds;
-        next = Math.max(0, Math.min(LIVE_LIMITS.BLOCK_SECONDS, left.seconds - spoken));
+        // Access ends by the clock, so the rest of the current block comes off it.
+        const rest = left.limit === "access" ? Math.max(0, blockEnd - elapsed()) : 0;
+        next = Math.max(0, Math.min(LIVE_LIMITS.BLOCK_SECONDS, left.seconds - rest));
         limit = left.limit;
       } catch {
-        next = 0; // cannot be checked: the call ends with the block that was granted
+        next = 0; // cannot be checked: the call ends with the block that was booked
+      }
+      if (next > 0 && reason === null) {
+        try {
+          await deps.book(blockEnd + next, false);
+        } catch {
+          console.error("[live] the next block could not be saved; the call ends");
+          return end("provider");
+        }
       }
     }
     if (reason === null && elapsed() >= blockEnd) {
       if (!next) return wrapUp(limit);
-      const done = blockSeconds;
       blockStart = blockEnd;
       blockSeconds = next;
       next = null;
-      await charge(done);
     }
   };
 
@@ -251,15 +271,17 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
     if (reason === null)
       console.error("[live] connection failed", e instanceof Error ? e.name : "");
   } finally {
-    const seconds = elapsed();
-    total = seconds;
     reason ??= "provider";
     stopEvery(timer);
     deps.gone.removeEventListener("abort", onGone);
+    // A block that is being saved right now must not be written after the end.
     await work.catch(() => undefined);
-    // Exactly the seconds that were connected; nothing for a call that never started.
-    await charge(Math.max(0, seconds - blockStart));
+    await settle().saved;
     emit({ t: "end", reason });
   }
-  return { seconds: total, reason: reason ?? "provider", turns: withoutCrisisTurns(turns) };
+  return {
+    seconds: settle().seconds,
+    reason: reason ?? "provider",
+    turns: withoutCrisisTurns(turns),
+  };
 }

@@ -22,8 +22,14 @@ import {
   startError,
 } from "./engines.server";
 import { runLiveCall, type LiveControl, type LiveTurn } from "./live-call.server";
-import { realtimeUsd, type LiveEngine, type RealtimeUsage } from "./live-pricing";
-import { LIVE_VOICE_INTENT, voiceTimeLeft, type VoiceTime } from "./voice-minutes.server";
+import {
+  LIVE_LIMITS,
+  realtimeUsd,
+  TRANSCRIPTION_USD_PER_MINUTE,
+  type LiveEngine,
+  type RealtimeUsage,
+} from "./live-pricing";
+import { openVoiceCall, voiceTimeLeft, type VoiceCall } from "./voice-minutes.server";
 import { liveVoice } from "./live-voices";
 
 const MAX_BODY = 64 * 1024;
@@ -42,6 +48,9 @@ export const VOICE_MINUTES_USED = {
     "You've used your voice minutes for now. They free up as earlier calls pass the 30-day mark. You can keep typing.",
   free: "You've used the voice minutes of your free 24 hours. You can keep typing.",
 } as const;
+
+const VOICE_BUSY =
+  "You are already talking to your Companion somewhere else. End that talk first, or try again in a moment.";
 
 /** Voices of GPT-Realtime that Profile offers too. */
 const DIRECT_VOICES = new Set([
@@ -101,7 +110,6 @@ export async function startLiveCall(
   const { requireAIBudget, logAIRequest, estimateTextTokens } = await import("@/lib/ai/log.server");
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const admin = supabaseAdmin as unknown as SupabaseClient;
-  // The prompt and the minutes are read side by side; the provider is called after both.
   const { loadAssistantProfile, buildSystemPrompt } = await import("@/lib/ai/context.server");
   const { buildTimeDirective } = await import("@/lib/ai/time-directive");
   const { isNativeAppRequest } = await import("@/lib/native-request");
@@ -132,22 +140,34 @@ export async function startLiveCall(
       voiceId: (prefs.data as { voice_id?: string } | null)?.voice_id,
     };
   })();
-  let prompt: Awaited<typeof promptP>;
-  let time: VoiceTime;
-  try {
-    [prompt, time] = await Promise.all([promptP, voiceTimeLeft(admin, userId)]);
-  } catch {
+  // The minutes are booked while the prompt is read; the provider is called after both.
+  const [promptR, callR] = await Promise.allSettled([
+    promptP,
+    openVoiceCall(admin, userId, engineModel(opts.engine)),
+  ]);
+  const opened = callR.status === "fulfilled" ? callR.value : undefined;
+  const release = async () => {
+    if (opened && "book" in opened)
+      await opened.book(0, true).catch(() => console.error("[live] booked time not given back"));
+  };
+  if (promptR.status === "rejected" || opened === undefined) {
+    await release();
     return json(503, {
       error: "Voice is temporarily unavailable. Please try again in a moment.",
       code: AI_REFUSAL.BUDGET_UNAVAILABLE,
       retryable: true,
     });
   }
-  // Fewer seconds than a sentence and its answer need.
-  if (time.seconds < 15)
+  if (opened === null)
+    return json(409, { error: VOICE_BUSY, code: "live_voice_busy", retryable: true });
+  if (!("book" in opened)) {
+    const { time } = opened;
     return time.plan === "none" || time.limit === "access"
       ? json(403, accessEndedBody({ reason: time.reason ?? "ended" }))
       : json(429, { error: VOICE_MINUTES_USED[time.plan], code: "voice_minutes" });
+  }
+  const voiceCall: VoiceCall = opened;
+  const prompt = promptR.value;
 
   const startedAt = Date.now();
   let control: LiveControl;
@@ -167,6 +187,7 @@ export async function startLiveCall(
       safetyId: await sha256(userId),
     });
   } catch (e) {
+    await release();
     const err = startError(e);
     console.error("[live] start failed", err.status, err.code);
     const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
@@ -188,24 +209,29 @@ export async function startLiveCall(
 
   const page = pageStream(request);
   const usage: unknown[] = [];
+  /** The provider's own figures; only the direct engine reports them. */
+  const costUsd = () =>
+    usage.reduce<number>((n, u) => n + realtimeUsd((u ?? {}) as RealtimeUsage), 0);
   const call = runLiveCall({
     control,
-    firstSeconds: time.seconds,
+    firstSeconds: voiceCall.firstSeconds,
     emit: page.emit,
     gone: page.gone,
     consent: async () => (await checkAIConsent(userId, admin)) !== "missing",
     timeLeft: () => voiceTimeLeft(admin, userId),
-    charge: (seconds) =>
-      logAIRequest(admin, {
-        user_id: userId,
-        intent: LIVE_VOICE_INTENT,
-        model: engineModel(opts.engine),
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        latency_ms: Math.round(seconds * 1000),
-        status: "ok",
-      }),
-    onUsage: (u) => usage.push(u),
+    book: (seconds, over) =>
+      voiceCall.book(
+        over && direct
+          ? Math.max(seconds, (costUsd() / LIVE_LIMITS.FAIR_USD_PER_MINUTE) * 60)
+          : seconds,
+        over,
+      ),
+    tooExpensive: () => direct && costUsd() >= LIVE_LIMITS.MAX_CALL_USD,
+    onUsage: (u) => {
+      usage.push(u);
+      // Over the limit the answer may be finished; far over it nothing may.
+      if (direct && costUsd() >= 1.25 * LIVE_LIMITS.MAX_CALL_USD) void control.close();
+    },
     coach: async (turns) => {
       const { chatJSON, DEFAULT_CHAT_MODEL } = await import("@/lib/ai/gateway.server");
       const { AI_COACH_HOLD_UNITS } = await import("@/lib/ai/allowance");
@@ -235,10 +261,8 @@ export async function startLiveCall(
       }
     },
   }).then(async (result) => {
-    // The provider's own figures, for the cost per minute. Numbers only.
-    const usd = direct
-      ? usage.reduce<number>((n, u) => n + realtimeUsd((u ?? {}) as RealtimeUsage), 0)
-      : null;
+    // For the cost per minute. Numbers only.
+    const usd = direct ? costUsd() + (result.seconds / 60) * TRANSCRIPTION_USD_PER_MINUTE : null;
     console.info("[live] ended", {
       engine: opts.engine,
       reason: result.reason,

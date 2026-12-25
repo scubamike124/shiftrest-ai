@@ -17,12 +17,21 @@ export type LiveEngine = "gateway" | "direct";
 export const VOICE_MINUTES = { free: 10, premium: 30 } as const;
 
 export const LIVE_LIMITS = {
-  /** Time is reserved and charged in blocks of this length while the call runs. */
+  /** With less than this left no call is started. */
+  SHORTEST_CALL_SECONDS: 15,
+  /** Time is booked in blocks of this length, each before it begins. */
   BLOCK_SECONDS: 60,
-  /** The next block is reserved this long before the current one ends. */
+  /** The next block is booked this long before the current one ends. */
   RESERVE_AHEAD_SECONDS: 10,
   /** A call that has not begun after this long is ended. */
   START_SECONDS: 20,
+  /**
+   * What one call on the "direct" engine may cost by the provider's own count. A normal conversation
+   * is calculated at about USD 0.04 a minute, so its longest call stays below this.
+   */
+  MAX_CALL_USD: 0.6,
+  /** A call that costs more than this uses up more minutes, so the plan also limits the money. */
+  FAIR_USD_PER_MINUTE: 0.1,
   /** Longest single call. */
   MAX_CALL_SECONDS: 15 * 60,
   /** Nobody has spoken for this long: the call ends (silence is billed by the "gateway" engine). */

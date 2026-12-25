@@ -817,10 +817,10 @@ test("live voice: only the conversation and the voice check start a call, each a
   const call = stripComments(read("src/lib/live/start-call.server.ts"));
   const at = [
     "await requireAIConsent(userId)",
-    "voiceTimeLeft(admin, userId)",
-    "if (time.seconds < 15)",
+    "openVoiceCall(admin, userId",
+    "if (opened === null)",
     "connectEngine(opts.engine",
-    "charge: (seconds) =>",
+    "book: (seconds, over) =>",
   ].map((m) => call.indexOf(m));
   assert.ok(at.every((i, n) => i > (at[n - 1] ?? 0)), `permission and minutes first: ${at}`);
 });

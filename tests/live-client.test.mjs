@@ -329,6 +329,26 @@ test("the old answer pauses for a second and the service ignores the cancel: the
   assert.equal(r.audio.muted, false, "ready for the next answer");
 });
 
+test("a service that ignores the cancel and sends more text after a long pause: the old answer stays silent", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.server({ t: "text", who: "assistant", d: "A long answer" });
+  r.loud(true);
+  await r.pass(1000);
+  await r.client.tap();
+  await r.flush();
+  r.loud(false);
+  await r.pass(3000);
+  await r.server({ t: "text", who: "assistant", d: " and here is the second half of it." });
+  r.loud(true);
+  await r.pass(1500);
+  assert.deepEqual([r.audio.muted, r.client.status, r.mics.at(-1).live], [true, "listening", true]);
+  r.loud(false);
+  await r.speak(900);
+  await r.server({ t: "text", who: "user", d: "New question?" });
+  assert.equal(await answer(r, { late: 500 }), 0, "the next answer is heard from its first word");
+});
+
 for (const late of [0, 500, 1500])
   test(`a second tap into an answer, text ${late} ms late: the old answer is silent, the next is heard from its first word`, async () => {
     const r = rig();

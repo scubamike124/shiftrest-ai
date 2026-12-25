@@ -5,7 +5,14 @@ export { GRANTED, makeLoader, USER };
 const turn = () => new Promise((r) => setImmediate(r));
 
 /** A running runLiveCall whose seconds pass when the test says so. */
-export function makeStandIn({ seconds, limit = "minutes", fails = false, consent = true }) {
+export function makeStandIn({
+  seconds,
+  limit = "minutes",
+  fails = false,
+  consent = true,
+  saves = () => true,
+  expensive,
+}) {
   const { runLiveCall } = makeLoader(
     {},
     { console: { error() {} } },
@@ -14,7 +21,7 @@ export function makeStandIn({ seconds, limit = "minutes", fails = false, consent
   let tick = () => {};
   let wake = () => {};
   const queue = [];
-  const c = { sent: [], charged: [], closed: 0, gone: new AbortController() };
+  const c = { sent: [], booked: [], closed: 0, gone: new AbortController() };
   c.say = (e) => (queue.push(e), wake());
   const control = {
     created: { session: { id: "s" }, transport: { sdp: "v=0" } },
@@ -28,7 +35,7 @@ export function makeStandIn({ seconds, limit = "minutes", fails = false, consent
       }
     },
   };
-  let used = 0;
+  let reserved = Math.min(60, seconds);
   c.result = runLiveCall({
     control,
     firstSeconds: seconds,
@@ -37,14 +44,16 @@ export function makeStandIn({ seconds, limit = "minutes", fails = false, consent
     timeLeft: async () => {
       if (fails) throw new Error("down");
       return {
-        seconds: limit === "access" ? seconds - (now - 1_000_000) / 1000 : seconds - used,
+        seconds: limit === "access" ? seconds - (now - 1_000_000) / 1000 : seconds - reserved,
         limit,
       };
     },
-    charge: async (s) => {
-      used += s;
-      c.charged.push(s);
+    book: async (total, over) => {
+      if (!saves(total, over)) throw new Error("not saved");
+      reserved = total;
+      c.booked.push([Math.round(total), over]);
     },
+    tooExpensive: expensive,
     consent: async () => consent,
     now: () => now,
     setInterval: (fn) => ((tick = fn), 1),
@@ -60,10 +69,19 @@ export function makeStandIn({ seconds, limit = "minutes", fails = false, consent
 }
 
 /** `access` is the answer of public.app_access (an Error: it cannot be read), `rows` is ai_log. */
-export function fakeDb({ access, rows = [], rowsFail = false, consent = GRANTED } = {}) {
+export function fakeDb({
+  access,
+  rows = [],
+  rowsFail = false,
+  consent = GRANTED,
+  slow = 0,
+  saves = () => true,
+} = {}) {
   const inserted = [];
+  const wait = () => (slow ? new Promise((r) => setTimeout(r, slow)) : null);
   return {
     inserted,
+    rows,
     async rpc(name) {
       if (name === "app_access")
         return access instanceof Error
@@ -74,22 +92,37 @@ export function fakeDb({ access, rows = [], rowsFail = false, consent = GRANTED 
     },
     from(table) {
       const filters = [];
+      let change = null;
       const q = new Proxy(
         {},
         {
           get(_t, k) {
             if (k === "insert")
-              return async (r) => (inserted.push({ table, ...r }), { error: null });
+              return async (r) => {
+                await wait();
+                const row = { created_at: new Date().toISOString(), ...r };
+                inserted.push({ table, ...r });
+                if (table === "ai_log") rows.push(row);
+                return { error: null };
+              };
+            if (k === "update") return (r) => ((change = r), q);
             if (k === "maybeSingle" || k === "single")
               return async () => ({
                 data: table === "user_prefs" ? { consent_json: consent } : null,
                 error: null,
               });
             if (k === "then") {
-              const data = table === "ai_log" ? rows.filter((r) => filters.every((f) => f(r))) : [];
-              const out =
-                rowsFail && table === "ai_log" ? { data: null, error: {} } : { data, error: null };
-              return (res, rej) => Promise.resolve(out).then(res, rej);
+              const run = async () => {
+                await wait();
+                if (rowsFail && table === "ai_log") return { data: null, error: {} };
+                const hit =
+                  table === "ai_log" ? rows.filter((r) => filters.every((f) => f(r))) : [];
+                if (!change) return { data: hit.map((r) => ({ ...r })), error: null };
+                if (!saves(change)) return { data: null, error: { message: "down" } };
+                hit.forEach((r) => Object.assign(r, change));
+                return { data: hit, error: null };
+              };
+              return (res, rej) => run().then(res, rej);
             }
             if (k === "eq") return (c, v) => (filters.push((r) => r[c] === v), q);
             if (k === "gt") return (c, v) => (filters.push((r) => r[c] > v), q);
@@ -107,10 +140,13 @@ export async function startCall({
   env = { OPENAI_API_KEY: "example", LOVABLE_API_KEY: "example" },
   messages = [],
   now,
+  admin = null,
+  events = [],
+  hold = false,
   ...db
 }) {
   const engine = [];
-  const admin = fakeDb(db);
+  admin ??= fakeDb(db);
   class Clock extends Date {
     constructor(...a) {
       super(...(a.length ? a : [now ?? Date.now()]));
@@ -131,11 +167,16 @@ export async function startCall({
         REALTIME_MODEL: "stand-in",
         connectRealtime: async (o) => {
           engine.push(o);
+          let stop;
+          const over = new Promise((r) => (stop = r));
           return {
             created: { session: { id: "s" }, transport: { sdp: "v=0" } },
             send: async () => {},
-            close: async () => {},
-            async *[Symbol.asyncIterator]() {},
+            close: async () => stop(),
+            async *[Symbol.asyncIterator]() {
+              yield* events;
+              if (hold) await over;
+            },
           };
         },
       },

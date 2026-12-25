@@ -286,6 +286,9 @@ export class LiveClient {
       return;
     }
     if (this.replyStarted) return;
+    // Nobody has spoken since the tap, so this still belongs to the answer that was interrupted,
+    // however late it comes. Taking it for a new one would make that answer audible again.
+    if (this.old) return;
     if (Date.now() < this.oldTextUntil && !this.userText) return;
     if (!this.early) this.earlyAt = Date.now();
     this.early += d;
@@ -497,6 +500,7 @@ function gathered(pc: RTCPeerConnection): Promise<void> {
 /** What the server refused, in its own words where those are written for the customer. */
 function refusalLine(status: number, b: { code?: string; error?: string }): string | null {
   if (b.code === "crisis") return null;
+  if (b.code === "live_voice_busy") return b.error ?? VOICE_LINES.refused ?? null;
   if (b.code === "voice_minutes") return b.error ?? VOICE_LINES.minutes ?? null;
   if (b.code === "premium_required") return b.error ?? VOICE_LINES.access ?? null;
   if (status === 429) return "Please wait a moment before you talk again.";
