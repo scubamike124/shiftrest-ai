@@ -1490,7 +1490,10 @@ function CompanionPage() {
       voiceTiming.markAiRequest(undefined, fromForm);
       // A reply that never starts, or stalls part-way, must not keep the page "thinking" for
       // good: AI_IDLE_TIMEOUT_MS without a new piece aborts the request (same controller as Stop).
-      aiDeadline = startDeadline(AI_IDLE_TIMEOUT_MS, { controller: ac });
+      // Armed only when AI permission is already granted: otherwise aiFetch() opens the permission
+      // dialog first, and the time the user spends reading it is not a stalled reply.
+      if (getAIConsentState().status === "granted")
+        aiDeadline = startDeadline(AI_IDLE_TIMEOUT_MS, { controller: ac });
       const resp = await aiFetch("/api/ai", {
         method: "POST",
         headers: {

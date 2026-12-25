@@ -121,6 +121,21 @@ describe("request deadline", () => {
     expect(page).toMatch(/startDeadline\(AI_IDLE_TIMEOUT_MS, \{ controller: ac \}\)/);
     expect(page).toMatch(/aiDeadline\?\.touch\(\)/);
   });
+
+  test("the reply limit is armed only when AI permission is already granted, never while its dialog is open", () => {
+    // aiFetch() opens the AI-permission dialog first when permission is missing and waits for the
+    // answer. A countdown started before that had run out by the time a careful reader tapped
+    // "Allow": the request was refused before it was sent and the page said the connection dropped.
+    const c = clock();
+    const ac = new AbortController();
+    const armedTooEarly = startDeadline(AI_IDLE_TIMEOUT_MS, { controller: ac, ...c });
+    c.advance(AI_IDLE_TIMEOUT_MS + 3000); // the user reads the dialog
+    expect(armedTooEarly.signal.aborted).toBe(true); // a request that starts now is refused at once
+    const page = readFileSync(new URL("../src/routes/companion.tsx", import.meta.url), "utf8");
+    expect(page).toMatch(
+      /if \(getAIConsentState\(\)\.status === "granted"\)\s+aiDeadline = startDeadline\(AI_IDLE_TIMEOUT_MS, \{ controller: ac \}\);/,
+    );
+  });
 });
 
 const BLOCK_MS = (4096 / 48000) * 1000;
