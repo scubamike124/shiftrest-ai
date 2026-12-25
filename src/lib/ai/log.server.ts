@@ -5,7 +5,7 @@
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, dailyLimitBody } from "./refusal";
-import { loadNextFree } from "./allowance.server";
+import { appUsesFreeAllowance, checkFreeAllowance, loadNextFree } from "./allowance.server";
 
 type LogRow = {
   reservation_id?: string;
@@ -255,20 +255,45 @@ export async function recordAIUsage(
   }
 }
 
+async function freeAllowanceGate(
+  admin: SupabaseClient,
+  userId: string,
+  units: number,
+): Promise<"ok" | "exhausted" | "unavailable"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("free allowance timeout")), BUDGET_RPC_TIMEOUT_MS);
+    });
+    return await Promise.race([checkFreeAllowance(admin, userId, units), timeout]);
+  } catch (e) {
+    console.error("free allowance check failed", e);
+    return "unavailable";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Route gate. Returns a refusal Response (429 `daily_limit` over cap, 503
  * `ai_budget_unavailable` retryable when the cap cannot be verified) or null
  * when the request may proceed. Run it AFTER consent and rate limit. Pass
  * `admin` if the route already has one. Clients tell the refusals apart by
- * `code` (src/lib/ai/refusal.ts), never by the status alone.
+ * `code` (src/lib/ai/refusal.ts), never by the status alone. Pass the request's
+ * `headers`: requests from the iPhone app get the free allowance (see
+ * appUsesFreeAllowance). A failed look-up there is "unavailable", never "ok".
  */
 export async function requireAIBudget(
   userId: string,
   admin?: SupabaseClient | null,
   hold?: BudgetHold,
+  headers?: Headers | null,
 ): Promise<Response | null> {
   const client = admin ?? serviceClient();
-  const budget = client ? await checkAIBudget(client, userId, hold) : "unavailable";
+  let budget: "ok" | "exhausted" | "unavailable" = client ? "ok" : "unavailable";
+  if (client && appUsesFreeAllowance(headers))
+    budget = await freeAllowanceGate(client, userId, hold?.units ?? 1);
+  if (client && budget === "ok") budget = await checkAIBudget(client, userId, hold);
   if (budget === "ok") return null;
   const json = (status: number, body: Record<string, unknown>, extra?: Record<string, string>) =>
     new Response(JSON.stringify(body), {

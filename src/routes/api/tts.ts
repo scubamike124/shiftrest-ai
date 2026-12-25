@@ -198,7 +198,7 @@ export const Route = createFileRoute("/api/tts")({
           const { requireAIBudget, recordAIUsage, estimateTtsTokens } =
             await import("@/lib/ai/log.server");
           hold = { units: estimateTtsTokens(input.length) };
-          const overBudget = await requireAIBudget(auth.userId, undefined, hold);
+          const overBudget = await requireAIBudget(auth.userId, undefined, hold, request.headers);
           if (overBudget) return overBudget;
 
           const profile = await profilePromise;

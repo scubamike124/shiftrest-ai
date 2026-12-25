@@ -384,7 +384,7 @@ export const Route = createFileRoute("/api/ai")({
           units: body.intent === "coach" ? AI_COACH_HOLD_UNITS : AI_CARD_HOLD_UNITS,
         };
         let streaming = false;
-        const budgetRefusal = await requireAIBudget(userId, admin, hold);
+        const budgetRefusal = await requireAIBudget(userId, admin, hold, request.headers);
         if (budgetRefusal) return budgetRefusal;
 
         try {

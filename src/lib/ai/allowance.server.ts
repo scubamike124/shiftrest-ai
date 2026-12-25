@@ -5,6 +5,7 @@
 // for the number to show. It never writes, reserves, releases or charges.
 // All reads are for ONE user id that the caller took from the verified session.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isNativeAppRequest } from "@/lib/native-request";
 import {
   AI_ALLOWANCE_WINDOW_HOURS,
   computeAllowance,
@@ -38,10 +39,50 @@ async function readLogRows(admin: Admin, userId: string, now: Date): Promise<Usa
   return (res.data ?? []) as unknown as UsageRow[];
 }
 
+/**
+ * The iPhone app sells nothing while App Store purchases are off, so inside it
+ * every customer has the same free allowance, including people who subscribed on
+ * the website (Guideline 3.1.3(b): a web subscription may unlock features in the
+ * app only when the app also sells it). Tester and admin roles are not affected.
+ */
+export function appUsesFreeAllowance(
+  headers: Headers | null | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return isNativeAppRequest(headers) && (env ?? process.env).IAP_ENABLED !== "true";
+}
+
+/**
+ * May this request from the free app start? Only a website subscriber needs the
+ * extra look: for everyone else the database applies the same cap by itself.
+ */
+export async function checkFreeAllowance(
+  admin: Admin,
+  userId: string,
+  units: number,
+): Promise<"ok" | "exhausted" | "unavailable"> {
+  const [live, sandbox] = await Promise.all([
+    admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "live" }),
+    admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "sandbox" }),
+  ]);
+  if (live.data === false && sandbox.data === false) return "ok";
+  const now = new Date();
+  const free = await loadAllowance(admin, userId, now, { free: true });
+  if (free.unlimited || (free.remaining ?? 0) >= Math.max(1, units)) return "ok";
+  // As in the database: a temporary hold is not proof of settled exhaustion.
+  const holds = await admin
+    .from("ai_reservations")
+    .select("units")
+    .eq("user_id", userId)
+    .gt("expires_at", now.toISOString());
+  return holds.error || (holds.data ?? []).length > 0 ? "unavailable" : "exhausted";
+}
+
 export async function loadAllowance(
   admin: Admin,
   userId: string,
   now: Date | number = new Date(),
+  opts: { free?: boolean } = {},
 ): Promise<AllowanceSnapshot> {
   const at = typeof now === "number" ? new Date(now) : now;
   const [adminRole, testerRole, live, sandbox] = await Promise.all([
@@ -75,12 +116,25 @@ export async function loadAllowance(
     !remaining.error && typeof remaining.data === "number" && remaining.data < UNLIMITED_SENTINEL
       ? remaining.data
       : null;
+  const subscribed = live.data === true || sandbox.data === true;
+  if (opts.free && (subscribed || !subscriptionKnown)) {
+    // ai_remaining answers for the website's cap; count against the free one instead.
+    if (holds.error) throw new Error("allowance_unavailable");
+    return computeAllowance({
+      now: at,
+      role: null,
+      subscribed: false,
+      prefCap: (prefs.data as { ai_daily_token_cap?: number } | null)?.ai_daily_token_cap ?? null,
+      rows,
+      holdUnits,
+    });
+  }
   if (!subscriptionKnown && serverRemaining === null) throw new Error("allowance_unavailable");
   const settled = counted(rows, at).reduce((n, c) => n + c.units, 0);
   return computeAllowance({
     now: at,
     role: null,
-    subscribed: live.data === true || sandbox.data === true,
+    subscribed,
     capOverride: subscriptionKnown ? undefined : (serverRemaining as number) + settled + holdUnits,
     prefCap: (prefs.data as { ai_daily_token_cap?: number } | null)?.ai_daily_token_cap ?? null,
     rows,

@@ -143,7 +143,7 @@ export const Route = createFileRoute("/api/tts-elevenlabs")({
           const { requireAIBudget, recordAIUsage, estimateElevenLabsTokens } =
             await import("@/lib/ai/log.server");
           hold = { units: estimateElevenLabsTokens(input.length) };
-          const overBudget = await requireAIBudget(auth.userId, undefined, hold);
+          const overBudget = await requireAIBudget(auth.userId, undefined, hold, request.headers);
           if (overBudget) return overBudget;
 
           console.log(

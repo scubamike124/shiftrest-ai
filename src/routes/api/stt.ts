@@ -72,7 +72,7 @@ export const Route = createFileRoute("/api/stt")({
           await import("@/lib/ai/log.server");
         const hold: BudgetHold = { units: estimateSttTokens(file.size) };
         try {
-          const overBudget = await requireAIBudget(authed.userId, undefined, hold);
+          const overBudget = await requireAIBudget(authed.userId, undefined, hold, request.headers);
           if (overBudget) return overBudget;
 
           const prepared = Date.now();
