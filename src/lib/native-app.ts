@@ -20,7 +20,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { NATIVE_APP_UA_TOKEN } from "./native-request";
 
-export { NATIVE_APP_HEADER, NATIVE_APP_UA_TOKEN, isNativeAppRequest } from "./native-request";
+export {
+  NATIVE_APP_HEADER,
+  NATIVE_APP_UA_TOKEN,
+  isNativeAppRequest,
+  isWebsiteOnlyPath,
+} from "./native-request";
 
 export const NATIVE_PURCHASE_UNAVAILABLE = "Subscriptions aren't available in the app yet.";
 
@@ -39,24 +44,6 @@ export function isNativeApp(): boolean {
   } catch {
     return false;
   }
-}
-
-/** Website-only pages. The app opens on sign-in (or Home when signed in) and
- *  never shows the marketing pages, the offer to sell the business or the
- *  website's plans and prices. */
-const WEBSITE_ONLY_PATHS: ReadonlySet<string> = new Set([
-  "/",
-  "/features",
-  "/for-sale",
-  "/legal/subscription",
-]);
-
-/** The plan pages: website-only too, until the app sells through the App Store. */
-const PLAN_PATHS: ReadonlySet<string> = new Set(["/pricing", "/paywall"]);
-
-export function isWebsiteOnlyPath(pathname: string, appSells = false): boolean {
-  const path = pathname.replace(/(.)\/+$/, "$1");
-  return WEBSITE_ONLY_PATHS.has(path) || (!appSells && PLAN_PATHS.has(path));
 }
 
 // No subscription: whether this page runs inside the app shell never changes.

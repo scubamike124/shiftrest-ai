@@ -2,6 +2,7 @@ import { createStart, createMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
 import { referrerPolicyFor } from "@/lib/auth/url-privacy";
+import { appPageRedirect } from "@/lib/native-request";
 // Use hardened attacher; the auto-generated one is single-shot and races
 // session hydration on iOS Safari (see auth-attacher.custom.ts).
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher.custom";
@@ -162,7 +163,23 @@ const securityHeadersMiddleware = createMiddleware().server(async ({ next, reque
   return result;
 });
 
+// The iPhone app never receives a website-only page. Not cached: the same address
+// serves the page to browsers.
+const appPageMiddleware = createMiddleware().server(async ({ next, request }) => {
+  const to = appPageRedirect(request);
+  if (!to) return next();
+  return new Response(null, {
+    status: 302,
+    headers: { location: to, "cache-control": "private, no-store", vary: "user-agent" },
+  });
+});
+
 export const startInstance = createStart(() => ({
   functionMiddleware: [attachSupabaseAuth],
-  requestMiddleware: [errorMiddleware, cspMiddleware, securityHeadersMiddleware],
+  requestMiddleware: [
+    errorMiddleware,
+    cspMiddleware,
+    securityHeadersMiddleware,
+    appPageMiddleware,
+  ],
 }));

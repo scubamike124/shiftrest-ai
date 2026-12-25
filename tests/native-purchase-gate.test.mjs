@@ -134,7 +134,7 @@ test('every link or redirect to /paywall or /pricing in the app UI is gated', ()
     'src/routes/index.tsx', 'src/routes/companion.tsx', 'src/routes/coach.tsx', 'src/routes/pilot.tsx', 'src/routes/profile.tsx',
     'src/components/site/AppSidebar.tsx', 'src/components/site/SiteHeader.tsx', 'src/components/site/SiteFooter.tsx',
     // The list of pages the free app never shows (they lead Home).
-    'src/lib/native-app.ts',
+    'src/lib/native-request.ts',
     // The shared AI-refusal toast: its Upgrade action is gated on isNativeApp() (asserted above).
     'src/lib/ai/refusal-client.ts',
     // The App Store paywall itself: its only reference is the sign-in return path back to /paywall.
