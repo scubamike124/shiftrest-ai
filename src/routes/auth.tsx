@@ -158,8 +158,8 @@ function AuthPage() {
     };
   }, []);
 
-  // Google never in the app shell (embedded web views are refused); Apple
-  // wherever it can complete. See src/lib/auth/oauth-providers.ts.
+  // Neither in the app shell: email and password only there. See
+  // src/lib/auth/oauth-providers.ts.
   const providers = visibleOAuthProviders({
     native: inNativeApp,
     nativeWebOAuth,

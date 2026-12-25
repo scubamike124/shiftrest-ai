@@ -10,9 +10,11 @@ const nav = [
 ];
 
 export function SiteHeader({ signedIn }: { signedIn: boolean }) {
-  // No "Pricing" link inside the iPhone app.
+  // No "Pricing" or "Features" link inside the iPhone app.
   const inNativeApp = useIsNativeApp();
-  const links = inNativeApp ? nav.filter((n) => n.to !== "/pricing") : nav;
+  const links = inNativeApp
+    ? nav.filter((n) => n.to !== "/pricing" && n.to !== "/features")
+    : nav;
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });

@@ -4,7 +4,7 @@ import { LEGAL_DOCS } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
 export function SiteFooter() {
-  // No "Pricing" link inside the iPhone app.
+  // No "Pricing", "Features" or "For sale" link inside the iPhone app.
   const inNativeApp = useIsNativeApp();
   const legalLinks = LEGAL_DOCS.map((d) => ({ to: d.path, label: d.title }));
 
@@ -29,7 +29,7 @@ export function SiteFooter() {
         <FooterCol
           title="Product"
           links={[
-            { to: "/features", label: "Features" },
+            ...(inNativeApp ? [] : [{ to: "/features", label: "Features" }]),
             ...(inNativeApp ? [] : [{ to: "/pricing", label: "Pricing" }]),
             { to: "/science", label: "The Science" },
             { to: "/dashboard", label: "Dashboard" },
@@ -51,10 +51,14 @@ export function SiteFooter() {
         <div className="mx-auto flex w-full max-w-7xl flex-col items-start justify-between gap-3 px-5 py-6 text-xs text-muted-foreground lg:flex-row lg:items-center lg:px-10">
           <p>© {new Date().getFullYear()} RestPilot AI. All rights reserved.</p>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 opacity-70">
-            <Link to="/for-sale" className="underline hover:text-foreground">
-              For sale
-            </Link>
-            <span className="hidden sm:inline">·</span>
+            {!inNativeApp && (
+              <>
+                <Link to="/for-sale" className="underline hover:text-foreground">
+                  For sale
+                </Link>
+                <span className="hidden sm:inline">·</span>
+              </>
+            )}
             <span className="hidden sm:inline">
               Designed for humans who work nights. See our{" "}
               <Link to="/legal" className="underline hover:text-foreground">

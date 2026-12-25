@@ -41,6 +41,14 @@ export function isNativeApp(): boolean {
   }
 }
 
+/** Website-only pages. The app opens on sign-in (or Home when signed in) and
+ *  never shows the marketing pages or the offer to sell the business. */
+const WEBSITE_ONLY_PATHS: ReadonlySet<string> = new Set(["/", "/features", "/for-sale"]);
+
+export function isWebsiteOnlyPath(pathname: string): boolean {
+  return WEBSITE_ONLY_PATHS.has(pathname.replace(/(.)\/+$/, "$1"));
+}
+
 // No subscription: whether this page runs inside the app shell never changes.
 const noopSubscribe = () => () => {};
 

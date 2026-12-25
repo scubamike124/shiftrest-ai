@@ -35,6 +35,7 @@ import { useSession } from "@/hooks/use-session";
 import { StoreEntitlementResync } from "@/components/subscription/StoreEntitlementResync";
 import { NativeAppBridge } from "../components/native/NativeAppBridge";
 import { installAppUrlListener } from "@/lib/native/app-return";
+import { isWebsiteOnlyPath, useIsNativeApp } from "@/lib/native-app";
 import { supabase } from "@/integrations/supabase/client";
 import { installOfflineCacheGuard } from "@/lib/offline/cache-guard";
 import { getCachedUserIdSync } from "@/lib/offline/cache";
@@ -228,6 +229,13 @@ function RootComponent() {
     }
   }, [signedIn, pathname, navigate]);
 
+  // The iPhone app has no marketing pages: it opens on Home, whose guard sends
+  // signed-out people to the sign-in screen (App Review 4.2).
+  const websiteOnlyInApp = useIsNativeApp() && isWebsiteOnlyPath(pathname);
+  useEffect(() => {
+    if (websiteOnlyInApp) navigate({ to: "/dashboard", replace: true });
+  }, [websiteOnlyInApp, navigate]);
+
   // Cross-tab session sync: if another tab verifies / signs in / signs out,
   // the Supabase SDK writes the new session to localStorage under a
   // sb-<project>-auth-token key. We invalidate the trial/billing cache so
@@ -253,7 +261,7 @@ function RootComponent() {
           scroll under it instead of under the clock. */}
       <div aria-hidden="true" data-status-bar-scrim className="status-bar-scrim" />
       {signedIn && <StoreEntitlementResync />}
-      {surface === "marketing" && (
+      {surface === "marketing" && !websiteOnlyInApp && (
         <div className="flex min-h-dvh w-full flex-col overflow-x-clip">
           <SiteHeader signedIn={signedIn} />
           <main className="flex-1">
@@ -263,7 +271,7 @@ function RootComponent() {
         </div>
       )}
 
-      {surface === "app" && (
+      {surface === "app" && !websiteOnlyInApp && (
         <div className="flex min-h-dvh w-full overflow-x-clip">
           <AppSidebar />
           <div className="flex min-h-dvh min-w-0 flex-1 flex-col overflow-x-clip pt-[env(safe-area-inset-top)] pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0">

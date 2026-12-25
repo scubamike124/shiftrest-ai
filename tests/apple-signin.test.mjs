@@ -37,7 +37,7 @@ test("website: Apple next to Google once the backend has Apple enabled", () => {
   );
 });
 
-test("app shell: never Google; Apple only in a shell that keeps OAuth in the web view", () => {
+test("app shell: neither Google nor Apple, so 4.8 does not apply; email and password only", () => {
   const p = loadProviders();
   for (const appleConfigured of [true, false, null]) {
     const old = p.visibleOAuthProviders({ native: true, nativeWebOAuth: false, appleConfigured });
@@ -46,11 +46,11 @@ test("app shell: never Google; Apple only in a shell that keeps OAuth in the web
   }
   assert.deepEqual(
     { ...p.visibleOAuthProviders({ native: true, nativeWebOAuth: true, appleConfigured: true }) },
-    { apple: true, google: false },
+    { apple: false, google: false },
+    "off in the app: unproven on an iPhone, and the Apple token cannot be revoked on account deletion",
   );
+  assert.equal(p.NATIVE_APPLE_SIGNIN_ENABLED, false);
   assert.equal(p.visibleOAuthProviders({ native: true, nativeWebOAuth: true, appleConfigured: false }).apple, false);
-  // So in every app shell either no third-party login is offered (4.8 does not
-  // apply), or Sign in with Apple is.
 });
 
 test("the shell capability is read from its User-Agent token only", () => {

@@ -93,7 +93,7 @@ test('trial and price calls to action are website-only on /, /science and /featu
 test('navigation: no Pricing entries in the app; Upgrade only once App Store purchases are set up', () => {
   assert.match(read('src/components/site/AppSidebar.tsx'), /footerNav\s*(\/\/[^\n]*\s*)?\.filter\(\(n\) => !\(inNativeApp && n\.to === "\/paywall" && !iapAvailable\(\)\)\)/);
   const header = read('src/components/site/SiteHeader.tsx');
-  assert.match(header, /const links = inNativeApp \? nav\.filter\(\(n\) => n\.to !== "\/pricing"\) : nav;/);
+  assert.match(header, /const links = inNativeApp\s*\? nav\.filter\(\(n\) => n\.to !== "\/pricing" && n\.to !== "\/features"\)\s*: nav;/);
   assert.equal((header.match(/\{nav\.map/g) ?? []).length, 0, 'both header menus use the filtered list');
   assert.match(read('src/components/site/SiteFooter.tsx'), /\.\.\.\(inNativeApp \? \[\] : \[\{ to: "\/pricing", label: "Pricing" \}\]\)/);
 });

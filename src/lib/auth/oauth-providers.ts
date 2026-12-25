@@ -12,16 +12,20 @@
 //   - Google: never. Google refuses OAuth in embedded web views
 //     (`disallowed_useragent`), and the shell sends other hosts to Safari, so
 //     the session would never come back to the app.
-//   - Apple:  only in a shell build that keeps the Apple sign-in pages inside
-//     the web view (`server.allowNavigation` for oauth.lovable.app,
-//     appleid.apple.com and idmsa.apple.com, which Apple uses for two-factor
-//     and account recovery). Such a build adds NATIVE_WEB_OAUTH_UA_TOKEN to its
-//     User-Agent. Older builds open those pages in Safari, where the session
-//     would be lost, so they get email and password only. With neither
-//     third-party button in the app, 4.8 does not apply there.
+//   - Apple:  not offered (NATIVE_APPLE_SIGNIN_ENABLED). It has never been
+//     proven on an iPhone, and Apple's token cannot be revoked when an account
+//     is deleted, because the sign-in belongs to Lovable's managed Apple
+//     client. With email and password only, 4.8 does not apply there. When it
+//     is switched on, it still needs a shell build that keeps the Apple pages
+//     inside the web view (`server.allowNavigation` for oauth.lovable.app,
+//     appleid.apple.com and idmsa.apple.com); such a build adds
+//     NATIVE_WEB_OAUTH_UA_TOKEN to its User-Agent.
 
 /** Kill switch. Set to false to hide Sign in with Apple everywhere. */
 export const APPLE_SIGNIN_ENABLED = true;
+
+/** Sign in with Apple inside the iPhone app. Off for the first App Store version. */
+export const NATIVE_APPLE_SIGNIN_ENABLED = false;
 
 /** Added to the User-Agent by app shells that keep OAuth inside the web view. */
 export const NATIVE_WEB_OAUTH_UA_TOKEN = "RestPilotWebOAuth/1";
@@ -37,7 +41,9 @@ export type OAuthContext = {
 
 export function visibleOAuthProviders(ctx: OAuthContext): { apple: boolean; google: boolean } {
   const apple =
-    APPLE_SIGNIN_ENABLED && ctx.appleConfigured === true && (!ctx.native || ctx.nativeWebOAuth);
+    APPLE_SIGNIN_ENABLED &&
+    ctx.appleConfigured === true &&
+    (!ctx.native || (NATIVE_APPLE_SIGNIN_ENABLED && ctx.nativeWebOAuth));
   const google = !ctx.native;
   return { apple, google };
 }
