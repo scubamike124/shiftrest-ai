@@ -16,7 +16,8 @@ const at = (src, needle, from = 0) => {
 
 test("companion: STT and AI marks sit around the real calls, in order", () => {
   const sttStart = at(companion, 'markVoice("stt_request_start")');
-  const sttFetch = at(companion, 'aiFetch("/api/stt"', sttStart);
+  at(companion, 'aiFetch("/api/stt"', at(companion, "function requestTranscript("));
+  const sttFetch = at(companion, "requestTranscript(blob as Blob", sttStart);
   const sttResp = at(companion, 'markVoice("stt_response")', sttFetch);
   const aiMark = at(companion, "voiceTiming.markAiRequest(", sttResp);
   const aiFetch = at(companion, 'aiFetch("/api/ai"', aiMark);
@@ -44,7 +45,7 @@ test("recorder: uses the adaptive endpointer, trims silence, marks speech end an
 test("companion keeps 2.2 s as the upper bound and the 15 s / 10 s limits", () => {
   assert.match(
     companion,
-    /useMicRecorder\(\{ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true \}\)/,
+    /useMicRecorder\(\{\s*silenceMs: 2200,\s*maxMs: 15_000,\s*noSpeechMs: 10_000,\s*timing: true,/,
   );
 });
 

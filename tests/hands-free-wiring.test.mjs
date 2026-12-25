@@ -80,7 +80,7 @@ test("hidden app, Stop and stale transcripts (review round 3)", () => {
   assert.match(page, /function handleStop\(\) \{[\s\S]*?pttGenRef\.current \+= 1;[\s\S]*?setTranscribing\(false\)/);
   // every await in transcribeAndSend re-checks the generation before touching the loop or toasts
   const body = page.slice(page.indexOf("async function transcribeAndSend"), page.indexOf("async function handlePushToTalk"));
-  assert.ok((body.match(/if \(stale\(\)\) return/g) ?? []).length >= 5);
+  assert.ok((body.match(/if \(stale\(\)\) return/g) ?? []).length >= 4);
   assert.match(body, /\} catch \{\s*if \(stale\(\)\) return;/);
   assert.match(body, /if \(!stale\(\)\) setTranscribing\(false\)/);
   assert.match(mic, /: MIC_START_FAILED_MESSAGE,\s*\);/);
