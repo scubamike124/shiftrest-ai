@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Mic,
@@ -153,6 +153,12 @@ import {
   withoutCrisisTurns,
 } from "@/lib/safety/crisis-cues";
 import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
+import { useKnownRole } from "@/hooks/use-ai-allowance";
+import { hasLiveVoice } from "@/lib/live/live-access.functions";
+
+const LiveCompanion = lazy(() =>
+  import("@/components/companion/LiveCompanion").then((m) => ({ default: m.LiveCompanion })),
+);
 
 /**
  * Toasts that tell the user to tap the mic. The default toast position (bottom, above the
@@ -205,7 +211,7 @@ export const Route = createFileRoute("/companion")({
       },
     ],
   }),
-  component: CompanionPage,
+  component: Companion,
 });
 
 type Msg = {
@@ -238,6 +244,31 @@ function timeGreeting(name: string): { hi: string; sub: string } {
           ? "Want me to help you wind down?"
           : "Want something quiet to help you sleep?";
   return { hi, sub };
+}
+
+/**
+ * Everybody has CompanionPage. An account whose AI allowance (read by that page as always) carries the
+ * tester or admin role asks the server for the live voice under test; for anybody else nothing differs,
+ * not even a request.
+ */
+function Companion() {
+  const user = useSession().session?.user?.id ?? null;
+  const role = useKnownRole();
+  const [tester, setTester] = useState<string | null>(null);
+  useEffect(() => {
+    if (!user || !role || tester === user) return;
+    void hasLiveVoice()
+      .then((yes) => {
+        if (yes) setTester(user);
+      })
+      .catch(() => undefined);
+  }, [user, role, tester]);
+  if (!user || tester !== user) return <CompanionPage />;
+  return (
+    <Suspense fallback={null}>
+      <LiveCompanion />
+    </Suspense>
+  );
 }
 
 function CompanionPage() {

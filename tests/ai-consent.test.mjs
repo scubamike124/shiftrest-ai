@@ -794,7 +794,7 @@ test("every route/server function that can call a paid provider awaits requireAI
   assert.deepEqual(noUsage, [], "provider-calling code that never records usage");
 });
 
-test("live voice: only the voice check can start a call, and its dollar limit is checked first", () => {
+test("live voice: only the voice check and the testers' Companion start a call, each after the dollar limit", () => {
   const files = [...walk("src/routes"), ...walk("src/lib")];
   const uses = (re) => files.filter((f) => re.test(stripComments(read(f))));
   assert.deepEqual(uses(/connectRealtime\(|connectLive\(/).sort(), [
@@ -803,11 +803,20 @@ test("live voice: only the voice check can start a call, and its dollar limit is
   ]);
   assert.deepEqual(uses(/connectEngine\(/).sort(), [
     "src/lib/live/engines.server.ts",
+    "src/lib/live/start-call.server.ts",
     "src/lib/live/voice-check.server.ts",
   ]);
   const src = stripComments(read("src/lib/live/voice-check.server.ts"));
   const refuse = src.indexOf("if (spent > BUDGET_USD)");
   assert.ok(refuse > 0 && refuse < src.indexOf("connectEngine(engine"));
+  const call = stripComments(read("src/lib/live/start-call.server.ts"));
+  const at = [
+    "await requireAIConsent(userId)",
+    "openVoiceCall(",
+    'if (typeof opened === "string")',
+    "connectEngine(opts.engine",
+  ].map((m) => call.indexOf(m, call.indexOf("export async function startLiveCall")));
+  assert.ok(at.every((i, n) => i > (at[n - 1] ?? 0)), `permission and the books first: ${at}`);
 });
 
 test("the scan ignores comments (a commented-out gate does not count)", () => {

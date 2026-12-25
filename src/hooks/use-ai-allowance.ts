@@ -20,6 +20,14 @@ export function peekAllowanceSnapshot(): AllowanceSnapshot | null {
   return v.status === "ready" ? v.snapshot : null;
 }
 
+/** "tester" or "admin" once the server's answer for the meter has said so. Asks nothing by itself. */
+export const useKnownRole = () =>
+  useSyncExternalStore(
+    store.subscribe,
+    () => store.getView().snapshot?.role ?? null,
+    () => null,
+  );
+
 const SERVER_VIEW: MeterView = { status: "checking", snapshot: null };
 
 export function useAIAllowance(userId: string | null, opts: { pollMs?: number } = {}): MeterView {

@@ -8,21 +8,24 @@
 
 export type LiveEngine = "gateway" | "direct";
 
-/**
- * Voice minutes: PROPOSED numbers, one each; the owner approves them. Separate from the AI
- * allowance: talking does not use up typed coaching.
- *   free     in the one 24-hour free access period of an account
- *   premium  in any 30 days
- */
-export const VOICE_MINUTES = { free: 10, premium: 30 } as const;
+/** Minutes in any 30 days for one tester. Not a customer's allowance: customers do not have this voice. */
+export const VOICE_MINUTES = { tester: 30 } as const;
 
 export const LIVE_LIMITS = {
-  /** Time is reserved and charged in blocks of this length while the call runs. */
+  /** With less than this left no call is started. */
+  SHORTEST_CALL_SECONDS: 15,
+  /** Time is booked in blocks of this length, each before it begins. */
   BLOCK_SECONDS: 60,
-  /** The next block is reserved this long before the current one ends. */
+  /** The next block is booked this long before the current one ends. */
   RESERVE_AHEAD_SECONDS: 10,
   /** A call that has not begun after this long is ended. */
   START_SECONDS: 20,
+  /** What one call may cost, by the provider's own count or the clock. */
+  MAX_CALL_USD: 0.25,
+  /** The most a minute of the "direct" engine can cost before its next report of tokens. */
+  DIRECT_BLOCK_USD: 0.12,
+  /** Ending a call can take the "gateway" engine this long, and it is billed until then. */
+  CLOSING_SECONDS: 15,
   /** Longest single call. */
   MAX_CALL_SECONDS: 15 * 60,
   /** Nobody has spoken for this long: the call ends (silence is billed by the "gateway" engine). */

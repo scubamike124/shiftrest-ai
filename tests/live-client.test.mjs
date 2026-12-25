@@ -3,9 +3,9 @@
 // audio element and clock are stand-ins, so this proves the logic, not an iPhone.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeLoader } from "./_ai-route-harness.mjs";
+import { makeLoader, read } from "./_ai-route-harness.mjs";
 
-function rig({ mic = "ok", answer = null, quiet = false } = {}) {
+function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
   let now = 0;
   let id = 0;
   const jobs = new Map();
@@ -30,7 +30,7 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
   };
   const mics = [];
   const log = [];
-  const out = { status: [], ends: [], turns: [], text: [], crisis: 0, aborted: false };
+  const out = { answers: [], status: [], ends: [], turns: [], text: [], crisis: 0, aborted: false };
   const track = () => {
     const h = {};
     const t = {
@@ -44,6 +44,7 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
   };
   const pcs = [];
   let level = 0;
+  let own = 0;
   let send;
   const { LiveClient } = makeLoader(
     {},
@@ -79,7 +80,10 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
       if (mic !== "ok") return Promise.reject(Object.assign(new Error(), { name: mic }));
       const t = track();
       mics.push(t);
-      return Promise.resolve({ getTracks: () => [t], getAudioTracks: () => [t] });
+      const granted = { getTracks: () => [t], getAudioTracks: () => [t] };
+      return micAfter
+        ? new Promise((r) => at(() => r(granted), micAfter))
+        : Promise.resolve(granted);
     },
     createPeer: () => {
       const h = {};
@@ -100,8 +104,12 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
         setLocalDescription: async () => {},
         localDescription: { sdp: "v=0 offer" },
         setRemoteDescription: async () => {},
+        // As in Chromium: no level for a muted sound.
         getStats: async () =>
-          new Map([["a", { type: "inbound-rtp", kind: "audio", audioLevel: level }]]),
+          new Map([
+            ["a", { type: "inbound-rtp", kind: "audio", audioLevel: audio.muted ? 0 : level }],
+            ["b", { type: "media-source", kind: "audio", audioLevel: own }],
+          ]),
         close: () => (pc.closed = true),
         state: (s) => ((pc.connectionState = s), h.connectionstatechange?.()),
         media: () => h.track?.({ streams: [{ remote: true }] }),
@@ -123,6 +131,7 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
     onStatus: (s) => out.status.push(s),
     onText: (who, d) => out.text.push([who, d]),
     onUserTurn: (t) => out.turns.push(t),
+    onAnswer: (a) => out.answers.push({ ...a }),
     onCrisis: () => out.crisis++,
     onEnd: (end, line) => out.ends.push([end, line]),
   });
@@ -137,6 +146,13 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
     pass,
     flush,
     loud: (v) => (level = v ? 0.2 : 0),
+    /** The user speaks for this long. */
+    async speak(ms) {
+      own = 0.1;
+      await pass(ms);
+      own = 0;
+      await pass(700);
+    },
     async server(e) {
       send(e);
       await flush();
@@ -188,7 +204,7 @@ test("tap to talk: the microphone closes when the answer begins, and a tap opens
   await r.open("tap");
   assert.equal(r.client.status, "listening");
   await r.server({ t: "text", who: "user", d: "Can I nap?" });
-  await r.server({ t: "text", who: "assistant", d: "Yes, " });
+  await r.server({ t: "text", who: "assistant", d: "Yes, you can: " });
   assert.equal(r.client.status, "speaking");
   assert.deepEqual(
     [r.mics[0].live, r.pcs[0].sending],
@@ -253,7 +269,7 @@ for (const mode of ["tap", "handsfree"])
           await r.client.tap();
           await r.flush();
         }
-        await r.pass(1500);
+        await r.speak(800);
         await r.server({ t: "text", who: "user", d: "Question?" });
         assert.equal(await answer(r, { late }), 0, `answer ${i + 1}`);
         if (mode === "tap")
@@ -265,35 +281,106 @@ for (const mode of ["tap", "handsfree"])
       assert.equal(r.out.ends.length, 0);
     });
 
+test("a short sound during the question is not an answer: the microphone stays open", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.pass(600);
+  r.loud(true);
+  await r.pass(350);
+  r.loud(false);
+  await r.pass(500);
+  assert.deepEqual([r.client.status, r.mics[0].live], ["listening", true]);
+});
+
+test('"mm-hm" during the question is not an answer, with or without its text; a short real answer is', async () => {
+  for (const [text, status] of [
+    ["Mm-hm.", "listening"],
+    ["Uh-huh", "listening"],
+    ["Okay, ", "listening"],
+    ["Yes.", "speaking"],
+  ]) {
+    const r = rig();
+    await r.open("tap");
+    await r.pass(600);
+    r.loud(true);
+    await r.server({ t: "text", who: "assistant", d: text });
+    await r.pass(300);
+    r.loud(false);
+    await r.pass(500);
+    assert.deepEqual([r.client.status, r.mics[0].live], [status, status === "listening"], text);
+  }
+});
+
+test("the old answer pauses for a second and the service ignores the cancel: the rest stays silent until the user speaks", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.server({ t: "text", who: "assistant", d: "A long answer" });
+  r.loud(true);
+  await r.pass(1000);
+  await r.client.tap();
+  await r.flush();
+  for (let i = 0; i < 4; i++) {
+    r.loud(false);
+    await r.pass(1000);
+    r.loud(true);
+    for (let t = 0; t < 1000; t += 100) {
+      await r.pass(100);
+      assert.equal(r.audio.muted, true, `part ${i + 1} of the old answer`);
+    }
+  }
+  assert.deepEqual([r.client.status, r.mics.at(-1).live], ["listening", true]);
+  await r.speak(900);
+  assert.equal(r.audio.muted, false, "ready for the next answer");
+});
+
+test("a service that ignores the cancel and sends more text after a long pause: the old answer stays silent", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.server({ t: "text", who: "assistant", d: "A long answer" });
+  r.loud(true);
+  await r.pass(1000);
+  await r.client.tap();
+  await r.flush();
+  r.loud(false);
+  await r.pass(3000);
+  await r.server({ t: "text", who: "assistant", d: " and here is the second half of it." });
+  r.loud(true);
+  await r.pass(1500);
+  assert.deepEqual([r.audio.muted, r.client.status, r.mics.at(-1).live], [true, "listening", true]);
+  r.loud(false);
+  await r.speak(900);
+  await r.server({ t: "text", who: "user", d: "New question?" });
+  assert.equal(await answer(r, { late: 500 }), 0, "the next answer is heard from its first word");
+});
+
 for (const late of [0, 500, 1500])
   test(`a second tap into an answer, text ${late} ms late: the old answer is silent, the next is heard from its first word`, async () => {
     const r = rig();
     await r.open("tap");
     await r.server({ t: "text", who: "user", d: "First question?" });
+    const old = { t: "text", who: "assistant", d: "A long answer" };
+    await r.pass(600);
     r.loud(true);
-    if (late === 0) await r.server({ t: "text", who: "assistant", d: "A long answer" });
-    await r.pass(400);
+    if (late === 0) await r.server(old);
+    await r.pass(500);
+    if (late === 500) await r.server(old);
+    await r.pass(500);
     assert.equal(r.client.status, "speaking", "also known from the sound alone");
     await r.client.tap();
     await r.flush();
     for (let t = 0; t < 700; t += 50) {
       assert.equal(r.audio.muted, true, "what is left of the old answer");
-      if (late && t === late - 400)
-        await r.server({ t: "text", who: "assistant", d: "A long answer" });
+      if (late === 1500 && t === 500) await r.server(old);
       await r.pass(50);
     }
     r.loud(false);
-    if (late === 1500) {
-      await r.pass(400);
-      await r.server({ t: "text", who: "assistant", d: "A long answer" });
-    }
     assert.equal(
       r.client.status,
       "listening",
       "late text of the old answer does not close the microphone",
     );
     assert.equal(r.mics.at(-1).live, true);
-    await r.pass(1500);
+    await r.speak(800);
     assert.equal(await answer(r, { late }), 0);
     await r.pass(1200);
     assert.equal(r.client.status, "waiting");
@@ -360,6 +447,7 @@ test("every way a call can end closes the microphone and the connection", async 
 test("a call that never connects ends after 15 seconds", async () => {
   const r = rig();
   void r.client.start("tap", {});
+  await r.flush();
   await r.pass(15_100);
   assert.equal(r.out.ends[0][0], "connect");
   closedAll(r);
@@ -380,14 +468,14 @@ test("the time runs out during an answer: the answer is finished, then the call 
   await r.server({ t: "text", who: "user", d: "Hello" });
   await r.server({ t: "text", who: "assistant", d: "A long answer" });
   r.loud(true);
-  await r.server({ t: "closing", reason: "access" });
+  await r.server({ t: "closing", reason: "budget" });
   await r.pass(3000);
   assert.equal(r.out.ends.length, 0);
   assert.equal(r.audio.paused, false);
   assert.equal(r.mics[0].live, false, "but the user is not listened to any more");
   r.loud(false);
   await r.pass(3000);
-  assert.equal(r.out.ends[0][0], "access");
+  assert.equal(r.out.ends[0][0], "budget");
   closedAll(r);
 });
 
@@ -406,28 +494,130 @@ test("crisis: the answer falls silent, the page shows its own help, no sentence 
 test("voice replies off or quiet hours: the answer is shown, not heard", async () => {
   const r = rig({ quiet: true });
   await r.open("tap");
-  await r.server({ t: "text", who: "assistant", d: "Hello" });
+  await r.server({ t: "text", who: "assistant", d: "Good evening." });
+  assert.equal(r.client.status, "speaking");
   assert.equal(r.audio.muted, true);
-  assert.deepEqual(r.out.text, [["assistant", "Hello"]]);
+  assert.deepEqual(r.out.text, [["assistant", "Good evening."]]);
 });
 
-test("refusals of the server are told in one plain sentence without a sale", async () => {
-  for (const [status, body, end, say] of [
+test("refusals of the server are told in one plain sentence", async () => {
+  for (const [status, body, say] of [
+    [429, { code: "live_voice_budget", error: "The $1.00 for voice tests is used up." }, /\$1\.00/],
     [
-      429,
-      { code: "voice_minutes", error: "You've used your voice minutes for now." },
-      "minutes",
-      /voice minutes/,
+      503,
+      { code: "live_voice_off", error: "Voice A cannot start: the key X is not set." },
+      /key X/,
     ],
-    [403, { code: "ai_consent_required" }, "refused", /permission to use AI/],
-    [429, { code: "rate_limited" }, "refused", /wait a moment/],
-    [503, { code: "live_voice_off", error: "raw text" }, "refused", /keep typing/],
+    [403, { code: "ai_consent_required" }, /permission to use AI/],
+    [429, { code: "rate_limited" }, /wait a moment/],
+    [503, { code: "ai_budget_unavailable", error: "raw" }, /keep typing/],
   ]) {
     const r = rig({ answer: { status, body } });
     await r.client.start("tap", {});
     await r.flush();
-    assert.equal(r.out.ends[0][0], end);
+    assert.equal(r.out.ends[0][0], "refused");
     assert.match(r.out.ends[0][1], say);
     closedAll(r);
   }
+});
+
+test("time to answer the iPhone's microphone question is not counted as connecting", async () => {
+  const r = rig({ micAfter: 40_000 });
+  void r.client.start("tap", {});
+  await r.pass(39_000);
+  assert.equal(r.client.status, "connecting");
+  await r.pass(2000);
+  assert.ok(r.log.includes("asked server"));
+  assert.equal(r.out.ends.length, 0);
+});
+
+test("the numbers of an answer: time from the user's last word to the first sound, length, completeness", async () => {
+  const r = rig();
+  await r.open("handsfree");
+  await r.speak(1500); // then 700 ms of quiet
+  await r.server({ t: "text", who: "user", d: "Question?" });
+  await r.pass(600);
+  await answer(r, { late: 500, ms: 2700, text: "Try a short nap now, then dim the lights." });
+  await r.pass(1200);
+  await r.speak(600);
+  await answer(r, { late: 0, ms: 600, text: "This answer was cut in the middle of its" });
+  await r.pass(1200);
+  assert.equal(r.out.answers.length, 2);
+  const [a, b] = r.out.answers;
+  assert.ok(Math.abs(a.firstSoundMs - 1300) <= 200, `${a.firstSoundMs}`);
+  assert.ok(Math.abs(a.heardMs - 2700) <= 200, `${a.heardMs}`);
+  assert.deepEqual([a.chars, a.complete, b.complete], [41, true, false]);
+});
+
+test("the page around it: ends on leaving, gives the audio session back, asks AI permission first, stores numbers only", () => {
+  const hook = read("src/lib/live/useLiveVoice.ts");
+  assert.match(
+    hook,
+    /"visibilitychange"[\s\S]*"pagehide"[\s\S]*leave\(\);\s*leavePlaybackSession\(\);/,
+  );
+  assert.match(hook, /onEnd:[\s\S]{0,200}silence\?\.release\(\);\s*microphoneReleased\(\);/);
+  const body = hook.slice(
+    hook.indexOf("const body = JSON.stringify({"),
+    hook.indexOf("});", hook.indexOf("const body = JSON.stringify({")),
+  );
+  assert.deepEqual(
+    [...body.matchAll(/^\s+(\w+)[,:]/gm)].map((m) => m[1]),
+    ["call", "page", "engine", "mode", "end", "turns"],
+  );
+  const page = read("src/components/companion/LiveCompanion.tsx");
+  const tap = page.slice(page.indexOf("async function handleMicTap("));
+  assert.ok(tap.indexOf('getAIConsentState().status !== "granted"') < tap.indexOf("live.start("));
+  assert.match(
+    page,
+    /if \(!localPrefs\.actionSuggestionsEnabled \|\| hasCrisisCue\(said\)\) return;/,
+  );
+  assert.match(page, /<audio ref=\{live\.audioRef\} playsInline/);
+  assert.match(page, /voice === "B" \? "gateway" : "direct"/);
+});
+
+test("testers only: page, server function and both methods of the route ask the same server rule", async () => {
+  const access = (role) =>
+    makeLoader({
+      "@/lib/api/lab-gate.server": { requireLabAccess: async () => (role ? null : {}) },
+    })("src/lib/live/live-access.server.ts");
+  assert.equal(await access(false).mayUseLiveVoice({}), false);
+  assert.equal(await access(true).mayUseLiveVoice({}), true);
+  const route = read("src/routes/api/live.ts");
+  assert.equal(
+    (
+      route.match(
+        /const userId = await tester\(request\);\s*if \(!userId\) return notFound\(\);/g,
+      ) ?? []
+    ).length,
+    2,
+  );
+  assert.match(route, /if \(!\(await mayUseLiveVoice\(request\)\)\) return null;/);
+  assert.match(
+    read("src/lib/live/live-access.functions.ts"),
+    /requireSupabaseAuth[\s\S]*await mayUseLiveVoice\(request\)/,
+  );
+});
+
+test("for everybody else the Companion is the page of before: no role, no question to the server", () => {
+  const src = read("src/routes/companion.tsx");
+  const wrapper = src.slice(
+    src.indexOf("function Companion() {"),
+    src.indexOf("function CompanionPage() {"),
+  );
+  assert.ok(
+    wrapper.indexOf("if (!user || !role || tester === user) return;") <
+      wrapper.indexOf("hasLiveVoice()"),
+  );
+  assert.match(wrapper, /if \(!user \|\| tester !== user\) return <CompanionPage \/>;/);
+  assert.match(
+    read("src/hooks/use-ai-allowance.ts"),
+    /export const useKnownRole = \(\) =>\s*useSyncExternalStore\(\s*store\.subscribe,/,
+  );
+  // The recorder of that page does not know the new audio session.
+  for (const f of [
+    "src/lib/companion/speak.ts",
+    "src/lib/voice/useMicRecorder.ts",
+    "src/lib/voice/useCompanionMic.ts",
+  ])
+    assert.doesNotMatch(read(f), /audio-session/, f);
 });
