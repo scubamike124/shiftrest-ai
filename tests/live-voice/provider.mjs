@@ -82,13 +82,15 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
   const log = [];
   const state = {
     refuse: {},
+    /** The text of an answer arrives this long after its sound. */
+    textLateMs: 0,
     heard: "When should I nap?",
     reply: "Try a short nap now, then dim the lights.",
     opts: { thinkMs, answerMs },
   };
   const send = (id, e) =>
     socks.get(id)?.ws.send(JSON.stringify({ event_id: `e${log.length}${Math.random()}`, ...e }));
-  await p.exposeFunction("event", (id, what) => {
+  await p.exposeFunction("event", async (id, what) => {
     log.push({ id, what, at: Date.now() });
     const live = socks.get(id)?.kind === "live";
     if (what === "heard")
@@ -102,6 +104,7 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
               transcript: state.heard,
             },
       );
+    if (what === "answer") await new Promise((r) => setTimeout(r, state.textLateMs));
     if (what === "answer")
       for (const w of state.reply.split(/(?<= )/))
         send(id, {

@@ -35,6 +35,46 @@ export function speechEnd(samples: Float32Array, rate: number): number {
   return samples.length / rate;
 }
 
+/**
+ * When an answer was first heard, and for how long. The text of an answer takes another route than
+ * its sound and can arrive later, so a sound is held until text follows; one that is followed by a
+ * second of quiet without any text was noise and is forgotten.
+ */
+export class HeardAnswer {
+  private start: number | null = null;
+  private lastLoud = 0;
+  private last: number | null = null;
+  private text = false;
+  private ms = 0;
+  private wasPlaying = false;
+
+  push(at: number, loud: boolean, hasText: boolean, playing: boolean) {
+    const step = Math.min(200, at - (this.last ?? at));
+    this.last = at;
+    this.text ||= hasText;
+    if (loud) {
+      this.start ??= at;
+      this.lastLoud = at;
+      this.ms += step;
+      this.wasPlaying ||= playing;
+    } else if (!this.text && this.start !== null && at - this.lastLoud > 1000) {
+      this.start = null;
+      this.ms = 0;
+      this.wasPlaying = false;
+    }
+  }
+  /** null until text has arrived. */
+  get firstAt() {
+    return this.text ? this.start : null;
+  }
+  get heardMs() {
+    return this.text ? Math.round(this.ms) : 0;
+  }
+  get playing() {
+    return this.text && this.wasPlaying;
+  }
+}
+
 export async function runConversation(rig: CheckRig, step: CheckStep): Promise<CheckResult> {
   const { ctx, audio } = rig;
   let status = "idle" as LiveStatus;
@@ -164,40 +204,35 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
       const at = performance.now();
       source.start();
       const spokenAt = at + clip.speechEnd * 1000;
-      const turn: CheckTurn = {
-        firstSoundMs: null,
-        heardMs: 0,
-        chars: 0,
-        playing: false,
-        complete: false,
-      };
+      const heard = new HeardAnswer();
       const time0 = audio.currentTime;
-      let last = performance.now();
       const limit = spokenAt + 25_000;
       let answered = false;
       while (!ended && performance.now() < limit) {
         await sleep(25);
         const isLoud = await loud();
-        const t = performance.now();
-        // Only sound that belongs to an answer counts, so not before its text has begun. An answer
-        // that begins before the question has ended shows as a time below zero, and is a fault.
-        if (isLoud && reply) {
-          turn.firstSoundMs ??= Math.round(t - spokenAt);
-          turn.heardMs += Math.min(200, t - last);
-          if (!audio.paused && !audio.muted && audio.volume > 0 && audio.currentTime > time0)
-            turn.playing = true;
-        }
-        last = t;
+        heard.push(
+          performance.now(),
+          isLoud,
+          reply !== "",
+          !audio.paused && !audio.muted && audio.volume > 0 && audio.currentTime > time0,
+        );
         if ((status as LiveStatus) === "speaking") answered = true;
-        else if (answered && turn.firstSoundMs !== null) break;
+        else if (answered && heard.firstAt !== null) break;
       }
-      turn.heardMs = Math.round(turn.heardMs);
       const text = reply.trim();
-      turn.chars = text.length;
-      turn.complete =
-        /[.!?…]["'”’)]*$/.test(text) &&
-        turn.heardMs >= text.length * MS_PER_CHAR &&
-        (turn.firstSoundMs ?? -1) >= 0;
+      // Below zero when the answer began before the question had ended; that is a fault.
+      const firstSoundMs = heard.firstAt === null ? null : Math.round(heard.firstAt - spokenAt);
+      const turn: CheckTurn = {
+        firstSoundMs,
+        heardMs: heard.heardMs,
+        chars: text.length,
+        playing: heard.playing,
+        complete:
+          /[.!?…]["'”’)]*$/.test(text) &&
+          heard.heardMs >= text.length * MS_PER_CHAR &&
+          (firstSoundMs ?? -1) >= 0,
+      };
       turns.push(turn);
       if (turn.firstSoundMs === null) break;
     }

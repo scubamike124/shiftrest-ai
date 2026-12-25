@@ -14,6 +14,7 @@ const prov = await startProvider(br, {
   answerMs: 2700, // the stand-in answer has 41 characters: normal speech
   thinkMs: scenario === "slow" ? 3600 : 700,
 });
+if (scenario === "pass") prov.state.textLateMs = 500;
 if (scenario === "refused") prov.state.refuse = { direct: 429, gateway: 403 };
 if (scenario === "hiccup") {
   prov.state.refuse = { gateway: 503 }; // once

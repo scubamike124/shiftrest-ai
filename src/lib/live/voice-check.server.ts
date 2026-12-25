@@ -199,7 +199,10 @@ export async function startCheckCall(
       }),
     ]);
   } catch (e) {
-    void connecting.then((c) => c.close()).catch(() => undefined); // accepted after all: end it
+    keepAlive(
+      request,
+      connecting.then((c) => c.close()).catch(() => undefined), // accepted after all: end it
+    );
     const why = startError(e);
     // Refused with an answer: nothing ran. Anything else may have run (also a call that could not be
     // controlled), so it stays booked.

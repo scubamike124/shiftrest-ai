@@ -68,6 +68,50 @@ test("times below zero are faults and never make the median faster; an answer th
   assert.equal(plan.passed({ ...begun[0], cut: 1 }), false);
 });
 
+test("the first sound is the time of the sound, also when the text comes half a second later; noise is not an answer", () => {
+  const { HeardAnswer } = makeLoader({ "./live-client": {}, "./steady-stream": {} })(
+    "src/lib/live/voice-check-run.ts",
+  );
+  const play = (loudAt, textAt, until = 6000) => {
+    const h = new HeardAnswer();
+    for (let t = 0; t <= until; t += 25)
+      h.push(
+        t,
+        loudAt.some(([a, b]) => t >= a && t < b),
+        textAt !== null && t >= textAt,
+        true,
+      );
+    return [h.firstAt, h.heardMs, h.playing];
+  };
+  assert.deepEqual(play([[1200, 3400]], 1700), [1200, 2200, true]);
+  assert.deepEqual(play([[1200, 3400]], 1200), [1200, 2200, true]);
+  assert.deepEqual(play([[1200, 3400]], 1000), [1200, 2200, true], "text first");
+  assert.deepEqual(
+    play(
+      [
+        [1200, 1800],
+        [2300, 3000],
+      ],
+      2000,
+    ),
+    [1200, 1300, true],
+    "a pause in the answer",
+  );
+  assert.deepEqual(
+    play(
+      [
+        [300, 400],
+        [2000, 4000],
+      ],
+      2500,
+    ),
+    [2000, 2000, true],
+    "a click, then the answer",
+  );
+  assert.deepEqual(play([[300, 400]], null), [null, 0, false]);
+  assert.deepEqual(play([[1000, 3000]], null, 2500), [null, 0, false], "sound without any text");
+});
+
 test("two failures, or five slow conversations, hand over to the other engine", () => {
   const silent = run(begun, (s) =>
     talk(2, s.engine, s.mode, s.engine === "direct" ? { firstSoundMs: null } : {}),
