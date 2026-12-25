@@ -304,12 +304,14 @@ await access({ state: "premium" });
   prov.state.refuse = {};
   await fetch(`${sb}/__tester?v=0`);
   const { p, c, errors } = await open({
+    handsFree: true, // a call by tap ends after ten seconds without a word
     wait: (page) => page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 }),
   });
   const live = await p.locator("[data-companion-composer]").count();
   if (on) {
     await mic(p, "Start voice conversation");
     await says(p, "Listening…");
+    await p.evaluate(() => window.probe.ask());
     // A second page of the same account is told so; the first goes on.
     const q = await c.newPage();
     await q.goto(`${site}/companion`);
