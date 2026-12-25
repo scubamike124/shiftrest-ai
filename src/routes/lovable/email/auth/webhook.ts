@@ -1,3 +1,4 @@
+import { isReviewAddress } from "@/lib/review-address";
 import * as React from "react";
 import { render } from "react-email";
 import { parseEmailWebhookPayload } from "@lovable.dev/email-js";
@@ -154,6 +155,10 @@ export const Route = createFileRoute("/lovable/email/auth/webhook")({
         const data = (payload.data ?? {}) as Record<string, any>;
         const emailType = String(data.action_type ?? "");
         const hookData = summarizeHookData(data);
+        // The App Review accounts are never reachable by email (lib/review-address.ts).
+        if (isReviewAddress(data.email, data.old_email, data.new_email)) {
+          return Response.json({ success: true, skipped: "review_account" });
+        }
 
         const EmailTemplate = EMAIL_TEMPLATES[emailType];
         if (!EmailTemplate) {

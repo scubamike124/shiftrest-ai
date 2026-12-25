@@ -3,6 +3,7 @@
 // using the service-role bearer so unauthenticated internal triggers
 // (Stripe webhooks, ops alerts, cron) can send app emails.
 
+import { isReviewAddress } from '@/lib/review-address'
 import { TEMPLATES } from '@/lib/email-templates/registry'
 
 const SITE_NAME = 'RestPilot AI'
@@ -34,6 +35,7 @@ export async function sendTransactionalEmailServer({
 
   const effectiveRecipient = template.to || recipientEmail
   if (!effectiveRecipient) return { success: false, reason: 'no_recipient' }
+  if (isReviewAddress(effectiveRecipient)) return { success: false, reason: 'review_account' }
 
   const [{ createClient }, React, { render }, { supabaseAdmin }] = await Promise.all([
     import('@supabase/supabase-js'),
