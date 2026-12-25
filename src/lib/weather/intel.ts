@@ -1,5 +1,5 @@
 // Slice 12 — Step 2 (Weather Intelligence). Pure module.
-// Turns raw Open-Meteo + AQ data into semantic alerts with practical
+// Turns the forecast into semantic alerts with practical
 // suggestions. No IO, no DOM — safe to call from server fns or unit tests.
 
 export type AlertSeverity = "info" | "warn" | "critical";
@@ -72,7 +72,7 @@ export interface WeatherIntelInput {
   };
   /** Air quality (optional) */
   airQuality: {
-    /** US EPA AQI (0–500). Open-Meteo aqi field. */
+    /** US EPA AQI (0–500). */
     usAqi: number | null;
     pm25: number | null;
   } | null;

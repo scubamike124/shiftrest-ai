@@ -1,14 +1,13 @@
 // Slice 12 — Step 3. Server-only helpers for Traffic Intelligence.
-// Uses the free, public OSRM demo router for route durations + alternatives.
-// No API key. Returns null on any failure so callers can hide the card.
+// Speaks to a router with the OSRM interface, named by ROUTING_BASE_URL. Without it no request is made and callers hide
+// the card. The public OSRM demo server is not used any more: its rules do not fit a paid app (docs/data-sources.md).
+// Returns null on any failure so callers can hide the card.
 //
 // Important: OSRM does not have live traffic. We compute a no-traffic ETA
 // and compare it against the user's stored baseline (set on first save).
 // The /lib/traffic/intel.ts module turns deltas into semantic alerts.
 
 import type { RouteSnapshot } from "@/lib/traffic/intel";
-
-const OSRM_BASE = "https://router.project-osrm.org";
 
 interface OsrmResponse {
   code: string;
@@ -28,10 +27,12 @@ export async function fetchRouteSnapshot(
   toLat: number,
   toLon: number,
 ): Promise<RouteSnapshot | null> {
+  const base = process.env.ROUTING_BASE_URL;
+  if (!base) return null;
   try {
     const coords = `${fromLon},${fromLat};${toLon},${toLat}`;
     const url =
-      `${OSRM_BASE}/route/v1/driving/${coords}` +
+      `${base}/route/v1/driving/${coords}` +
       `?overview=false&alternatives=true&steps=false`;
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), 4500);

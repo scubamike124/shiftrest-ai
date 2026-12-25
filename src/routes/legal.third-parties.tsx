@@ -70,26 +70,11 @@ const ACTIVE: Row[] = [
     policy: "https://ouraring.com/privacy-policy",
   },
   {
-    name: "Open-Meteo",
-    purpose:
-      "Weather, air quality and sunrise/sunset for the light plan, and looking up a city name you type",
+    name: "MET Norway (Norwegian Meteorological Institute)",
+    purpose: "Weather forecast",
     shared:
-      "Your saved latitude/longitude (to about 11 m precision, or as your device reports it) for weather; the city name you type when searching",
-    policy: "https://open-meteo.com/en/terms",
-  },
-  {
-    name: "BigDataCloud",
-    purpose: "Reverse geocoding (turning coordinates into a city name)",
-    shared:
-      "Latitude/longitude, sent from your device: when you tap Detect, and also automatically when we need a city name for a saved location whose name is empty or just coordinates",
-    policy: "https://www.bigdatacloud.com/privacy-and-cookie-policy",
-  },
-  {
-    name: "OSRM (public routing service)",
-    purpose: "Driving route and travel-time estimates between your places",
-    shared:
-      "Start and destination coordinates (your saved location and your saved destinations), sent from our servers; no name or account details",
-    policy: "https://project-osrm.org/",
+      "Your saved latitude/longitude rounded to two decimals (about 1 km), sent from our servers; no name or account details",
+    policy: "https://api.met.no/doc/TermsOfService",
   },
   {
     name: "Web Push (Mozilla/Apple/Google push services)",
@@ -160,6 +145,30 @@ export const Route = createFileRoute("/legal/third-parties")({
           </tbody>
         </table>
       </div>
+
+      <h2>Data we use</h2>
+      <p>
+        Weather forecast: based on data from{" "}
+        <a href="https://www.met.no/en" target="_blank" rel="noreferrer noopener">
+          MET Norway
+        </a>
+        , shortened and converted. Names and positions of cities: based on data
+        from{" "}
+        <a href="https://www.geonames.org" target="_blank" rel="noreferrer noopener">
+          GeoNames
+        </a>
+        , shortened. Both are used under{" "}
+        <a
+          href="https://creativecommons.org/licenses/by/4.0/"
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          CC BY 4.0
+        </a>
+        . US ZIP code areas: US Census Bureau. City names and ZIP codes are
+        looked up on our own servers, so your location is not sent to GeoNames
+        or the Census Bureau.
+      </p>
 
       <h2>Apple Health (on your iPhone only)</h2>
       <p>

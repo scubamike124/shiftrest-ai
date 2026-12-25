@@ -55,25 +55,7 @@ export const getAfternoonBrief = createServerFn({ method: "GET" })
             .limit(8),
       afternoonHidden.has("weatherShift")
         ? Promise.resolve(null)
-        : (async () => {
-            try {
-              const url =
-                `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
-                `&current=temperature_2m&hourly=temperature_2m,precipitation_probability,weather_code` +
-                `&forecast_days=1&timezone=auto`;
-              const ac = new AbortController();
-              const t = setTimeout(() => ac.abort(), 3500);
-              const res = await fetch(url, { signal: ac.signal });
-              clearTimeout(t);
-              if (!res.ok) return null;
-              return (await res.json()) as {
-                current?: { temperature_2m?: number };
-                hourly?: { time?: string[]; temperature_2m?: number[]; precipitation_probability?: number[]; weather_code?: number[] };
-              };
-            } catch {
-              return null;
-            }
-          })(),
+        : import("@/lib/weather.server").then((m) => m.fetchNextHours(lat, lon)),
     ]);
 
     type EventRow = { id: string; title: string; starts_at: string; kind: string };
@@ -124,29 +106,13 @@ export const getAfternoonBrief = createServerFn({ method: "GET" })
 
     let weatherShift: AfternoonBriefDTO["weatherShift"] = null;
     if (weatherRes.status === "fulfilled" && weatherRes.value) {
-      const w = weatherRes.value as {
-        current?: { temperature_2m?: number };
-        hourly?: { time?: string[]; temperature_2m?: number[]; precipitation_probability?: number[]; weather_code?: number[] };
-      };
-      const nowC = w.current?.temperature_2m;
-      const times = w.hourly?.time ?? [];
-      const temps = w.hourly?.temperature_2m ?? [];
-      const pops = w.hourly?.precipitation_probability ?? [];
-      if (nowC != null && times.length > 0) {
-        // Find index closest to "now" (Open-Meteo hourly time strings are local YYYY-MM-DDTHH:00).
-        const localPrefix = now.toISOString().slice(0, 13); // not perfect but close enough as fallback
-        let startIdx = times.findIndex((t) => t >= localPrefix);
-        if (startIdx < 0) startIdx = 0;
-        const later: { hourISO: string; tempC: number; condition: string }[] = [];
-        let rainSoon = false;
-        for (let i = startIdx; i < Math.min(times.length, startIdx + 6); i++) {
-          const tempC = temps[i];
-          const pop = pops[i] ?? 0;
-          if (pop >= 50) rainSoon = true;
-          if (tempC != null && (i - startIdx) % 2 === 0) {
-            later.push({ hourISO: times[i], tempC, condition: pop >= 50 ? "Rain likely" : "" });
-          }
-        }
+      const { nowC, hours } = weatherRes.value;
+      if (hours.length > 0) {
+        const next = hours.slice(0, 6);
+        const rainSoon = next.some((h) => h.pop >= 50);
+        const later = next
+          .filter((_, i) => i % 2 === 0)
+          .map((h) => ({ hourISO: h.time, tempC: h.tempC, condition: h.pop >= 50 ? "Rain likely" : "" }));
         // Only surface if temperature is materially changing or rain is coming.
         const hasShift =
           rainSoon ||

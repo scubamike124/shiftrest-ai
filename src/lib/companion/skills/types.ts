@@ -81,7 +81,7 @@ export const SKILL_CATALOG: readonly SkillDescriptor[] = [
     details:
       "Saves Home, Work, and custom destinations. Estimates current drive time, learns your normal baseline, and surfaces unusual delays plus alternative routes. Read-only — RestPilot never starts navigation for you.",
     builtin: true,
-    available: true,
+    available: false, // needs a routing service: lib/traffic.server.ts
     risk: "safe",
     group: "intelligence",
   },

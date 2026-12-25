@@ -50,7 +50,7 @@ import { refreshAIAllowance } from "@/hooks/use-ai-allowance";
 import { APPLE_SUBSCRIPTIONS_URL, iapAvailable, manageStoreSubscription } from "@/lib/entitlements/iap-bridge";
 import { getStripeEnvironment, isPaymentsConfigured } from "@/lib/stripe";
 import { toast } from "sonner";
-import { geocodeWeatherQuery } from "@/lib/weather/weather.functions";
+import { geocodeWeatherQuery, namePlaceAt } from "@/lib/weather/weather.functions";
 import { WearableCard } from "@/components/WearableCard";
 import { AppleHealthCard } from "@/components/native/AppleHealthCard";
 import { NotificationsSection } from "@/components/NotificationsSection";
@@ -79,6 +79,7 @@ function Profile() {
   const exportAccount = useServerFn(exportAccountFn);
   const purgeAiMemory = useServerFn(purgeAiMemoryFn);
   const geocodeQuery = useServerFn(geocodeWeatherQuery);
+  const namePlace = useServerFn(namePlaceAt);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [purging, setPurging] = useState(false);
@@ -228,23 +229,8 @@ function Profile() {
   // NotificationsSection. Legacy enableNotifs/testNotif removed in Upgrade 3.
 
   async function reverseGeocode(lat: number, lon: number): Promise<string | null> {
-    // BigDataCloud's free no-auth reverse geocoder. Returns city + region without an API key.
     try {
-      const r = await fetch(
-        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`,
-      );
-      if (!r.ok) return null;
-      const j = await r.json();
-      const city =
-        j?.city ||
-        j?.locality ||
-        j?.localityInfo?.administrative?.find(
-          (a: { adminLevel?: number; name?: string }) => a.adminLevel === 8,
-        )?.name ||
-        j?.principalSubdivision;
-      const region = j?.principalSubdivision || j?.countryName;
-      if (!city) return null;
-      return region && region !== city ? `${city}, ${region}` : city;
+      return await namePlace({ data: { lat, lon } });
     } catch {
       return null;
     }

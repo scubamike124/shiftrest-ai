@@ -95,10 +95,9 @@ export const Route = createFileRoute("/legal/privacy")({
           location and saved destinations) we round them to four decimal
           places, about 11 metres, before saving; elsewhere in Profile they
           are saved as your device reports them. We use the stored coordinates
-          for weather (Open-Meteo), sunrise and sunset for your light plan, a
-          city name for display (BigDataCloud receives the coordinates to look
-          it up) and travel time (the OSRM routing service receives your
-          starting point and destination coordinates). We do not track your
+          for weather (the Norwegian Meteorological Institute receives them
+          rounded to about 1 km), sunrise and sunset for your light plan and a
+          city name for display, which we look up on our own servers. We do not track your
           location in the background or continuously. You can change the saved
           location in Profile, and turn location permission off in your device
           settings.

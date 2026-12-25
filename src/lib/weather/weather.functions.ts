@@ -148,3 +148,17 @@ export const geocodeWeatherQuery = createServerFn({ method: "POST" })
     if (r.status !== "ok") return { ok: false as const, reason: r.status };
     return { ok: true as const, lat: r.lat, lon: r.lon, label: r.label };
   });
+
+/** Names the town a point belongs to ("Santa Monica, California"), inside our own server. */
+export const namePlaceAt = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { lat: number; lon: number }) =>
+    setLocationSchema.pick({ lat: true, lon: true }).parse(data),
+  )
+  .handler(async ({ data }): Promise<string | null> => {
+    const { placeAt } = await import("@/lib/places/places.server");
+    const p = await placeAt(data.lat, data.lon);
+    if (!p) return null;
+    const region = p.region || p.country;
+    return region && region !== p.name ? `${p.name}, ${region}` : p.name;
+  });
