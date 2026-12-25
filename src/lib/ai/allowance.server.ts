@@ -55,34 +55,39 @@ export function appUsesFreeAllowance(
 /**
  * May this request from the free app start? Only a website subscriber needs the
  * extra look: for everyone else the database applies the same cap by itself.
+ * `reserved` settles when the request's own hold has been placed (or refused) and
+ * names it: the hold is not counted against the request it belongs to.
  */
 export async function checkFreeAllowance(
   admin: Admin,
   userId: string,
   units: number,
+  reserved: Promise<string | undefined> = Promise.resolve(undefined),
 ): Promise<"ok" | "exhausted" | "unavailable"> {
   const [live, sandbox] = await Promise.all([
     admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "live" }),
     admin.rpc("has_active_subscription", { user_uuid: userId, check_env: "sandbox" }),
   ]);
   if (live.data === false && sandbox.data === false) return "ok";
+  const ownHold = await reserved;
   const now = new Date();
-  const free = await loadAllowance(admin, userId, now, { free: true });
+  const free = await loadAllowance(admin, userId, now, { free: true, ownHold });
   if (free.unlimited || (free.remaining ?? 0) >= Math.max(1, units)) return "ok";
   // As in the database: a temporary hold is not proof of settled exhaustion.
   const holds = await admin
     .from("ai_reservations")
-    .select("units")
+    .select("id,units")
     .eq("user_id", userId)
     .gt("expires_at", now.toISOString());
-  return holds.error || (holds.data ?? []).length > 0 ? "unavailable" : "exhausted";
+  const others = ((holds.data ?? []) as { id?: string }[]).filter((h) => !ownHold || h.id !== ownHold);
+  return holds.error || others.length > 0 ? "unavailable" : "exhausted";
 }
 
 export async function loadAllowance(
   admin: Admin,
   userId: string,
   now: Date | number = new Date(),
-  opts: { free?: boolean } = {},
+  opts: { free?: boolean; ownHold?: string } = {},
 ): Promise<AllowanceSnapshot> {
   const at = typeof now === "number" ? new Date(now) : now;
   const [adminRole, testerRole, live, sandbox] = await Promise.all([
@@ -104,14 +109,17 @@ export async function loadAllowance(
     readLogRows(admin, userId, at),
     admin
       .from("ai_reservations")
-      .select("units")
+      .select("id,units")
       .eq("user_id", userId)
       .gt("expires_at", at.toISOString()),
     admin.rpc("ai_remaining", { _user_id: userId }),
   ]);
   const holdUnits = holds.error
     ? 0 // before migration 0006 there are no holds
-    : ((holds.data ?? []) as { units: number }[]).reduce((n, h) => n + (h.units ?? 0), 0);
+    : ((holds.data ?? []) as { id?: string; units: number }[]).reduce(
+        (n, h) => n + (opts.ownHold && h.id === opts.ownHold ? 0 : (h.units ?? 0)),
+        0,
+      );
   const serverRemaining =
     !remaining.error && typeof remaining.data === "number" && remaining.data < UNLIMITED_SENTINEL
       ? remaining.data

@@ -7,6 +7,7 @@
 // budget gate).
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { verifiedUserId } from "./verified-user.server";
 
 let cached: SupabaseClient | null = null;
 
@@ -51,9 +52,8 @@ export async function requireUser(
     };
   }
   try {
-    const { data, error } = await supa.auth.getUser(token);
-    const uid = data?.user?.id;
-    if (error || !uid) return { response: unauthorized("Invalid session") };
+    const uid = await verifiedUserId(supa, token);
+    if (!uid) return { response: unauthorized("Invalid session") };
     return { userId: uid };
   } catch {
     return { response: unauthorized("Session verification failed") };

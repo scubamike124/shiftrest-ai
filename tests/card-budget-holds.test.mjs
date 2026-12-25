@@ -7,7 +7,7 @@ function runRoute(file) {
   let active;
   const events = [];
   const db = fakeDb();
-  db.auth.getUser = async () => {
+  db.auth.getClaims = db.auth.getUser = async () => {
     throw Error("redundant authentication");
   };
   async function settle(user, row, hold) {

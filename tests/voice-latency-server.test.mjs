@@ -177,11 +177,13 @@ function ttsRequest() {
 test("/api/tts verifies the session once (requireUser) and reuses the id for the voice settings", async () => {
   let authLookups = 0;
   const db = fakeDb();
-  const getUser = db.auth.getUser;
-  db.auth.getUser = async (t) => {
-    authLookups++;
-    return getUser(t);
-  };
+  for (const name of ["getUser", "getClaims"]) {
+    const real = db.auth[name];
+    db.auth[name] = async (t) => {
+      authLookups++;
+      return real(t);
+    };
+  }
   const reads = [];
   const from = db.from.bind(db);
   db.from = (table) => {
@@ -201,7 +203,7 @@ test("/api/tts verifies the session once (requireUser) and reuses the id for the
   assert.equal(
     authLookups,
     0,
-    "requireUser is the only session check (stubbed here): no second getUser",
+    "requireUser is the only session check (stubbed here): no second look-up",
   );
   assert.ok(
     reads.filter(([c, v]) => c === "user_id" && v === USER).length >= 2,

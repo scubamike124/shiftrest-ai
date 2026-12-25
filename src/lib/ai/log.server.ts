@@ -259,13 +259,14 @@ async function freeAllowanceGate(
   admin: SupabaseClient,
   userId: string,
   units: number,
+  reserved: Promise<string | undefined>,
 ): Promise<"ok" | "exhausted" | "unavailable"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("free allowance timeout")), BUDGET_RPC_TIMEOUT_MS);
     });
-    return await Promise.race([checkFreeAllowance(admin, userId, units), timeout]);
+    return await Promise.race([checkFreeAllowance(admin, userId, units, reserved), timeout]);
   } catch (e) {
     console.error("free allowance check failed", e);
     return "unavailable";
@@ -291,9 +292,17 @@ export async function requireAIBudget(
 ): Promise<Response | null> {
   const client = admin ?? serviceClient();
   let budget: "ok" | "exhausted" | "unavailable" = client ? "ok" : "unavailable";
-  if (client && appUsesFreeAllowance(headers))
-    budget = await freeAllowanceGate(client, userId, hold?.units ?? 1);
-  if (client && budget === "ok") budget = await checkAIBudget(client, userId, hold);
+  if (client) {
+    // Side by side: one after the other they were an extra round trip on each of the
+    // three requests of a spoken turn. A refused request gives its hold back.
+    const reservation = checkAIBudget(client, userId, hold);
+    const free = appUsesFreeAllowance(headers)
+      ? freeAllowanceGate(client, userId, hold?.units ?? 1, reservation.then(() => hold?.id))
+      : Promise.resolve("ok" as const);
+    const [full, app] = await Promise.all([reservation, free]);
+    budget = app === "ok" ? full : app;
+    if (budget !== "ok") await hold?.release?.();
+  }
   if (budget === "ok") return null;
   const json = (status: number, body: Record<string, unknown>, extra?: Record<string, string>) =>
     new Response(JSON.stringify(body), {

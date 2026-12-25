@@ -65,6 +65,11 @@ function fakeDb({ consent, budgetOk = true } = {}) {
   return {
     tables,
     auth: {
+      async getClaims(token) {
+        return token === "user-token"
+          ? { data: { claims: { sub: USER, role: "authenticated" } }, error: null }
+          : { data: null, error: { message: "bad" } };
+      },
       async getUser(token) {
         return token === "user-token"
           ? { data: { user: { id: USER } }, error: null }

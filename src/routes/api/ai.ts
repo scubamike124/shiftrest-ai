@@ -286,9 +286,8 @@ async function getUserIdFromAuthHeader(
   if (!authHeader) return null;
   const token = authHeader.replace(/^Bearer\s+/i, "");
   if (!token) return null;
-  const { data, error } = await admin.auth.getUser(token);
-  if (error || !data.user) return null;
-  return data.user.id;
+  const { verifiedUserId } = await import("@/lib/api/verified-user.server");
+  return verifiedUserId(admin, token);
 }
 
 export const Route = createFileRoute("/api/ai")({

@@ -75,6 +75,9 @@ function fakeDb({ consent, readError = false } = {}) {
     logRows,
     now: null,
     auth: {
+      async getClaims() {
+        return { data: { claims: { sub: USER, role: "authenticated" } }, error: null };
+      },
       async getUser() {
         return { data: { user: { id: USER } }, error: null };
       },
