@@ -1,0 +1,75 @@
+/** What the voice check does next, from what it has measured so far. Pure; see the lab page. */
+import type { LiveEngine } from "./live-pricing";
+
+export type CheckMode = "handsfree" | "tap";
+export type CheckTurn = {
+  /** End of the recorded question to the first sound of the answer; null when none came. */
+  firstSoundMs: number | null;
+  /** How long the answer was heard, and how many characters it had. */
+  heardMs: number;
+  chars: number;
+  /** The <audio> element was playing, not muted, and its time moved. */
+  playing: boolean;
+  /** The answer ended with its sentence and lasted as long as its text needs. */
+  complete: boolean;
+};
+export type CheckResult = {
+  stage: 1 | 2;
+  engine: LiveEngine;
+  mode: CheckMode;
+  /** Why the call did not start (a code), or null. */
+  refused: string | null;
+  connectMs: number | null;
+  end: string;
+  turns: CheckTurn[];
+  expected: number;
+};
+export type CheckStep = { stage: 1 | 2; engine: LiveEngine; mode: CheckMode; clips: string[] };
+
+export const CONVERSATIONS = 10;
+export const TARGET_MS = 3000;
+const ENGINES: LiveEngine[] = ["gateway", "direct"];
+
+export const passed = (r: CheckResult) =>
+  r.refused === null &&
+  r.turns.length === r.expected &&
+  r.turns.every((t) => t.firstSoundMs !== null && t.playing && t.complete);
+
+export function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const v = [...values].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
+}
+export const soundTimes = (rs: CheckResult[]) =>
+  rs.flatMap((r) => r.turns.map((t) => t.firstSoundMs).filter((x): x is number => x !== null));
+
+/** An engine is out after two failed conversations, or when five are done and it is too slow. */
+export function outOfTheRace(rs: CheckResult[]): boolean {
+  if (rs.filter((r) => !passed(r)).length >= 2) return true;
+  const m = median(soundTimes(rs));
+  return rs.length >= 5 && m !== null && m > TARGET_MS;
+}
+
+export function nextStep(
+  results: CheckResult[],
+  usdPerMinute: Partial<Record<LiveEngine, number>>,
+): CheckStep | { done: "passed" | "failed"; engine: LiveEngine | null } {
+  for (const engine of ENGINES)
+    if (!results.some((r) => r.stage === 1 && r.engine === engine))
+      return { stage: 1, engine, mode: "handsfree", clips: ["coffee", "nap", "asleep"] };
+  const order = ENGINES.filter((e) =>
+    results.some((r) => r.stage === 1 && r.engine === e && passed(r)),
+  ).sort((a, b) => (usdPerMinute[a] ?? 1) - (usdPerMinute[b] ?? 1));
+  for (const engine of order) {
+    const mine = results.filter((r) => r.stage === 2 && r.engine === engine);
+    if (outOfTheRace(mine)) continue;
+    for (const mode of ["handsfree", "tap"] as const) {
+      const n = mine.filter((r) => r.mode === mode).length;
+      if (n < CONVERSATIONS)
+        return { stage: 2, engine, mode, clips: n % 2 ? ["nap", "asleep"] : ["coffee", "asleep"] };
+    }
+    return { done: mine.every(passed) ? "passed" : "failed", engine };
+  }
+  return { done: "failed", engine: null };
+}

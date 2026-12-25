@@ -1,163 +1,213 @@
 /**
- * /lab/pilot-realtime — hidden beta.
+ * /lab/pilot-realtime: the voice check. For testers and admins; anybody else sees "Not found".
  *
- * 404 unless VITE_ENABLE_REALTIME_PILOT=true.
- * Connects the browser directly to OpenAI Realtime over WebRTC using an
- * ephemeral session minted server-side. No LiveKit, no external worker.
- * Production Companion voice pipeline is untouched.
+ * One tap, then it runs by itself: recorded questions are played into real calls with both voice
+ * engines, and only numbers are kept (api/live-check.ts). It uses no microphone and nothing of the
+ * signed-in account. It does not check the real microphone, the silent switch, Bluetooth or the
+ * iPhone app.
  */
-import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
-import { ENABLE_REALTIME_PILOT } from "@/lib/flags";
-import { useOpenAIRealtime } from "@/lib/realtime/useOpenAIRealtime";
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import type { LiveClient } from "@/lib/live/live-client";
+import type { LiveEngine } from "@/lib/live/live-pricing";
+import { CONVERSATIONS, nextStep, passed, type CheckResult } from "@/lib/live/voice-check-plan";
+import { runConversation, speechEnd, type Clip } from "@/lib/live/voice-check-run";
 
 export const Route = createFileRoute("/_authenticated/lab/pilot-realtime")({
   head: () => ({
-    meta: [
-      { title: "Pilot Realtime (beta) — RestPilot" },
-      { name: "robots", content: "noindex,nofollow" },
-    ],
+    meta: [{ title: "Voice check | RestPilot" }, { name: "robots", content: "noindex,nofollow" }],
   }),
-  beforeLoad: () => {
-    if (!ENABLE_REALTIME_PILOT) throw notFound();
-  },
-  notFoundComponent: () => <div className="p-8 text-sm">Not found.</div>,
-  errorComponent: ({ error, reset }) => {
-    const router = useRouter();
-    return (
-      <div className="p-8 text-sm">
-        <p className="mb-2">Realtime beta error: {error instanceof Error ? error.message : String(error)}</p>
-        <button
-          className="underline"
-          onClick={() => {
-            reset();
-            router.invalidate();
-          }}
-        >
-          Retry
-        </button>
-      </div>
-    );
-  },
-  component: LabPilotRealtime,
+  component: VoiceCheck,
 });
 
-function fmtMs(ms: number | null) {
-  return ms != null ? `${Math.round(ms)} ms` : "—";
+const KEY = "restpilot.voiceCheck.v1";
+type Saved = { run: string; results: CheckResult[] };
+type State = { ok: true; spent: number; perMinute: Partial<Record<LiveEngine, number>> };
+
+function load(): Saved {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) ?? "") as Saved;
+    if (typeof s.run === "string" && Array.isArray(s.results)) return s;
+  } catch {
+    /* a new run */
+  }
+  return { run: Math.random().toString(16).slice(2, 10), results: [] };
 }
 
-function LabPilotRealtime() {
-  const rt = useOpenAIRealtime();
-  const active =
-    rt.status !== "idle" &&
-    rt.status !== "error" &&
-    rt.status !== "disconnected" &&
-    rt.status !== "connecting";
+async function call(method: string, body?: string, signal?: AbortSignal): Promise<Response> {
+  const { data } = await supabase.auth.getSession();
+  return fetch("/api/live-check", {
+    method,
+    body,
+    signal,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${data.session?.access_token ?? ""}`,
+    },
+  });
+}
 
+const STOPPED: Record<string, string> = {
+  hidden: "Stopped because this page was left or the phone was locked. Tap Continue.",
+  budget_used: "Stopped: the $1 limit for this check is used up. The results so far are saved.",
+  offline: "Stopped: no connection. Tap Continue when you are online.",
+  error: "Stopped by an error. Tap Continue to try again.",
+};
+
+function VoiceCheck() {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [line, setLine] = useState("Ready. It takes about nine minutes. Keep this page open.");
+  const [running, setRunning] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const clientRef = useRef<LiveClient | null>(null);
+  const stopRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    void call("GET")
+      .then((r) => setAllowed(r.ok))
+      .catch(() => setAllowed(false));
+    setStarted(load().results.length > 0);
+    const left = () => {
+      if (document.visibilityState !== "hidden") return;
+      stopRef.current = "hidden";
+      clientRef.current?.end("hidden");
+    };
+    const leave = () => {
+      stopRef.current = "hidden";
+      clientRef.current?.end("hidden");
+    };
+    document.addEventListener("visibilitychange", left);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      document.removeEventListener("visibilitychange", left);
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, []);
+
+  async function go() {
+    const audio = audioRef.current;
+    if (!audio || running) return;
+    stopRef.current = null;
+    setRunning(true);
+    setLine("Running. Keep this page open.");
+    // Inside the tap: the sound output and the audio element need it.
+    const ctx = new AudioContext();
+    void ctx.resume();
+    audio.srcObject = ctx.createMediaStreamDestination().stream;
+    void audio.play().catch(() => undefined);
+    const lock = await (
+      navigator as Navigator & {
+        wakeLock?: { request(t: "screen"): Promise<{ release(): Promise<void> }> };
+      }
+    ).wakeLock
+      ?.request("screen")
+      .catch(() => null);
+    const saved = load();
+    let why: string | null = null;
+    try {
+      const clips: Record<string, Clip> = {};
+      for (const name of ["coffee", "nap", "asleep"]) {
+        const file = await fetch(`/lab/${name}.mp3`);
+        const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
+        clips[name] = { buffer, speechEnd: speechEnd(buffer.getChannelData(0), buffer.sampleRate) };
+      }
+      for (;;) {
+        if ((why = stopRef.current)) break;
+        if (ctx.state !== "running") await ctx.resume();
+        const state = await call("GET");
+        if (!state.ok) {
+          why = "error";
+          break;
+        }
+        const { perMinute } = (await state.json()) as State;
+        const step = nextStep(saved.results, perMinute);
+        if ("done" in step) {
+          await call(
+            "PUT",
+            JSON.stringify({ run: saved.run, done: step.done, engine: step.engine }),
+          );
+          setFinished(true);
+          setLine(
+            step.done === "passed"
+              ? "Finished. All conversations passed. The numbers are saved; you can close this page."
+              : "Finished. Not everything passed. The numbers are saved; you can close this page.",
+          );
+          return;
+        }
+        const n = saved.results.length;
+        setLine(
+          `Running, conversation ${n + 1} of about ${2 + 2 * CONVERSATIONS}. Keep this page open.`,
+        );
+        const result = await runConversation(
+          {
+            ctx,
+            audio,
+            clips,
+            request: (body, signal) => call("POST", body, signal),
+            onClient: (c) => (clientRef.current = c),
+          },
+          step,
+        );
+        // A conversation that was cut off by leaving the page says nothing about the engine.
+        if ((why = stopRef.current)) break;
+        if (result.refused?.startsWith("budget_used")) {
+          why = "budget_used";
+          break;
+        }
+        if (result.connectMs === null && result.refused === null && !navigator.onLine) {
+          why = "offline";
+          break;
+        }
+        saved.results.push(result);
+        localStorage.setItem(KEY, JSON.stringify(saved));
+        setStarted(true);
+        const kept = await call(
+          "PUT",
+          JSON.stringify({ run: saved.run, n: n + 1, ok: passed(result), ...result }),
+        );
+        if (!kept.ok) {
+          why = "error";
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    } catch {
+      why = navigator.onLine ? "error" : "offline";
+    } finally {
+      clientRef.current?.end();
+      setRunning(false);
+      audio.pause();
+      audio.srcObject = null;
+      void ctx.close().catch(() => undefined);
+      void lock?.release().catch(() => undefined);
+    }
+    setLine(STOPPED[why ?? "error"] ?? STOPPED.error);
+  }
+
+  if (allowed === null) return <div className="p-8 text-sm">One moment.</div>;
+  if (!allowed) return <div className="p-8 text-sm">Not found.</div>;
   return (
-    <main className="mx-auto max-w-lg p-6">
-      <h1 className="text-xl font-semibold">Pilot Realtime — hidden beta</h1>
+    <main className="mx-auto max-w-md p-6">
+      <h1 className="text-xl font-semibold">Voice check</h1>
       <p className="mt-2 text-sm text-muted-foreground">
-        Direct OpenAI Realtime over WebRTC. Ephemeral session token is minted
-        server-side; the OpenAI key never reaches the browser.
+        You don&apos;t need to say anything. You will hear short answers.
       </p>
-
-      <section className="mt-6 space-y-3">
-        <div className="flex items-center gap-3">
-          {!active ? (
-            <button
-              className="rounded bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50"
-              disabled={rt.status === "connecting"}
-              onClick={() => void rt.connect()}
-            >
-              {rt.status === "connecting" ? "Connecting…" : "Start conversation"}
-            </button>
-          ) : (
-            <>
-              <button
-                className="rounded border px-4 py-2 text-sm"
-                onClick={() => rt.toggleMute()}
-              >
-                {rt.muted ? "Unmute mic" : "Mute mic"}
-              </button>
-              <button
-                className="rounded border px-4 py-2 text-sm"
-                onClick={() => void rt.disconnect()}
-              >
-                End
-              </button>
-            </>
-          )}
-        </div>
-
-        <dl className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-          <dt>Status</dt>
-          <dd className="text-foreground">{rt.status}</dd>
-          <dt>Mic</dt>
-          <dd className="text-foreground">{rt.muted ? "muted" : "live"}</dd>
-          <dt>Connect time</dt>
-          <dd className="text-foreground">{fmtMs(rt.metrics.connectMs)}</dd>
-          <dt>First audio</dt>
-          <dd className="text-foreground">{fmtMs(rt.metrics.firstAudioMs)}</dd>
-          <dt>Last turn latency</dt>
-          <dd className="text-foreground">{fmtMs(rt.metrics.lastTurnMs)}</dd>
-        </dl>
-
-        {rt.error && (
-          <p className="text-sm text-destructive">Error: {rt.error}</p>
-        )}
-      </section>
-
-      <section className="mt-6">
-        <h2 className="text-sm font-medium">Debug (last events)</h2>
-        {rt.debugEvents.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No events yet. Cutoff details will appear here.
-          </p>
-        ) : (
-          <ul className="mt-2 space-y-1 rounded border bg-muted/40 p-2 font-mono text-[11px] leading-tight">
-            {rt.debugEvents.map((e, i) => {
-              const t = new Date(e.at).toLocaleTimeString();
-              if (e.kind === "response.done") {
-                return (
-                  <li key={i} className="break-all">
-                    {t} done · status: {e.status ?? "—"} · reason:{" "}
-                    {e.statusReason ?? e.statusType ?? "—"} · outputTokens:{" "}
-                    {e.outputTokens ?? "—"}
-                  </li>
-                );
-              }
-              return (
-                <li key={i} className="break-all text-destructive">
-                  {t} {e.kind}
-                  {e.message ? ` · ${e.message}` : ""}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      <section className="mt-6">
-        <h2 className="text-sm font-medium">Transcript</h2>
-        {rt.transcript.length === 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            No transcript yet. Start a conversation and speak.
-          </p>
-        ) : (
-          <ul className="mt-2 space-y-1 text-sm">
-            {rt.transcript.map((t) => (
-              <li key={t.id}>
-                <span className="text-xs uppercase text-muted-foreground">
-                  {t.from}:
-                </span>{" "}
-                {t.text}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <audio ref={rt.remoteAudioRef} autoPlay playsInline className="hidden" />
+      <p className="mt-6 text-base" role="status" aria-live="polite">
+        {line}
+      </p>
+      {!running && !finished && (
+        <button
+          className="mt-4 rounded-full bg-primary px-6 py-3 text-base font-semibold text-primary-foreground"
+          onClick={() => void go()}
+        >
+          {started ? "Continue" : "Start the check"}
+        </button>
+      )}
+      <audio ref={audioRef} playsInline className="hidden" />
     </main>
   );
 }

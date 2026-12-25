@@ -1,0 +1,236 @@
+/**
+ * The "direct" engine: GPT-Realtime mini at OpenAI. The server starts the call with its own key,
+ * attaches a control connection to it, and presents it with the events of the gateway engine, so
+ * that live-call.server.ts and the page know only one protocol. SERVER ONLY.
+ * https://developers.openai.com/api/docs/guides/voice-server-controls
+ */
+import type { LiveControl } from "./live-call.server";
+
+export const REALTIME_MODEL = "gpt-realtime-2.1-mini";
+const API = `${process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}/realtime`;
+
+export class RealtimeStartError extends Error {
+  constructor(
+    readonly code: string,
+    readonly httpStatus: number | null,
+    readonly remoteMessage?: string,
+  ) {
+    super(code);
+    this.name = "RealtimeStartError";
+  }
+}
+
+type Socket = {
+  send(data: string): void;
+  close(): void;
+  listen(type: "message" | "close" | "error", handler: (data?: unknown) => void): void;
+};
+
+/** On Cloudflare a WebSocket is opened with fetch; elsewhere (preview, tests) with `ws`. */
+async function openSocket(url: string, headers: Record<string, string>): Promise<Socket> {
+  if ("WebSocketPair" in globalThis) {
+    const res = (await fetch(url, {
+      headers: { ...headers, Upgrade: "websocket" },
+    })) as Response & {
+      webSocket?: WebSocket & { accept(): void };
+    };
+    const ws = res.webSocket;
+    if (res.status !== 101 || !ws) throw new RealtimeStartError("control_refused", res.status);
+    ws.accept();
+    return {
+      send: (d) => ws.send(d),
+      close: () => ws.close(1000),
+      listen: (type, h) => ws.addEventListener(type, (e) => h((e as MessageEvent).data)),
+    };
+  }
+  const { WebSocket: Ws } = await import("ws");
+  const ws = new Ws(url.replace(/^http/, "ws"), { headers, handshakeTimeout: 10_000 });
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", () => reject(new RealtimeStartError("control_failed", null)));
+  });
+  return {
+    send: (d) => ws.send(d),
+    close: () => ws.close(1000),
+    listen: (type, h) =>
+      void ws.on(type, (d: unknown) => h(type === "message" ? String(d) : undefined)),
+  };
+}
+
+type Event = {
+  type?: string;
+  delta?: string;
+  transcript?: string;
+  item_id?: string;
+  usage?: unknown;
+  error?: { code?: string; type?: string };
+  response?: { status?: string; usage?: unknown };
+};
+
+/** OpenAI Realtime events in the words of the gateway engine; [] for the ones nobody needs. */
+export function translate(e: Event, heard: Set<string>): Record<string, unknown>[] {
+  switch (e.type) {
+    case "session.created":
+      return [{ type: "session.started" }];
+    case "conversation.item.input_audio_transcription.delta":
+      if (e.item_id) heard.add(e.item_id);
+      return [{ type: "session.input_transcript.delta", delta: e.delta }];
+    case "conversation.item.input_audio_transcription.completed":
+      // Some transcription models send no pieces, only the whole text.
+      return [
+        ...(e.item_id && heard.has(e.item_id)
+          ? []
+          : [{ type: "session.input_transcript.delta", delta: e.transcript }]),
+        ...(e.usage ? [{ type: "usage", usage: { transcription: e.usage } }] : []),
+      ];
+    case "response.output_audio_transcript.delta":
+      return [{ type: "session.output_transcript.delta", delta: e.delta }];
+    case "response.done":
+      return [
+        { type: "usage", usage: { status: e.response?.status, ...(e.response?.usage as object) } },
+      ];
+    case "error":
+      return [{ type: "error", error: e.error }];
+    default:
+      return [];
+  }
+}
+
+export async function connectRealtime(opts: {
+  apiKey: string;
+  sdp: string;
+  instructions: string;
+  voice: string;
+  input: { role: "user" | "assistant"; content: string }[];
+  safetyId: string;
+}): Promise<LiveControl> {
+  const headers = {
+    Authorization: `Bearer ${opts.apiKey}`,
+    "OpenAI-Safety-Identifier": opts.safetyId,
+  };
+  const form = new FormData();
+  form.set("sdp", opts.sdp);
+  form.set(
+    "session",
+    JSON.stringify({
+      type: "realtime",
+      model: REALTIME_MODEL,
+      instructions: opts.instructions,
+      max_output_tokens: 600,
+      audio: {
+        input: {
+          noise_reduction: { type: "near_field" },
+          transcription: { model: "gpt-4o-mini-transcribe" },
+          turn_detection: {
+            type: "semantic_vad",
+            eagerness: "auto",
+            create_response: true,
+            interrupt_response: true,
+          },
+        },
+        output: { voice: opts.voice },
+      },
+      // Cost: the history that is sent again with every answer is capped, and cut in large steps
+      // so that what stays is still in the provider's cache.
+      truncation: {
+        type: "retention_ratio",
+        retention_ratio: 0.6,
+        token_limits: { post_instructions: 2500 },
+      },
+    }),
+  );
+  let res: Response;
+  try {
+    res = await fetch(`${API}/calls`, {
+      method: "POST",
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new RealtimeStartError("network_error", null);
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    let err: { code?: string; type?: string; message?: string } = {};
+    try {
+      err = (JSON.parse(text) as { error?: typeof err }).error ?? {};
+    } catch {
+      /* not JSON */
+    }
+    throw new RealtimeStartError(err.code ?? err.type ?? "start_refused", res.status, err.message);
+  }
+  const callId = res.headers.get("location")?.split("/").pop() ?? "";
+  if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
+  const hangup = () =>
+    fetch(`${API}/calls/${callId}/hangup`, { method: "POST", headers }).then(
+      () => undefined,
+      () => undefined,
+    );
+
+  let socket: Socket;
+  try {
+    socket = await openSocket(`${API}?call_id=${callId}`, headers);
+  } catch (e) {
+    await hangup(); // a call this server cannot control must not go on
+    throw e;
+  }
+  const queue: Record<string, unknown>[] = [];
+  const heard = new Set<string>();
+  let over = false;
+  let wake: () => void = () => {};
+  const push = (events: Record<string, unknown>[]) => {
+    queue.push(...events);
+    wake();
+  };
+  const finish = () => {
+    over = true;
+    wake();
+  };
+  socket.listen("message", (data) => {
+    try {
+      push(translate(JSON.parse(String(data)) as Event, heard));
+    } catch {
+      /* not an event */
+    }
+  });
+  socket.listen("close", finish);
+  socket.listen("error", finish);
+  for (const m of opts.input)
+    socket.send(
+      JSON.stringify({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: m.role,
+          content: [{ type: m.role === "user" ? "input_text" : "output_text", text: m.content }],
+        },
+      }),
+    );
+  // Attached after the call exists, so `session.created` may have been sent before.
+  queue.unshift({ type: "session.started" });
+
+  return {
+    created: { session: { id: callId }, transport: { sdp: text } },
+    // Nothing of the gateway's own commands exists here (heartbeats, delegation).
+    async send() {},
+    async close() {
+      if (over) return;
+      await hangup();
+      try {
+        socket.close();
+      } catch {
+        /* closed already */
+      }
+      finish();
+    },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        const e = queue.shift();
+        if (e) yield e;
+        else if (over) return;
+        else await new Promise<void>((r) => (wake = r));
+      }
+    },
+  };
+}

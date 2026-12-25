@@ -761,6 +761,8 @@ const BUDGET_ALLOW = new Set([
   "src/lib/ai/gateway.server.ts",
   "src/lib/ai/memory-extractor.server.ts",
   "src/lib/realtime/useOpenAIRealtime.ts",
+  // Live voice: the test below holds its only caller to its own limit.
+  "src/lib/live/realtime-control.server.ts",
 ]);
 function walk(dir, out = []) {
   for (const n of readdirSync(new URL(dir + "/", ROOT))) {
@@ -790,6 +792,22 @@ test("every route/server function that can call a paid provider awaits requireAI
   assert.ok(seen >= 8, `expected to find the provider routes, saw ${seen}`);
   assert.deepEqual(noGate, [], "provider-calling code without an awaited budget gate");
   assert.deepEqual(noUsage, [], "provider-calling code that never records usage");
+});
+
+test("live voice: only the voice check can start a call, and its dollar limit is checked first", () => {
+  const files = [...walk("src/routes"), ...walk("src/lib")];
+  const uses = (re) => files.filter((f) => re.test(stripComments(read(f))));
+  assert.deepEqual(uses(/connectRealtime\(|connectLive\(/).sort(), [
+    "src/lib/live/engines.server.ts",
+    "src/lib/live/realtime-control.server.ts",
+  ]);
+  assert.deepEqual(uses(/connectEngine\(/).sort(), [
+    "src/lib/live/engines.server.ts",
+    "src/lib/live/voice-check.server.ts",
+  ]);
+  const src = stripComments(read("src/lib/live/voice-check.server.ts"));
+  const refuse = src.indexOf("if (spent > BUDGET_USD)");
+  assert.ok(refuse > 0 && refuse < src.indexOf("await connectEngine("));
 });
 
 test("the scan ignores comments (a commented-out gate does not count)", () => {
