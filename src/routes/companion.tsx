@@ -120,6 +120,13 @@ import { DebugHUD } from "@/components/companion/DebugHUD";
 import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
 import { voicePreflight } from "@/lib/ai/allowance";
 import { createLateCue } from "@/lib/voice/late-cue";
+import { isAccidentalStop } from "@/lib/voice/endpointing";
+import {
+  AI_IDLE_TIMEOUT_MS,
+  STT_TIMEOUT_MS,
+  startDeadline,
+  type Deadline,
+} from "@/lib/voice/request-deadline";
 import { peekAllowanceSnapshot } from "@/hooks/use-ai-allowance";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
 import { pickGreetingVoice } from "@/lib/companion/greeting-voice";
@@ -937,6 +944,11 @@ function CompanionPage() {
       void transcribeAndSend(blob, true, gen);
       return;
     }
+    // A double tap (stopped by hand at once, no voice heard) is not an utterance: no upload.
+    if (blob && isAccidentalStop(meta.reason, meta.heardVoice, blob.size)) {
+      toast("I didn't hear anything. Tap the mic and try again.", MIC_TOAST);
+      return;
+    }
     void transcribeAndSend(blob, false, gen);
   }
 
@@ -969,6 +981,10 @@ function CompanionPage() {
       cueSpokenRef.current = false;
       tapCueRef.current?.arm();
     }
+    // A transcription that never answers must not leave the page on "Transcribing…" (the mic
+    // button is disabled meanwhile): after STT_TIMEOUT_MS the request is aborted and the turn
+    // ends like any other failed transcription.
+    let sttDeadline: Deadline | null = null;
     try {
       let text: string | undefined = localText;
       if (localText === undefined) {
@@ -978,10 +994,12 @@ function CompanionPage() {
         const { data } = await supabase.auth.getSession();
         const token = data.session?.access_token;
         if (stale()) return;
+        sttDeadline = startDeadline(STT_TIMEOUT_MS);
         const res = await aiFetch("/api/stt", {
           method: "POST",
           body: form,
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          signal: sttDeadline.signal,
         });
         if (stale()) return;
         micDiag.update({ sttStatus: res.status }); // debug panel only (a number, no body)
@@ -1033,6 +1051,7 @@ function CompanionPage() {
       toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
       failed();
     } finally {
+      sttDeadline?.clear();
       // Every exit without a reply (silence, refusal, error, stale) ends the cue's wait. A cue
       // already speaking is left to finish by itself.
       tapCueRef.current?.cancel();
@@ -1438,6 +1457,7 @@ function CompanionPage() {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
+    let aiDeadline: Deadline | null = null;
 
     try {
       // A crisis message is never forwarded to an AI provider, with or without
@@ -1468,6 +1488,9 @@ function CompanionPage() {
       }
       emitDebug("ai-req");
       voiceTiming.markAiRequest(undefined, fromForm);
+      // A reply that never starts, or stalls part-way, must not keep the page "thinking" for
+      // good: AI_IDLE_TIMEOUT_MS without a new piece aborts the request (same controller as Stop).
+      aiDeadline = startDeadline(AI_IDLE_TIMEOUT_MS, { controller: ac });
       const resp = await aiFetch("/api/ai", {
         method: "POST",
         headers: {
@@ -1559,7 +1582,17 @@ function CompanionPage() {
       let done = false;
 
       while (!done) {
-        const { done: rDone, value } = await reader.read();
+        let piece: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          piece = await reader.read();
+        } catch (err) {
+          // The stream stalled after part of the reply arrived: keep (and speak) what is here
+          // instead of replacing it with an error.
+          if (aiDeadline?.timedOut() && assistant) break;
+          throw err;
+        }
+        aiDeadline?.touch();
+        const { done: rDone, value } = piece;
         if (rDone) break;
         buffer += decoder.decode(value, { stream: true });
         let nl: number;
@@ -1612,9 +1645,11 @@ function CompanionPage() {
       }
     } catch (e) {
       tapCueRef.current?.cancel();
-      if ((e as { name?: string })?.name !== "AbortError") {
-        emitDebug("ai-fail", (e as { message?: string })?.message ?? "err");
-        toast.error(e instanceof Error ? e.message : "Something went wrong");
+      // Stop / a newer message aborts quietly; a reply that timed out is a failure like any other.
+      const timedOut = aiDeadline?.timedOut() === true;
+      if ((e as { name?: string })?.name !== "AbortError" || timedOut) {
+        emitDebug("ai-fail", timedOut ? "timeout" : ((e as { message?: string })?.message ?? "err"));
+        toast.error(!timedOut && e instanceof Error ? e.message : "Something went wrong");
         setMessages([
           ...baseMessages,
           {
@@ -1627,6 +1662,7 @@ function CompanionPage() {
         track({ event: "voice_turn_failed", stage: "ai" });
       }
     } finally {
+      aiDeadline?.clear();
       setSending(false);
       abortRef.current = null;
     }
@@ -1975,12 +2011,24 @@ function CompanionPage() {
                 return;
               }
               if (sending) return;
-              if (!localPrefs.voiceInputEnabled || micState === "denied") {
+              const focusComposer = () => {
                 track({ event: "avatar_tap_to_talk", result: "fallback" });
                 const el = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
                   "[data-companion-composer] textarea, [data-companion-composer] input",
                 );
                 el?.focus();
+              };
+              if (!localPrefs.voiceInputEnabled) {
+                focusComposer();
+                return;
+              }
+              if (micState === "denied") {
+                // A refusal is not permanent: the user may have allowed the microphone since
+                // (iOS Settings, or the prompt on this very tap). Ask again inside this tap; only
+                // if it is refused again does the tap fall back to the message box as before.
+                void handleMicTap().then(() => {
+                  if (micApiRef.current.getState() === "denied") focusComposer();
+                });
                 return;
               }
               track({

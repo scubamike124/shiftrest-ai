@@ -26,6 +26,26 @@ export const DEFAULT_DELAYS = {
 export const REPLY =
   "That sounds like a long shift. Let's keep tonight simple and calm. Dim the lights, put your phone away, and give yourself twenty minutes to wind down before bed.";
 
+/** Loudest 100 ms (RMS, 0..1) of the 16-bit WAV inside a multipart upload. */
+function loudestSecond(upload) {
+  const at = upload.indexOf("RIFF");
+  if (at < 0) return 0;
+  const data = upload.indexOf("data", at);
+  if (data < 0) return 0;
+  const start = data + 8;
+  const win = 1600; // 100 ms at 16 kHz
+  let best = 0;
+  for (let i = start; i + win * 2 <= upload.length; i += win * 2) {
+    let sum = 0;
+    for (let k = 0; k < win; k++) {
+      const v = upload.readInt16LE(i + k * 2) / 32768;
+      sum += v * v;
+    }
+    best = Math.max(best, Math.sqrt(sum / win));
+  }
+  return best;
+}
+
 /**
  * Starts the stand-in server. `state` is mutable so a scenario can change delays or inject a
  * failure for the next request: state.fail = { stt?: n, ai?: n, tts?: n } (HTTP status to answer
@@ -95,7 +115,8 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
           "cache-control": "no-store",
           "server-timing": `prepare;dur=60, upstream;dur=${state.delays.stt - 60}, usage;dur=0`,
         });
-        return res.end(JSON.stringify({ text: state.transcript }));
+        // Like a real transcription: a recording with no voice in it comes back empty.
+        return res.end(JSON.stringify({ text: loudestSecond(buf) > 0.02 ? state.transcript : "" }));
       }
       if (path === "/api/ai" && req.method === "POST") {
         await body(req);
@@ -247,6 +268,8 @@ export async function openPage({ origin, wav, permission = "granted", gestureReq
     navigator.mediaDevices.getUserMedia = (c) => {
       window.__gumCalls += 1;
       if (window.__micDenied) return Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+      // Chromium starts the WAV loop from its beginning for every new stream.
+      window.__gumAt = performance.now();
       return real(c);
     };
   }, permission !== "granted");
@@ -344,4 +367,17 @@ export function stats(values) {
     return Math.round(v[lo] + (v[hi] - v[lo]) * (i - lo));
   };
   return { n: v.length, median: pct(50), p90: pct(90), min: v[0], max: v[v.length - 1] };
+}
+
+/**
+ * Waits until the fake microphone's WAV loop (period `periodMs`, restarted with every new stream)
+ * is between `fromMs` and `toMs`, so a tap can be placed in the quiet part just before the next
+ * utterance. Returns at once when no stream is open yet (the loop then starts with the tap).
+ */
+export async function waitLoopPhase(page, periodMs, fromMs, toMs) {
+  for (;;) {
+    const phase = await page.evaluate((p) => (window.__gumAt === undefined ? null : (performance.now() - window.__gumAt) % p), periodMs);
+    if (phase === null || (phase >= fromMs && phase <= toMs)) return phase;
+    await sleep(40);
+  }
 }

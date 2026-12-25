@@ -76,6 +76,8 @@ export class Endpointer {
   private seedMin = Infinity;
   private seeded = 0;
   hasVoice = false;
+  /** When the first voiced block arrived (the capture start until then). */
+  firstVoiceAt: number;
   lastVoiceAt: number;
   /** Total time of voiced blocks so far (ms). */
   voicedMs = 0;
@@ -86,6 +88,7 @@ export class Endpointer {
     this.c = config;
     this.startedAt = startedAt;
     this.prevAt = startedAt;
+    this.firstVoiceAt = startedAt;
     this.lastVoiceAt = startedAt;
   }
 
@@ -151,6 +154,7 @@ export class Endpointer {
         const gap = this.quietMs + dt;
         if (gap >= PAUSE_MIN_MS) this.longestPauseMs = Math.max(this.longestPauseMs, gap);
       }
+      if (!this.hasVoice) this.firstVoiceAt = now;
       this.hasVoice = true;
       this.lastVoiceAt = now;
       this.voicedMs += dt;
@@ -160,12 +164,40 @@ export class Endpointer {
     }
 
     const elapsed = now - this.startedAt;
+    // `maxMs` bounds the UTTERANCE, not the time the microphone has been open: it is counted from
+    // the first voiced block. Counted from the start, someone who tapped and thought for a few
+    // seconds before speaking was cut off mid-sentence (6 s of thinking left 9 s to speak). The
+    // wait for a first word is bounded by `noSpeechMs`, so a capture is never open longer than
+    // noSpeechMs + maxMs, and the audio that is uploaded (silence is trimmed) is no longer than before.
+    const spoken = this.hasVoice ? now - this.firstVoiceAt : elapsed;
     let end: EndReason | null = null;
     if (this.hasVoice && elapsed > c.minElapsedMs && this.quietMs > this.windowMs()) end = "silence";
     else if (!this.hasVoice && elapsed > c.noSpeechMs) end = "no_speech";
-    else if (elapsed > c.maxMs) end = "max_length";
+    else if (spoken > c.maxMs) end = "max_length";
     return { voiced, end };
   }
+}
+
+/** A recording stopped by hand sooner than this, with no voice in it, is a double tap, not an utterance. */
+export const ACCIDENTAL_STOP_MS = 600;
+
+/**
+ * True for a recording the user stopped by hand almost at once and in which no voice was heard:
+ * a double tap on the mic. One audio block (85 ms) is already a valid upload, so such a tap used
+ * to be sent to speech to text (a paid request, "Transcribing…", and whatever words the
+ * recogniser makes up for a fraction of a second of room noise). Anything else is left to the
+ * transcript as before: a recording in which voice was heard, one that ended by itself, and a
+ * longer hand-stopped one (a quiet speaker whose words stayed under the voice level).
+ * `wavBytes` is the size of the 16 kHz / 16-bit mono WAV from wav-encoder.ts.
+ */
+export function isAccidentalStop(
+  reason: EndReason | "manual" | undefined,
+  heardVoice: boolean,
+  wavBytes: number,
+): boolean {
+  if (reason !== "manual" || heardVoice) return false;
+  const ms = (Math.max(0, wavBytes - 44) / 32000) * 1000;
+  return ms < ACCIDENTAL_STOP_MS;
 }
 
 export type TrimOptions = {

@@ -8,7 +8,7 @@
 // Each scenario prints one JSON line starting with RESULT and exits 0 when its checks hold.
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
-import { HERE, startServer, openPage, snapshot, waitFor, micButton, turnDurations, stats, sleep } from "./lib.mjs";
+import { HERE, startServer, openPage, snapshot, waitFor, waitLoopPhase, micButton, turnDurations, stats, sleep } from "./lib.mjs";
 
 const argv = process.argv.slice(2);
 const scenario = argv[0] ?? "latency-tap";
@@ -87,7 +87,12 @@ const scenarios = {
   async "latency-tap"() {
     const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY });
     try {
-      for (let i = 0; i < turnsWanted; i++) await tapTurn(s.page);
+      for (let i = 0; i < turnsWanted; i++) {
+        // short-loop.wav: 0.3 s quiet, 2.2 s speech, 2.7 s quiet. Tap in the quiet tail so that every
+        // turn records the same whole utterance (the quiet window depends on how much was heard).
+        await waitLoopPhase(s.page, 5200, 4500, 4800);
+        await tapTurn(s.page);
+      }
       const turns = await turnDurations(s.page);
       const withSound = turns.filter((t) => t.d.time_to_first_sound !== undefined);
       return { ok: withSound.length === turnsWanted, turns: turns.length, withSound: withSound.length, lateCues: turns.filter((t) => t.lateCue).length, ttsPaths: [...new Set(turns.map((t) => t.ttsPath))], stats: summarize(withSound), warm: summarize(withSound.slice(1)) };
@@ -114,31 +119,45 @@ const scenarios = {
       await s.end();
     }
   },
-  /** Microphone permission refused, then allowed. */
+  /** Microphone permission refused, then allowed: the big "Tap to talk" picture must work again. */
   async denied() {
     const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY, permission: "denied" });
     try {
-      await micButton(s.page).tap();
+      const avatar = s.page.getByRole("button", { name: /^Tap to talk/ });
+      await avatar.tap();
       const blocked = await waitFor(s.page, (x) => x.deniedBanner, { what: "blocked banner", timeout: 5000 });
       const gumCallsDenied = await s.page.evaluate(() => window.__gumCalls);
+      // Still refused: another tap must not pretend to listen.
+      await avatar.tap();
+      await sleep(600);
+      const stillBlocked = await snapshot(s.page);
+      // The user allows the microphone (iOS Settings, or the prompt) and taps the picture again.
       await s.grant();
-      // The user allowed the microphone in Settings and came back: the next tap must ask again and work.
-      await micButton(s.page).tap().catch(() => undefined);
-      let recovered = true;
-      let after = null;
+      await avatar.tap();
+      let viaAvatar = true;
       try {
-        after = await waitFor(s.page, (x) => x.listening, { what: "listening after grant", timeout: 6000 });
-      } catch (e) {
-        recovered = false;
-        after = e.snapshot;
+        await waitFor(s.page, (x) => x.listening, { what: "listening after grant (avatar tap)", timeout: 5000 });
+      } catch {
+        viaAvatar = false;
       }
-      const gumCallsAfter = await s.page.evaluate(() => window.__gumCalls);
-      return { ok: blocked.deniedBanner && recovered, bannerShown: blocked.deniedBanner, recoveredAfterGrant: recovered, gumCallsDenied, gumCallsAfter, bannerStillShown: after?.deniedBanner, mic: after?.mic?.failure };
+      // The small mic button next to the message box.
+      let viaMicButton = viaAvatar;
+      if (!viaAvatar) {
+        await micButton(s.page).tap().catch(() => undefined);
+        try {
+          await waitFor(s.page, (x) => x.listening, { what: "listening after grant (mic button)", timeout: 5000 });
+          viaMicButton = true;
+        } catch {
+          viaMicButton = false;
+        }
+      }
+      const after = await snapshot(s.page);
+      return { ok: blocked.deniedBanner && !stillBlocked.listening && viaAvatar, bannerShown: blocked.deniedBanner, listeningWhileRefused: stillBlocked.listening, avatarTapWorksAfterGrant: viaAvatar, micButtonWorksAfterGrant: viaMicButton, gumCallsWhileRefused: gumCallsDenied, gumCallsTotal: await s.page.evaluate(() => window.__gumCalls), bannerGoneAfterGrant: !after.deniedBanner };
     } finally {
       await s.end();
     }
   },
-  /** The user taps and says nothing. */
+  /** The user taps and says nothing: the page must stop listening, say so, and be ready again. */
   async silence() {
     const s = await session({ wav: "quiet.wav" });
     try {
@@ -146,17 +165,19 @@ const scenarios = {
       await waitFor(s.page, (x) => x.listening, { what: "listening", timeout: 8000 });
       const t0 = Date.now();
       const seen = new Set();
-      let end = null;
-      while (Date.now() - t0 < 16000) {
-        const x = await snapshot(s.page);
-        x.toasts.forEach((t) => seen.add(t));
-        if (!x.listening && !end) end = { afterMs: Date.now() - t0, x };
-        if (end && Date.now() - t0 > end.afterMs + 1500) break;
+      let endedAfterMs = null;
+      let final = null;
+      while (Date.now() - t0 < 20000) {
+        final = await snapshot(s.page);
+        final.toasts.forEach((t) => seen.add(t));
+        if (!final.listening && endedAfterMs === null) endedAfterMs = Date.now() - t0;
+        const busy = final.listening || final.micDisabled || final.sendingStop || /Transcribing/.test(final.statusLine);
+        if (!busy && endedAfterMs !== null && Date.now() - t0 > endedAfterMs + 1200) break;
         await sleep(100);
       }
-      const final = await snapshot(s.page);
-      const sttCalls = s.srv.state.log.filter((l) => l.kind === "stt").length;
-      return { ok: !!end && !final.listening && !final.micDisabled && sttCalls === 0, endedAfterMs: end?.afterMs ?? null, toasts: [...seen], sttCalls, statusLine: final.statusLine, micDisabled: final.micDisabled };
+      const told = [...seen].some((t) => /didn't hear anything/i.test(t ?? ""));
+      const aiCalls = s.srv.state.log.filter((l) => l.kind === "ai").length;
+      return { ok: endedAfterMs !== null && !final.listening && !final.micDisabled && told && aiCalls === 0, listeningEndedAfterMs: endedAfterMs, toldTheUser: told, toasts: [...seen], sttCalls: s.srv.state.log.filter((l) => l.kind === "stt").length, aiCalls, statusLine: final.statusLine };
     } finally {
       await s.end();
     }
@@ -176,10 +197,13 @@ const scenarios = {
       if ((await snapshot(s.page)).listening) await micButton(s.page).tap();
       await replyDone(s.page, 30000).catch(() => undefined);
       const before = s.srv.state.log.filter((l) => l.kind === "stt").length;
+      const tapUploads = s.srv.state.log.filter((l) => l.kind === "stt").map((l) => Math.round(((l.bytes - 300) / 32000) * 100) / 100);
+      const aiFromTaps = s.srv.state.log.filter((l) => l.kind === "ai").length;
       await tapTurn(s.page);
       const after = s.srv.state.log.filter((l) => l.kind === "stt").length;
       const final = await snapshot(s.page);
-      return { ok: after === before + 1 && !final.listening && !final.micDisabled, midState: { listening: mid.listening, status: mid.statusLine }, sttCallsFromTaps: before, sttCallsNextTurn: after - before, gumCalls: await s.page.evaluate(() => window.__gumCalls) };
+      // Double taps in the quiet before any word: nothing may be transcribed or sent to the AI.
+      return { ok: before === 0 && aiFromTaps === 0 && after === before + 1 && !final.listening && !final.micDisabled, midState: { listening: mid.listening, status: mid.statusLine }, sttCallsFromTaps: before, secondsUploadedByTaps: tapUploads, aiCallsFromTaps: aiFromTaps, sttCallsNextTurn: after - before, gumCalls: await s.page.evaluate(() => window.__gumCalls) };
     } finally {
       await s.end();
     }
@@ -227,7 +251,7 @@ const scenarios = {
       await s.end();
     }
   },
-  /** 19 s of continuous speech: how much of it reaches speech to text. */
+  /** 19 s of continuous speech: the 15 s limit on speech still applies. */
   async long() {
     const s = await session({ wav: "long-loop.wav", reply: SHORT_REPLY });
     try {
@@ -241,7 +265,8 @@ const scenarios = {
       const stt = s.srv.state.log.filter((l) => l.kind === "stt");
       const seconds = stt.length ? (stt[0].bytes - 300) / 32000 : 0;
       const turns = await turnDurations(s.page);
-      return { ok: stt.length === 1 && seconds >= 18.5, spokenSeconds: 19, uploadedSeconds: Math.round(seconds * 10) / 10, listenedMs, endReason: turns[0]?.endReason ?? null, uploads: stt.length };
+      // Speech itself stays limited to 15 s (the cost limit per turn): exactly that much is sent.
+      return { ok: stt.length === 1 && seconds >= 14.5 && seconds <= 15.8 && turns[0]?.endReason === "max_length", spokenSeconds: 19, uploadedSeconds: Math.round(seconds * 10) / 10, listenedMs, endReason: turns[0]?.endReason ?? null, uploads: stt.length };
     } finally {
       await s.end();
     }

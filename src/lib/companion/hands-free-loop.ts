@@ -29,11 +29,12 @@ export const HANDS_FREE_MAX_GATE_WAIT_MS = 30_000;
 /** Longest the loop waits for a reply (or its audio) before it stops. */
 export const HANDS_FREE_MAX_REPLY_WAIT_MS = 90_000;
 /**
- * Longest a capture may stay open: the recorder's own cut-off (maxMs 15 s) plus
+ * Longest a capture may stay open: the recorder's own limits (up to noSpeechMs 10 s
+ * of waiting for the first word, then maxMs 15 s of speech; see endpointing.ts) plus
  * 5 s. A capture still open after that means the audio graph is dead (iOS
  * interruption), so the loop stops and closes the mic instead of sitting on it.
  */
-export const HANDS_FREE_MAX_LISTEN_MS = 20_000;
+export const HANDS_FREE_MAX_LISTEN_MS = 30_000;
 /**
  * How long the loop waits for the one tap that restarts it after the phone interrupted page
  * audio (call, Siri, another app). Then it ends with an "interrupted" message.
