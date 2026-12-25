@@ -127,7 +127,7 @@ test('active, trialing, lifetime and ended subscriptions are not billing issues'
 test('past_due portal: Profile shows "Manage billing" (portal) instead of "Upgrade" for a billing issue', () => {
   const src = read('src/routes/profile.tsx');
   const issue = src.indexOf(') : subState?.billingIssue ? (');
-  const upgrade = src.indexOf('Upgrade to Premium');
+  const upgrade = src.indexOf('>RestPilot Premium<');
   assert.ok(issue > 0 && issue < upgrade, 'billing-issue branch comes before the Upgrade card');
   const branch = src.slice(issue, src.indexOf(') : (', issue));
   assert.match(branch, /onClick=\{handleManageSubscription\}/);
@@ -137,7 +137,7 @@ test('past_due portal: Profile shows "Manage billing" (portal) instead of "Upgra
 });
 
 // ---- website UI -------------------------------------------------------------
-test('/paywall: with checkout off, no checkout button, trial CTA or Stripe badge; neutral app note instead', () => {
+test('/paywall: with checkout off, no checkout button, or Stripe badge; neutral app note instead', () => {
   const src = read('src/routes/paywall.tsx');
   const start = src.indexOf('async function startCheckout');
   const guard = src.indexOf('if (!webCheckoutEnabled()) return;', start);
@@ -147,7 +147,7 @@ test('/paywall: with checkout off, no checkout button, trial CTA or Stripe badge
   const on = src.indexOf('{checkoutOn ? (');
   const off = src.indexOf(') : (', on);
   const end = src.indexOf('      )}', off);
-  for (const s of ['onClick={handleCheckout}', 'Secure checkout powered by Stripe', 'No charge today', '<RenewalDisclosure />']) {
+  for (const s of ['onClick={handleCheckout}', 'Secure checkout powered by Stripe', 'Charged today', '<RenewalDisclosure />']) {
     const i = src.indexOf(s);
     assert.ok(i > on && i < off, `${s} only when checkout is on`);
   }
@@ -160,7 +160,7 @@ test('/paywall: with checkout off, no checkout button, trial CTA or Stripe badge
 
 test('/pricing: plan info stays; the "Choose" link to checkout only when checkout is on', () => {
   const src = read('src/routes/pricing.tsx');
-  assert.match(src, /\$7\.99/); assert.match(src, /\$49\.99/); assert.match(src, /14-day free trial/);
+  assert.match(src, /\$7\.99/); assert.match(src, /\$49\.99/); assert.doesNotMatch(src, /14-day|free trial/);
   const on = src.indexOf('{checkoutOn ? (');
   const off = src.indexOf(') : (', on);
   const link = src.indexOf('to="/paywall"');
@@ -170,19 +170,11 @@ test('/pricing: plan info stays; the "Choose" link to checkout only when checkou
   assert.match(src, /checkoutOn\s*\?\s*"Cancel anytime\. Billed securely through Stripe\./);
 });
 
-test('start-trial wording on /, /features and /science appears only when checkout is on', () => {
-  const files = { 'src/routes/index.tsx': ['Start free — 14 days', 'Start free trial', 'Billed through Stripe', 'Free for 14 days'], 'src/routes/features.tsx': ['Start free trial', '14 days free'], 'src/routes/science.tsx': ['Start free — 14 days'] };
-  for (const [f, phrases] of Object.entries(files)) {
-    const src = read(f);
-    for (const p of phrases) {
-      let i = src.indexOf(p);
-      assert.ok(i > 0, `${f}: ${p}`);
-      while (i > 0) {
-        const before = src.slice(Math.max(0, i - 160), i);
-        assert.match(before, /webCheckoutEnabled\(\)\s*\?\s*[\s\S]*$/, `${f}: "${p}" is the checkout-on branch`);
-        assert.doesNotMatch(before.slice(before.lastIndexOf('webCheckoutEnabled()')), /:\s*["`]/, `${f}: "${p}" is not the off branch`);
-        i = src.indexOf(p, i + 1);
-      }
-    }
+test('no page offers a trial any more; the free 24 hours are described as what they are', () => {
+  for (const f of ['src/routes/index.tsx', 'src/routes/features.tsx', 'src/routes/science.tsx', 'src/routes/pricing.tsx', 'src/routes/paywall.tsx']) {
+    assert.doesNotMatch(read(f), /14.days?( free)?|free trial|Unlimited AI/i, f);
   }
+  for (const f of ['src/routes/index.tsx', 'src/routes/features.tsx', 'src/routes/pricing.tsx']) assert.match(read(f), /\{FREE_START\}/, f);
+  const billed = read('src/routes/index.tsx');
+  assert.match(billed.slice(billed.indexOf('Billed through Stripe') - 160, billed.indexOf('Billed through Stripe')), /webCheckoutEnabled\(\)/);
 });

@@ -1,9 +1,7 @@
-// Subscription helpers — reads the Stripe-synced `subscriptions` table and,
-// once Apple In-App Purchase is set up (VITE_REVENUECAT_IOS_API_KEY), the
-// merged App Store entitlement from the server.
+// Subscription helpers — reads the Stripe-synced `subscriptions` table and, for
+// everyone without a website plan, asks the server about the App Store.
 import { supabase } from "@/integrations/supabase/client";
 import { getStripeEnvironment, isPaymentsConfigured } from "@/lib/stripe";
-import { revenueCatIosKey } from "@/lib/billing-flags";
 import { getEntitlementStatus } from "@/lib/entitlements/entitlement.functions";
 
 export type SubscriptionTier = "free" | "monthly" | "annual" | "lifetime";
@@ -55,7 +53,7 @@ export async function getSubscriptionState(): Promise<SubscriptionState> {
 
   const { data: session } = await supabase.auth.getSession();
   if (!session.session) return empty;
-  if (!isPaymentsConfigured()) return empty;
+  if (!isPaymentsConfigured()) return withApple(empty);
 
   const env = getStripeEnvironment();
   // Read a few rows, not just the newest: a later canceled-and-expired row must
@@ -103,11 +101,11 @@ export async function getSubscriptionState(): Promise<SubscriptionState> {
 }
 
 /** A user with no Stripe Premium (and no Stripe billing problem) may be an
- *  App Store subscriber. Asked only once Apple IAP is set up for this build;
+ *  App Store subscriber, in the app and on the website alike;
  *  any failure keeps the Stripe answer (display only: Premium itself is
  *  enforced on the server). */
 async function withApple(state: SubscriptionState): Promise<SubscriptionState> {
-  if (state.isPremium || state.billingIssue || !revenueCatIosKey()) return state;
+  if (state.isPremium || state.billingIssue) return state;
   try {
     const res = await getEntitlementStatus();
     if (!("entitlement" in res)) return state;

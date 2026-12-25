@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { isMissingRelationError } from "@/lib/entitlements/store-errors";
 
 /**
  * Tables that store user-scoped data. Order matters for FK safety, but every
@@ -51,6 +52,7 @@ const EXPORT_ONLY_TABLES = [
   "sound_mixes",
   "traffic_destinations",
   "trial_usage",
+  "free_access_windows",
 ] as const;
 
 /** profiles is keyed by id (= auth user id), every other table by user_id. */
@@ -121,6 +123,15 @@ export const deleteAccountFn = createServerFn({ method: "POST" })
       else deleted.push(table);
     }
 
+    // The free 24 hours are given once per person: keep what recognises them again, as one-way hashes only.
+    const { error: rememberError } = await (
+      supabaseAdmin as unknown as {
+        rpc(name: string, args: { _user_id: string }): PromiseLike<{ error: unknown }>;
+      }
+    ).rpc("free_access_remember", { _user_id: uid });
+    if (rememberError && !isMissingRelationError(rememberError))
+      console.error("[free-access] could not be remembered before the deletion"); // never in the way of deleting
+
     const { error: authErr } = await supabaseAdmin.auth.admin.deleteUser(uid);
     if (authErr) {
       console.error("deleteAccount auth failed", authErr);
@@ -164,6 +175,8 @@ export const deleteAccountFn = createServerFn({ method: "POST" })
       retained: [
         "payment records at the payment provider",
         "log of emails sent to the account's address",
+        "one-way codes that show the free 24 hours were used (24 months)",
+        "App Store subscription records, without the account",
         "backups, until overwritten (30 days)",
       ],
     };

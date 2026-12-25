@@ -65,14 +65,13 @@ function SubscriptionTerms() {
       <p>
         <strong>Subscriptions bought in the RestPilot iPhone app</strong> are
         billed by Apple through the App Store. Payment is charged to your
-        Apple Account at confirmation of purchase, or when an eligible free
-        trial ends. We do not receive or store your payment details for these
+        Apple Account at confirmation of purchase. We do not receive or store your payment details for these
         subscriptions.
       </p>
       <p>
-        <strong>Subscriptions started earlier on our website</strong> are
+        <strong>Subscriptions bought on our website</strong> are
         processed by our payment provider (currently Stripe). By subscribing,
-        you authorized us and our payment processor to charge your selected
+        you authorize us and our payment processor to charge your selected
         payment method.
       </p>
 
@@ -122,12 +121,22 @@ function SubscriptionTerms() {
         30 days.
       </p>
 
-      <h2>6. Free trials</h2>
+      <h2 id="free-access">6. Free access for 24 hours</h2>
       <p>
-        If we offer a free trial, you may use the Service at no charge for
-        the trial period. At the end of the trial, your plan will auto-renew
-        at the listed price unless you cancel before the trial ends. Only one
-        trial per user.
+        Every person can use the paid features free of charge once, for 24
+        hours from the moment they start them, within fair-use limits. This is
+        not a subscription: we ask for no payment details, nothing is charged
+        and nothing renews. When the 24 hours end, the AI sleep coach, spoken
+        answers and live voice need a subscription; your account, planner,
+        sleep log, history, settings and sleep sounds stay free, and nothing
+        you saved is removed. To give the 24 hours once per person, we keep a
+        one-way code made from your email address and, if you use them, your
+        Google or Apple sign-in, for up to 24 months, also after an account
+        is deleted.
+      </p>
+      <p>
+        If you started a free trial of a website subscription before this
+        change, its terms stay as they were shown to you.
       </p>
 
       <h2>7. Promotional pricing</h2>

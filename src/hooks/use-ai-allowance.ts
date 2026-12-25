@@ -20,6 +20,9 @@ export function peekAllowanceSnapshot(): AllowanceSnapshot | null {
   return v.status === "ready" ? v.snapshot : null;
 }
 
+/** What the account may use has just changed (24 hours started, Premium bought): an old "used up" must not block a turn. */
+export const refreshAIAllowance = (): Promise<void> => store.refresh();
+
 const SERVER_VIEW: MeterView = { status: "checking", snapshot: null };
 
 export function useAIAllowance(userId: string | null, opts: { pollMs?: number } = {}): MeterView {

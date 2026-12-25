@@ -44,7 +44,10 @@ import { mondayIso } from "@/lib/schedule";
 import { getSubscriptionState } from "@/lib/subscription";
 import { createPortalSession } from "@/lib/billing.functions";
 import { useIsNativeApp } from "@/lib/native-app";
-import { APPLE_SUBSCRIPTIONS_URL, iapAvailable } from "@/lib/entitlements/iap-bridge";
+import { PLAN_RETURN_KEY, planReturn } from "@/lib/entitlements/plan-navigation";
+import { FreeAccessLine, MY_ACCESS } from "@/components/subscription/FreeAccess";
+import { refreshAIAllowance } from "@/hooks/use-ai-allowance";
+import { APPLE_SUBSCRIPTIONS_URL, iapAvailable, manageStoreSubscription } from "@/lib/entitlements/iap-bridge";
 import { getStripeEnvironment, isPaymentsConfigured } from "@/lib/stripe";
 import { toast } from "sonner";
 import { geocodeWeatherQuery } from "@/lib/weather/weather.functions";
@@ -153,6 +156,11 @@ function Profile() {
           const { data: s } = await refetchSub();
           if (s?.isPremium) {
             toast.success("Premium unlocked.");
+            void queryClient.invalidateQueries({ queryKey: MY_ACCESS });
+            void refreshAIAllowance();
+            const back = planReturn(sessionStorage.getItem(PLAN_RETURN_KEY));
+            sessionStorage.removeItem(PLAN_RETURN_KEY);
+            if (back) void navigate({ to: back as never, replace: true });
             return;
           }
           if (attempts < maxAttempts) setTimeout(tick, 2000);
@@ -165,7 +173,7 @@ function Profile() {
       }
     }
     return () => sub.subscription.unsubscribe();
-  }, [refetchSub]);
+  }, [refetchSub, queryClient, navigate]);
 
   async function handleSignOut() {
     // Ordered teardown per project guidance:
@@ -409,7 +417,14 @@ function Profile() {
               href={APPLE_SUBSCRIPTIONS_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="mt-3 flex h-10 w-full items-center justify-center rounded-xl border border-primary/40 bg-card text-xs font-semibold text-primary"
+              onClick={(event) => {
+                if (!iapAvailable()) return;
+                event.preventDefault(); // Apple's own sheet, over the app
+                manageStoreSubscription().catch(() =>
+                  toast.error("Open Settings → your name → Subscriptions to manage it."),
+                );
+              }}
+              className="mt-3 flex h-11 w-full items-center justify-center rounded-xl border border-primary/40 bg-card text-xs font-semibold text-primary"
             >
               Manage in App Store subscriptions
             </a>
@@ -474,8 +489,9 @@ function Profile() {
               <Sparkles className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-sm font-semibold">Upgrade to Premium</p>
-              <p className="text-xs text-muted-foreground">Unlock the full AI Sleep Coach</p>
+              <p className="text-sm font-semibold">RestPilot Premium</p>
+              <p className="text-xs text-muted-foreground">See plans, restore purchases or manage a subscription</p>
+              <FreeAccessLine className="mt-0.5 text-xs text-primary" />
             </div>
           </div>
           <ChevronRight className="relative h-5 w-5 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-primary" />

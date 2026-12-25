@@ -3,13 +3,15 @@
 // Channels:
 //   - "stripe": rows in public.subscriptions, written only by the signed Stripe
 //     webhook (src/routes/api/public/payments/webhook.ts). Unchanged here.
-//   - "apple":  rows in public.store_entitlements, written only by the signed
-//     RevenueCat webhook / authenticated sync (src/lib/entitlements/store-sync.server.ts).
+//   - "apple":  rows in public.store_entitlements, written only by public.apple_record
+//     after Apple's signature was checked (src/lib/entitlements/apple-store.server.ts).
 //
 // This module is pure (no IO, no env) so the merge rules are unit-tested in
 // tests/entitlement-merge.test.mjs. It never grants access on missing or
 // malformed data: unknown statuses, unparsable dates and absent expiry all
 // resolve to "no entitlement from this row".
+
+import { appSellsPremium } from "./store-switch";
 
 export type Plan = "monthly" | "annual" | "lifetime";
 export type EntitlementSource = "stripe" | "apple";
@@ -73,7 +75,7 @@ export interface StripeSubscriptionRow {
   environment: string | null;
 }
 
-/** Shape of public.store_entitlements (supabase/migrations/20261114120000_store_entitlements.sql). */
+/** Shape of public.store_entitlements. */
 export interface StoreEntitlementRow {
   environment: string | null;
   plan: string | null;
@@ -153,7 +155,7 @@ export function stripeChannel(row: StripeSubscriptionRow, now: number): ChannelE
   }
 }
 
-/** Apple (via RevenueCat) snapshot row. Access runs to the later of the
+/** App Store row. Access runs to the later of the
  *  entitlement expiry and Apple's billing grace period. A row without an
  *  expiry grants nothing: we sell no non-expiring App Store products. */
 export function appleChannel(row: StoreEntitlementRow, now: number): ChannelEntitlement | null {
@@ -216,7 +218,9 @@ export function mergeEntitlements(
     if (c && options.appleEnvironments.includes(c.environment)) channels.push(c);
   }
   if (channels.length === 0)
-    return stripeBillingIssue ? { ...NO_ENTITLEMENT, channels: [], stripeBillingIssue } : NO_ENTITLEMENT;
+    return stripeBillingIssue
+      ? { ...NO_ENTITLEMENT, channels: [], stripeBillingIssue }
+      : NO_ENTITLEMENT;
   channels.sort(compareChannels);
   const top = channels[0];
   return {
@@ -274,13 +278,12 @@ export function statusStripeEnvironment(
   return "live";
 }
 
-/** App Store environments whose rows grant access on this server.
- *  Nothing unless IAP_ENABLED=true. Sandbox (App Review, TestFlight, sandbox
- *  testers) only with IAP_HONOR_SANDBOX=true as well: App Review needs it,
- *  but left on in production it gives every TestFlight tester free Premium. */
+/** App Store environments whose purchases count on this server: real ones, and the ones App Review and TestFlight make
+ *  in Apple's sandbox (see apple-store.server.ts for why that is safe). IAP_HONOR_SANDBOX="false" stops the latter,
+ *  IAP_ENABLED="false" stops both. */
 export function appleEnvironmentsFrom(
   vars: Record<string, string | undefined>,
 ): BillingEnvironment[] {
-  if (vars.IAP_ENABLED !== "true") return [];
-  return vars.IAP_HONOR_SANDBOX === "true" ? ["live", "sandbox"] : ["live"];
+  if (!appSellsPremium(vars)) return [];
+  return vars.IAP_HONOR_SANDBOX === "false" ? ["live"] : ["live", "sandbox"];
 }

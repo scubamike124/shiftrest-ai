@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loadTs } from './_load-ts.mjs';
 
 const { decidePaywall, isUsStorefront } = loadTs('src/lib/entitlements/paywall-policy.ts');
-const { mergeEntitlements, NO_ENTITLEMENT } = loadTs('src/lib/entitlements/merge.ts');
+const { mergeEntitlements, NO_ENTITLEMENT } = loadTs('src/lib/entitlements/merge.ts', { modules: { './store-switch': loadTs('src/lib/entitlements/store-switch.ts') } });
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
 const future = new Date(NOW + 30 * 86_400_000).toISOString();

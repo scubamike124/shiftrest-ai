@@ -87,11 +87,11 @@ import { Route as LabAvatarPocSimliRouteImport } from './routes/lab.avatar-poc.s
 import { Route as LovableEmailSuppressionRouteImport } from './routes/lovable/email/suppression'
 import { Route as ApiLabSimliSessionRouteImport } from './routes/api/lab/simli/session'
 import { Route as ApiLabSimliSpeakRouteImport } from './routes/api/lab/simli/speak'
+import { Route as ApiPublicAppStoreNotificationsRouteImport } from './routes/api/public/app-store/notifications'
 import { Route as ApiPublicHooksAiLearnRouteImport } from './routes/api/public/hooks/ai-learn'
 import { Route as ApiPublicHooksDispatchAlarmsRouteImport } from './routes/api/public/hooks/dispatch-alarms'
 import { Route as ApiPublicHooksNotifyRouteImport } from './routes/api/public/hooks/notify'
 import { Route as ApiPublicHooksSubscriptionLifecycleRouteImport } from './routes/api/public/hooks/subscription-lifecycle'
-import { Route as ApiPublicIapRevenuecatRouteImport } from './routes/api/public/iap/revenuecat'
 import { Route as ApiPublicPaymentsWebhookRouteImport } from './routes/api/public/payments/webhook'
 import { Route as ApiPublicWearablesCronRouteImport } from './routes/api/public/wearables/cron'
 import { Route as LovableEmailAuthPreviewRouteImport } from './routes/lovable/email/auth/preview'
@@ -492,6 +492,12 @@ const ApiLabSimliSpeakRoute = ApiLabSimliSpeakRouteImport.update({
   path: '/api/lab/simli/speak',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicAppStoreNotificationsRoute =
+  ApiPublicAppStoreNotificationsRouteImport.update({
+    id: '/api/public/app-store/notifications',
+    path: '/api/public/app-store/notifications',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicHooksAiLearnRoute = ApiPublicHooksAiLearnRouteImport.update({
   id: '/api/public/hooks/ai-learn',
   path: '/api/public/hooks/ai-learn',
@@ -514,11 +520,6 @@ const ApiPublicHooksSubscriptionLifecycleRoute =
     path: '/api/public/hooks/subscription-lifecycle',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiPublicIapRevenuecatRoute = ApiPublicIapRevenuecatRouteImport.update({
-  id: '/api/public/iap/revenuecat',
-  path: '/api/public/iap/revenuecat',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiPublicPaymentsWebhookRoute =
   ApiPublicPaymentsWebhookRouteImport.update({
     id: '/api/public/payments/webhook',
@@ -649,11 +650,11 @@ export interface FileRoutesByFullPath {
   '/lab/avatar-poc/': typeof LabAvatarPocIndexRoute
   '/api/lab/simli/session': typeof ApiLabSimliSessionRoute
   '/api/lab/simli/speak': typeof ApiLabSimliSpeakRoute
+  '/api/public/app-store/notifications': typeof ApiPublicAppStoreNotificationsRoute
   '/api/public/hooks/ai-learn': typeof ApiPublicHooksAiLearnRoute
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
-  '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
   '/lovable/email/auth/preview': typeof LovableEmailAuthPreviewRoute
@@ -740,11 +741,11 @@ export interface FileRoutesByTo {
   '/lab/avatar-poc': typeof LabAvatarPocIndexRoute
   '/api/lab/simli/session': typeof ApiLabSimliSessionRoute
   '/api/lab/simli/speak': typeof ApiLabSimliSpeakRoute
+  '/api/public/app-store/notifications': typeof ApiPublicAppStoreNotificationsRoute
   '/api/public/hooks/ai-learn': typeof ApiPublicHooksAiLearnRoute
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
-  '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
   '/lovable/email/auth/preview': typeof LovableEmailAuthPreviewRoute
@@ -835,11 +836,11 @@ export interface FileRoutesById {
   '/lab/avatar-poc/': typeof LabAvatarPocIndexRoute
   '/api/lab/simli/session': typeof ApiLabSimliSessionRoute
   '/api/lab/simli/speak': typeof ApiLabSimliSpeakRoute
+  '/api/public/app-store/notifications': typeof ApiPublicAppStoreNotificationsRoute
   '/api/public/hooks/ai-learn': typeof ApiPublicHooksAiLearnRoute
   '/api/public/hooks/dispatch-alarms': typeof ApiPublicHooksDispatchAlarmsRoute
   '/api/public/hooks/notify': typeof ApiPublicHooksNotifyRoute
   '/api/public/hooks/subscription-lifecycle': typeof ApiPublicHooksSubscriptionLifecycleRoute
-  '/api/public/iap/revenuecat': typeof ApiPublicIapRevenuecatRoute
   '/api/public/payments/webhook': typeof ApiPublicPaymentsWebhookRoute
   '/api/public/wearables/cron': typeof ApiPublicWearablesCronRoute
   '/lovable/email/auth/preview': typeof LovableEmailAuthPreviewRoute
@@ -930,11 +931,11 @@ export interface FileRouteTypes {
     | '/lab/avatar-poc/'
     | '/api/lab/simli/session'
     | '/api/lab/simli/speak'
+    | '/api/public/app-store/notifications'
     | '/api/public/hooks/ai-learn'
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
-    | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
     | '/lovable/email/auth/preview'
@@ -1021,11 +1022,11 @@ export interface FileRouteTypes {
     | '/lab/avatar-poc'
     | '/api/lab/simli/session'
     | '/api/lab/simli/speak'
+    | '/api/public/app-store/notifications'
     | '/api/public/hooks/ai-learn'
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
-    | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
     | '/lovable/email/auth/preview'
@@ -1115,11 +1116,11 @@ export interface FileRouteTypes {
     | '/lab/avatar-poc/'
     | '/api/lab/simli/session'
     | '/api/lab/simli/speak'
+    | '/api/public/app-store/notifications'
     | '/api/public/hooks/ai-learn'
     | '/api/public/hooks/dispatch-alarms'
     | '/api/public/hooks/notify'
     | '/api/public/hooks/subscription-lifecycle'
-    | '/api/public/iap/revenuecat'
     | '/api/public/payments/webhook'
     | '/api/public/wearables/cron'
     | '/lovable/email/auth/preview'
@@ -1189,11 +1190,11 @@ export interface RootRouteChildren {
   LovableEmailSuppressionRoute: typeof LovableEmailSuppressionRoute
   ApiLabSimliSessionRoute: typeof ApiLabSimliSessionRoute
   ApiLabSimliSpeakRoute: typeof ApiLabSimliSpeakRoute
+  ApiPublicAppStoreNotificationsRoute: typeof ApiPublicAppStoreNotificationsRoute
   ApiPublicHooksAiLearnRoute: typeof ApiPublicHooksAiLearnRoute
   ApiPublicHooksDispatchAlarmsRoute: typeof ApiPublicHooksDispatchAlarmsRoute
   ApiPublicHooksNotifyRoute: typeof ApiPublicHooksNotifyRoute
   ApiPublicHooksSubscriptionLifecycleRoute: typeof ApiPublicHooksSubscriptionLifecycleRoute
-  ApiPublicIapRevenuecatRoute: typeof ApiPublicIapRevenuecatRoute
   ApiPublicPaymentsWebhookRoute: typeof ApiPublicPaymentsWebhookRoute
   ApiPublicWearablesCronRoute: typeof ApiPublicWearablesCronRoute
   LovableEmailAuthPreviewRoute: typeof LovableEmailAuthPreviewRoute
@@ -1753,6 +1754,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiLabSimliSpeakRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/app-store/notifications': {
+      id: '/api/public/app-store/notifications'
+      path: '/api/public/app-store/notifications'
+      fullPath: '/api/public/app-store/notifications'
+      preLoaderRoute: typeof ApiPublicAppStoreNotificationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/hooks/ai-learn': {
       id: '/api/public/hooks/ai-learn'
       path: '/api/public/hooks/ai-learn'
@@ -1779,13 +1787,6 @@ declare module '@tanstack/react-router' {
       path: '/api/public/hooks/subscription-lifecycle'
       fullPath: '/api/public/hooks/subscription-lifecycle'
       preLoaderRoute: typeof ApiPublicHooksSubscriptionLifecycleRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/public/iap/revenuecat': {
-      id: '/api/public/iap/revenuecat'
-      path: '/api/public/iap/revenuecat'
-      fullPath: '/api/public/iap/revenuecat'
-      preLoaderRoute: typeof ApiPublicIapRevenuecatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/payments/webhook': {
@@ -1989,12 +1990,12 @@ const rootRouteChildren: RootRouteChildren = {
   LovableEmailSuppressionRoute: LovableEmailSuppressionRoute,
   ApiLabSimliSessionRoute: ApiLabSimliSessionRoute,
   ApiLabSimliSpeakRoute: ApiLabSimliSpeakRoute,
+  ApiPublicAppStoreNotificationsRoute: ApiPublicAppStoreNotificationsRoute,
   ApiPublicHooksAiLearnRoute: ApiPublicHooksAiLearnRoute,
   ApiPublicHooksDispatchAlarmsRoute: ApiPublicHooksDispatchAlarmsRoute,
   ApiPublicHooksNotifyRoute: ApiPublicHooksNotifyRoute,
   ApiPublicHooksSubscriptionLifecycleRoute:
     ApiPublicHooksSubscriptionLifecycleRoute,
-  ApiPublicIapRevenuecatRoute: ApiPublicIapRevenuecatRoute,
   ApiPublicPaymentsWebhookRoute: ApiPublicPaymentsWebhookRoute,
   ApiPublicWearablesCronRoute: ApiPublicWearablesCronRoute,
   LovableEmailAuthPreviewRoute: LovableEmailAuthPreviewRoute,

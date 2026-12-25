@@ -82,11 +82,9 @@ test('the neutral notice has no price, purchase button or website purchase wordi
 test('trial and price calls to action are website-only on /, /science and /features', () => {
   const index = read('src/routes/index.tsx');
   assert.match(index, /<WebOnly>\s*<PricingPreview ctaHref=\{ctaHref\} \/>\s*<CtaBand ctaHref=\{ctaHref\} \/>\s*<\/WebOnly>/);
-  // The trial wording itself depends on VITE_WEB_CHECKOUT_ENABLED (see
-  // web-checkout-flag.test.mjs); either way it stays inside <WebOnly>.
-  assert.match(index, /<WebOnly>\s*<Link\s+to=\{ctaHref\}[\s\S]*?Start free — 14 days[\s\S]*?<\/Link>\s*<\/WebOnly>/);
-  assert.match(read('src/routes/science.tsx'), /<WebOnly>\s*<Link\s+to="\/auth"[\s\S]*?Start free — 14 days[\s\S]*?<\/Link>\s*<\/WebOnly>/);
-  assert.match(read('src/routes/features.tsx'), /<WebOnly>\s*<p[^>]*>[\s\S]*?14 days free[\s\S]*?Start free trial[\s\S]*?<\/Link>\s*<\/WebOnly>/);
+  assert.match(index, /<WebOnly>\s*<Link\s+to=\{ctaHref\}[\s\S]*?Get started free[\s\S]*?<\/Link>\s*<\/WebOnly>/);
+  assert.match(read('src/routes/science.tsx'), /<WebOnly>\s*<Link\s+to="\/auth"[\s\S]*?Get started free[\s\S]*?<\/Link>\s*<\/WebOnly>/);
+  assert.match(read('src/routes/features.tsx'), /<WebOnly>\s*<p[^>]*>[\s\S]*?FREE_START\}[\s\S]*?Create a free account[\s\S]*?<\/Link>\s*<\/WebOnly>/);
   assert.match(read('src/components/native/WebOnly.tsx'), /return useIsNativeApp\(\) \? null : <>\{children\}<\/>;/);
 });
 
@@ -107,13 +105,10 @@ test('AI-limit prompts: no Upgrade action in the app (companion, coach, pilot)',
     assert.match(src, /toastAIRefusal\(/, `${f}: uses the shared, gated helper`);
   }
   const helper = read('src/lib/ai/refusal-client.ts');
-  const n = (helper.match(/window\.location\.href = "\/paywall"/g) ?? []).length;
-  const gated = (helper.match(/!refusal\.offerUpgrade \|\| isNativeApp\(\)\s*\?\s*\{ description \}\s*:\s*\{[\s\S]{0,300}?window\.location\.href = "\/paywall"/g) ?? []).length;
-  assert.equal(n, 1);
-  assert.equal(gated, n, 'the /paywall toast action is gated on isNativeApp()');
+  assert.match(helper, /refusal\.offerUpgrade && \(!isNativeApp\(\) \|\| iapAvailable\(\)\)\s*\? \{ label: "See plans", onClick: openPlans \}/, 'gated in the app on App Store sales');
   // The in-conversation line: no upgrade wording in the app (behaviour is
   // covered in tests/ai-limit-truth.test.mjs).
-  assert.match(read('src/lib/ai/refusal.ts'), /const offerUpgrade = !opts\.native;/);
+  assert.match(read('src/lib/ai/refusal.ts'), /const sells = !opts\.native \|\| opts\.appSells === true;/);
   const companion = read('src/routes/companion.tsx');
   assert.match(companion, /function VoiceTrialUsedUp\(\) \{\s*if \(useIsNativeApp\(\)\) \{/);
 });
@@ -135,8 +130,8 @@ test('every link or redirect to /paywall or /pricing in the app UI is gated', ()
     'src/components/site/AppSidebar.tsx', 'src/components/site/SiteHeader.tsx', 'src/components/site/SiteFooter.tsx',
     // The list of pages the free app never shows (they lead Home).
     'src/lib/native-request.ts',
-    // The shared AI-refusal toast: its Upgrade action is gated on isNativeApp() (asserted above).
-    'src/lib/ai/refusal-client.ts',
+    // Opens the plans for the shared AI-refusal toast, whose action is gated (asserted above).
+    'src/lib/entitlements/plan-navigation.ts', 'src/components/subscription/StoreEntitlementResync.tsx',
     // The App Store paywall itself: its only reference is the sign-in return path back to /paywall.
     'src/components/subscription/NativeSubscription.tsx']);
   assert.equal((read('src/components/subscription/NativeSubscription.tsx').match(/"\/(paywall|pricing)"/g) ?? []).length, 1);

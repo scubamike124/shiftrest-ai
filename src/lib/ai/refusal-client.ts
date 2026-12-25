@@ -8,15 +8,19 @@
 
 import { toast } from "sonner";
 import { isNativeApp } from "@/lib/native-app";
+import { iapAvailable } from "@/lib/entitlements/iap-bridge";
+import { offerFreeAccess, openPlans } from "@/lib/entitlements/plan-navigation";
 import { describeAIRefusal, type AIRefusal } from "./refusal";
 
 export type { AIRefusal } from "./refusal";
+
+const surface = () => ({ native: isNativeApp(), appSells: iapAvailable() });
 
 /** Read a non-OK AI response. Consumes the body. */
 export async function readAIRefusal(resp: Response): Promise<AIRefusal> {
   const body = await resp.json().catch(() => null);
   return describeAIRefusal(resp.status, body, {
-    native: isNativeApp(),
+    ...surface(),
     retryAfterHeader: resp.headers.get("retry-after"),
   });
 }
@@ -33,7 +37,7 @@ export function aiRefusalTextFromBody(
   retryAfterHeader?: string | null,
 ): string {
   return aiRefusalText(
-    describeAIRefusal(status, body, { native: isNativeApp(), retryAfterHeader }),
+    describeAIRefusal(status, body, { ...surface(), retryAfterHeader }),
     fallback,
   );
 }
@@ -45,27 +49,22 @@ export function aiRefusalText(refusal: AIRefusal, fallback: string): string {
 }
 
 /**
- * Show the refusal as a toast. The Upgrade action appears only for the user's
- * own allowance and never inside the native app (App Store Guideline 3.1.1).
+ * Show the refusal as a toast, with one way on where there is one: start the
+ * free 24 hours, or see the plans. In the app the plans appear only when that
+ * build sells Premium through Apple (App Store Guideline 3.1.1).
  */
 export function toastAIRefusal(refusal: AIRefusal, fallback: string): void {
   if (refusal.kind === "other") {
     toast.error(refusal.serverMessage || fallback);
     return;
   }
-  const description = refusal.description ?? undefined;
-  toast.error(
-    refusal.title,
-    !refusal.offerUpgrade || isNativeApp()
-      ? { description }
-      : {
-          description,
-          action: {
-            label: "Upgrade",
-            onClick: () => {
-              window.location.href = "/paywall";
-            },
-          },
-        },
-  );
+  const action = refusal.offerFreeAccess
+    ? { label: "Start", onClick: offerFreeAccess }
+    : refusal.offerUpgrade && (!isNativeApp() || iapAvailable())
+      ? { label: "See plans", onClick: openPlans }
+      : undefined;
+  toast.error(refusal.title, {
+    description: refusal.description ?? undefined,
+    ...(action && { action }),
+  });
 }

@@ -13,10 +13,20 @@
 // carry an upgrade prompt (never inside the native app, Guideline 3.1.1).
 
 import { formatNextFree } from "./allowance";
+import {
+  FREE_ACCESS_LIMIT,
+  noAccessCopy,
+  PREMIUM_REQUIRED,
+  type NoAccessReason,
+} from "@/lib/entitlements/access-copy";
 
 export const AI_REFUSAL = {
   /** The user's own allowance over the rolling window is used up. HTTP 429. */
   DAILY_LIMIT: "daily_limit",
+  /** No Premium, and the free 24 hours are over or not started (body: accessEndedBody). HTTP 403. */
+  PREMIUM_REQUIRED,
+  /** The free 24 hours run, but their AI allowance is used up; nothing frees up later. HTTP 429. */
+  FREE_ACCESS_LIMIT,
   /** Too many requests in a minute from this user. HTTP 429 + retry_after_seconds. */
   RATE_LIMITED: "rate_limited",
   /** The AI provider rate-limited RestPilot. Not the user's limit. HTTP 503. */
@@ -135,6 +145,8 @@ export function providerFailureResponse(upstreamStatus: number | null): Response
 // ---------------------------------------------------------------- client side
 
 export type AIRefusalKind =
+  | "premium_required"
+  | "free_access_limit"
   | "daily_limit"
   | "rate_limited"
   | "provider_busy"
@@ -155,10 +167,13 @@ export type AIRefusal = {
   /** Seconds to wait (rate limit / provider busy), when known. */
   retryAfterSeconds: number | null;
   /**
-   * True ONLY for the user's own allowance, and never inside the native app
-   * (App Store Guideline 3.1.1). No other refusal may show an upgrade prompt.
+   * True ONLY for the user's own allowance or missing Premium, and in the app
+   * only when that build sells Premium through Apple (App Store Guideline
+   * 3.1.1). No other refusal may show an upgrade prompt.
    */
   offerUpgrade: boolean;
+  /** The free 24 hours have not been started: offer to start them. */
+  offerFreeAccess?: boolean;
   /** Daily-limit refusals only: ISO time more allowance frees up (`next_free_at`), when the server said. */
   nextFreeAt?: string | null;
   /** The server's own error text, for refusals this helper has no copy for. */
@@ -184,7 +199,10 @@ export function describeAIRefusal(
   status: number,
   body: unknown,
   opts: {
+    /** Inside the app. */
     native: boolean;
+    /** This app build sells Premium through Apple. */
+    appSells?: boolean;
     retryAfterHeader?: string | null;
     /** For the next-free time: the clock, the viewer's IANA zone (default: the device's) and locale. */
     now?: number | Date;
@@ -200,6 +218,8 @@ export function describeAIRefusal(
 
   let kind: AIRefusalKind = "other";
   if (code === AI_REFUSAL.DAILY_LIMIT) kind = "daily_limit";
+  else if (code === AI_REFUSAL.PREMIUM_REQUIRED) kind = "premium_required";
+  else if (code === AI_REFUSAL.FREE_ACCESS_LIMIT) kind = "free_access_limit";
   else if (code === AI_REFUSAL.RATE_LIMITED) kind = "rate_limited";
   else if (code === AI_REFUSAL.PROVIDER_BUSY) kind = "provider_busy";
   else if (code === AI_REFUSAL.PROVIDER_ERROR) kind = "request_rejected";
@@ -215,9 +235,35 @@ export function describeAIRefusal(
 
   const base = { code, retryAfterSeconds, serverMessage: rawMessage ?? rawError };
 
+  const sells = !opts.native || opts.appSells === true;
   switch (kind) {
+    case "premium_required": {
+      const reason: NoAccessReason =
+        b.reason === "not_started" || b.reason === "used_before" ? b.reason : "ended";
+      const { title, description } = noAccessCopy(reason, sells);
+      return {
+        ...base,
+        kind,
+        retryAfterSeconds: null,
+        title,
+        description,
+        chatMessage: `${title} ${description}`,
+        offerUpgrade: sells && reason !== "not_started",
+        offerFreeAccess: reason === "not_started",
+      };
+    }
+    case "free_access_limit":
+      return {
+        ...base,
+        kind,
+        retryAfterSeconds: null,
+        title: "You've used the AI allowance of your free 24 hours.",
+        description: sells ? "RestPilot Premium has a larger allowance." : null,
+        chatMessage: `You've used the AI allowance of your free 24 hours. ${SAVED}, and everything else in RestPilot stays open.${sells ? " RestPilot Premium has a larger allowance." : ""}`,
+        offerUpgrade: sells,
+      };
     case "daily_limit": {
-      const offerUpgrade = !opts.native;
+      const offerUpgrade = sells;
       // The server may say exactly when more frees up (`next_free_at`, alias
       // `resets_at`). Anything unusable falls back to the generic text.
       const next = formatNextFree(b.next_free_at ?? b.resets_at, opts.now ?? Date.now(), {

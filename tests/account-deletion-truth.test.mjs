@@ -20,8 +20,9 @@ test("billing rows, legal acceptances and logs are deleted with the account, and
   assert.equal(read("src/routes/profile.tsx").match(/log of the emails sent to your address/g).length, 2);
 });
 
-function deletion({ stripeFails }) {
+function deletion({ stripeFails, rpcError = null }) {
   const alerts = [];
+  const order = [];
   const table = () => ({
     select: () => ({ eq: async () => ({ data: [{ stripe_subscription_id: "sub_1", environment: "live", status: "active" }] }) }),
     delete: () => ({ eq: async () => ({ error: null }) }),
@@ -33,17 +34,19 @@ function deletion({ stripeFails }) {
     "@/integrations/supabase/client.server": {
       supabaseAdmin: {
         from: table,
-        auth: { admin: { getUserById: async () => ({ data: { user: { email: "sam@example.test" } } }), deleteUser: async () => ({ error: null }) } },
+        auth: { admin: { getUserById: async () => ({ data: { user: { email: "sam@example.test" } } }), deleteUser: async () => (order.push("deleteUser"), { error: null }) } },
+        rpc: async (name, args) => (order.push(`${name} ${args._user_id}`), { error: rpcError }),
       },
     },
     "@/lib/stripe.server": {
       createStripeClient: () => ({ subscriptions: { cancel: async () => { if (stripeFails) throw new Error("down"); } } }),
     },
+    "@/lib/entitlements/store-errors": loadTs("src/lib/entitlements/store-errors.ts"),
     "@/lib/email/send.server": { sendTransactionalEmailServer: async () => undefined },
     "@/lib/ops/alert.server": { notifyOwner: async (a) => void alerts.push(a) },
   };
   const { deleteAccountFn } = loadTs("src/lib/account.functions.ts", { modules, globals: { console: { error() {} } } });
-  return deleteAccountFn({ context: { userId: "u1" } }).then((result) => ({ result, alert: alerts[0], alerts }));
+  return deleteAccountFn({ context: { userId: "u1" } }).then((result) => ({ result, alert: alerts[0], alerts, order }));
 }
 
 test("a failed Stripe cancellation does not block the deletion but alerts the owner with the subscription", async () => {
@@ -57,4 +60,12 @@ test("a normal deletion raises no alarm, and the alert keeps no email address of
   const { alert, alerts } = await deletion({ stripeFails: false });
   assert.equal(alert.severity, "warning");
   assert.doesNotMatch(JSON.stringify(alerts), /example\.test/);
+});
+
+test("the free 24 hours are remembered just before the account goes, and a failure there never stops the deletion", async () => {
+  for (const rpcError of [null, { code: "PGRST202" }, { code: "57014" }]) {
+    const { result, order } = await deletion({ stripeFails: false, rpcError });
+    assert.equal(result.ok, true);
+    assert.deepEqual(order, ["free_access_remember u1", "deleteUser"]);
+  }
 });

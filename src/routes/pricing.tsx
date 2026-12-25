@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check } from "lucide-react";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
 import { useIsNativeApp, useWebOnlyAfterMount } from "@/lib/native-app";
+import { FREE_START, PLAN_TABLE } from "@/lib/entitlements/access-copy";
 import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
 
 export const Route = createFileRoute("/pricing")({
@@ -37,37 +38,18 @@ const tiers = [
     name: "Monthly",
     price: "$7.99",
     cadence: "/ month",
-    trial: "14-day free trial",
-    perks: [
-      "AI coach with memory",
-      "Long Clock (7-day plan)",
-      "Recovery playbooks",
-      "Multi-employer rotations",
-    ],
+    note: "Cancel anytime",
+    perks: ["AI sleep coach with memory", "Spoken answers and live voice", "Larger AI allowance"],
     featured: false,
   },
   {
     name: "Annual",
     price: "$49.99",
     cadence: "/ year",
-    trial: "Save 48% vs monthly",
-    perks: [
-      "Everything in Monthly",
-      "Priority AI capacity",
-      "Early access to new models",
-      "Best for committed planners",
-    ],
+    note: "Save 48% vs monthly",
+    perks: ["Everything in Monthly", "One payment a year"],
     featured: true,
   },
-];
-
-const matrix = [
-  { label: "AI Coach with memory", values: [true, true] },
-  { label: "Long Clock (7-day plan)", values: [true, true] },
-  { label: "Multi-employer rotations", values: [true, true] },
-  { label: "Recovery playbooks", values: [true, true] },
-  { label: "Priority AI capacity", values: [false, true] },
-  { label: "Early access to new models", values: [false, true] },
 ];
 
 function Pricing() {
@@ -99,9 +81,10 @@ function Pricing() {
           </h1>
           <p className="mx-auto mt-5 max-w-xl text-base text-muted-foreground">
             {checkoutOn
-              ? "Cancel anytime. Billed securely through Stripe. Every plan includes the full RestPilot AI feature set."
-              : `Cancel anytime. Every plan includes the full RestPilot AI feature set. ${APP_ONLY_PURCHASE_NOTE}`}
+              ? "Cancel anytime. Billed securely through Stripe. Both plans include the same features."
+              : `Cancel anytime. Both plans include the same features. ${APP_ONLY_PURCHASE_NOTE}`}
           </p>
+          <p className="mx-auto mt-3 max-w-xl text-base text-muted-foreground">{FREE_START}</p>
         </div>
       </section>
 
@@ -128,7 +111,7 @@ function Pricing() {
                 </span>
                 <span className="text-sm text-muted-foreground">{t.cadence}</span>
               </p>
-              <p className="mt-1 text-xs text-indigo-glow">{t.trial}</p>
+              <p className="mt-1 text-xs text-indigo-glow">{t.note}</p>
               <ul className="mt-6 flex-1 space-y-2.5">
                 {t.perks.map((p) => (
                   <li key={p} className="flex items-start gap-2 text-sm">
@@ -163,25 +146,26 @@ function Pricing() {
 
       <section className="px-5 pb-24 lg:px-10 lg:pb-32">
         <div className="mx-auto w-full max-w-5xl overflow-hidden rounded-3xl border border-border/60 bg-card/40">
-          <div className="grid grid-cols-[2fr_1fr_1fr] border-b border-border/60 px-6 py-4 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+          <div className="grid grid-cols-[1.6fr_1fr_1fr_1fr] gap-2 border-b border-border/60 px-4 py-4 text-[10px] sm:px-6 sm:text-xs font-semibold uppercase tracking-widest text-muted-foreground">
             <span>Feature</span>
-            <span className="text-center">Monthly</span>
-            <span className="text-center">Annual</span>
+            <span className="text-center">Free</span>
+            <span className="text-center">First 24 hours</span>
+            <span className="text-center">Premium</span>
           </div>
-          {matrix.map((row) => (
+          {PLAN_TABLE.map((row) => (
             <div
               key={row.label}
-              className="grid grid-cols-[2fr_1fr_1fr] items-center border-b border-border/40 px-6 py-4 text-sm last:border-b-0"
+              className="grid grid-cols-[1.6fr_1fr_1fr_1fr] gap-2 items-center border-b border-border/40 px-4 py-4 text-sm sm:px-6 last:border-b-0"
             >
               <span className="text-foreground/90">{row.label}</span>
-              {row.values.map((v, i) => (
+              {[row.free, row.day, row.premium].map((v, i) => (
                 <span key={i} className="flex justify-center">
                   {v === true ? (
                     <Check className="h-4 w-4 text-indigo-glow" />
                   ) : v === false ? (
                     <span className="text-muted-foreground/50">—</span>
                   ) : (
-                    <span className="text-muted-foreground">{v}</span>
+                    <span className="text-center text-xs text-muted-foreground">{v}</span>
                   )}
                 </span>
               ))}

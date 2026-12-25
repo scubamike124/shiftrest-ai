@@ -1,39 +1,47 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { NativeSubscriptionNotice } from "@/components/native/NativeSubscriptionNotice";
 import { supabase } from "@/integrations/supabase/client";
 import {
   getEntitlementStatus,
   syncMyStoreEntitlement,
-  type EntitlementStatus,
 } from "@/lib/entitlements/entitlement.functions";
-import { confirmStoreChange } from "@/lib/entitlements/store-confirmation";
+import type { EntitlementStatus } from "@/lib/entitlements/entitlement.functions";
+import { confirmPurchases } from "@/lib/entitlements/store-confirmation";
 import { decidePaywall, type ManagePath } from "@/lib/entitlements/paywall-policy";
 import type { Entitlement, EntitlementSource } from "@/lib/entitlements/merge";
-import type { AppStorePlan, RevenueCatPackage } from "@/lib/entitlements/revenuecat";
 import {
-  APPLE_SUBSCRIPTIONS_URL,
+  nothingSigned,
+  type AppStorePlan,
+  type SignedPurchases,
+} from "@/lib/entitlements/app-store-products";
+import {
+  buy,
   currentSurface,
-  getStorefront,
   iapAvailable,
-  identify,
-  loadPackages,
-  purchase,
-  restore,
+  manageStoreSubscription,
+  readStore,
+  restoreStore,
+  storeErrorCode,
+  type StoreState,
 } from "@/lib/entitlements/iap-bridge";
+import { ALWAYS_FREE } from "@/lib/entitlements/access-copy";
+import { planReturn } from "@/lib/entitlements/plan-navigation";
+import { refreshAIAllowance } from "@/hooks/use-ai-allowance";
+import { FreeAccessLine, MY_ACCESS } from "./FreeAccess";
+import { toast } from "sonner";
 
-// In-app subscription screen for the iOS app shell. Rendered by
-// AppSubscriptionScreen only inside the native app with the RevenueCat key
-// and plugin present. Until the server also reports the Apple pipeline ready
-// (iapReady), it shows the existing neutral notice (#40) instead. It never
-// renders Stripe checkout, a Stripe portal or any link to buy on the website
-// (App Store Guideline 3.1.1). Website subscribers see their plan and a
-// plain-text note.
+// The plan screen of the iPhone app. Apple sells and bills; the price, the period and the payment sheet are Apple's.
+// Shown only in the app with the store plugin. Until the server can record a purchase (iapReady) it is the neutral
+// notice, so nobody pays for nothing. It never shows Stripe checkout, a website price, the Stripe portal or a hint to
+// buy on the website (App Store Guideline 3.1.1); a website subscriber sees their plan and who bills it.
 const PLAN_LABEL: Record<AppStorePlan, string> = { monthly: "Monthly", annual: "Annual" };
 const CADENCE: Record<AppStorePlan, string> = { monthly: "month", annual: "year" };
 
-type Packages = Partial<Record<AppStorePlan, RevenueCatPackage>>;
+/** Another RestPilot account owns the subscription of this iPhone's Apple Account, or Apple has a purchase that our
+ *  server could not be told about. In both cases nothing may be sold here. */
+type Hold = "other" | "unreachable" | null;
 
 function formatDate(ms: number | null): string | null {
   return ms === null ? null : new Date(ms).toLocaleDateString();
@@ -50,11 +58,14 @@ function StatusCard({ entitlement }: { entitlement: Entitlement }) {
   const detail =
     entitlement.state === "lifetime"
       ? "Lifetime access — thank you for being a Founding Member."
-      : entitlement.willRenew && until
-        ? `${entitlement.state === "trialing" ? "Free trial · first charge" : "Renews"} on ${until}`
-        : until
-          ? `Access continues until ${until}. It will not renew.`
-          : "Active";
+      : // Apple is still trying to take the payment. (A cancelled plan that runs out is "grace" too, but does not renew.)
+        entitlement.state === "grace" && entitlement.willRenew && entitlement.source === "apple"
+        ? `Apple could not take the payment${until ? `. Premium stays open until ${until}` : ""}. Check your payment method with Manage subscription.`
+        : entitlement.willRenew && until
+          ? `${entitlement.state === "trialing" ? "Free trial · first charge" : "Renews"} on ${until}`
+          : until
+            ? `Access continues until ${until}. It will not renew.`
+            : "Active";
   return (
     <section className="rounded-2xl border border-primary/30 bg-primary/10 p-5" aria-live="polite">
       <p className="text-sm font-semibold">
@@ -69,11 +80,11 @@ function StatusCard({ entitlement }: { entitlement: Entitlement }) {
 function ManageRow({
   source,
   path,
-  appleUrl,
+  onManage,
 }: {
   source: EntitlementSource;
   path: ManagePath;
-  appleUrl: string | null;
+  onManage: () => void;
 }) {
   if (source === "apple") {
     return (
@@ -83,14 +94,13 @@ function ManageRow({
           Change or cancel in Settings → your name → Subscriptions, or below. Cancel at least 24
           hours before renewal to avoid the next charge.
         </p>
-        <a
-          href={appleUrl ?? APPLE_SUBSCRIPTIONS_URL}
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          type="button"
+          onClick={onManage}
           className="mt-3 inline-flex min-h-11 items-center justify-center rounded-full border border-border px-5 font-semibold"
         >
           Manage subscription
-        </a>
+        </button>
       </div>
     );
   }
@@ -113,10 +123,7 @@ function PurchaseTerms() {
     <div className="rounded-xl border border-border bg-card/40 p-4 text-[11px] leading-relaxed text-muted-foreground">
       <p className="font-semibold text-foreground">Billing &amp; renewal</p>
       <ul className="mt-2 list-disc space-y-1 pl-4">
-        <li>
-          Payment is charged to your Apple Account at confirmation of purchase, or when an eligible
-          free trial ends.
-        </li>
+        <li>Payment is charged to your Apple Account when you confirm the purchase.</li>
         <li>
           The subscription renews automatically at the price shown unless it is canceled at least 24
           hours before the end of the current period.
@@ -129,10 +136,6 @@ function PurchaseTerms() {
           See the{" "}
           <Link to="/legal/terms" className="text-primary underline">
             Terms of Use
-          </Link>
-          ,{" "}
-          <Link to="/legal/subscription" className="text-primary underline">
-            Subscription Terms
           </Link>{" "}
           and{" "}
           <Link to="/legal/privacy" className="text-primary underline">
@@ -146,28 +149,24 @@ function PurchaseTerms() {
 }
 
 export function NativeSubscription() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   // Each account transition gets a new identity, including A → B → A.
   const [account, setAccount] = useState<{ id: string | null }>();
   const currentAccount = useRef(account);
   const userId = account?.id;
   const isCurrent = useCallback(() => !!account && currentAccount.current === account, [account]);
-  async function stillSignedIn() {
+  const stillSignedIn = useCallback(async () => {
     const { data, error } = await supabase.auth.getSession();
     return !error && !!userId && data.session?.user.id === userId && isCurrent();
-  }
+  }, [userId, isCurrent]);
   const [status, setStatus] = useState<EntitlementStatus | null>(null);
-  const [storefront, setStorefront] = useState<string | null>(null);
-  const [packages, setPackages] = useState<Packages>({});
-  // The App Store SDK must be identified as THIS user before Buy or Restore,
-  // or a purchase could attach to a previously signed-in account.
-  const [storeUser, setStoreUser] = useState<string | null>(null);
-  const [plansState, setPlansState] = useState<"loading" | "ready" | "error">("loading");
-  const [busy, setBusy] = useState<null | "purchase" | "restore">(null);
+  const [store, setStore] = useState<StoreState | "loading" | "error">("loading");
+  const [hold, setHold] = useState<Hold>(null);
+  // What Apple signed last: kept so that only our server is asked again, never Apple.
+  const signed = useRef<SignedPurchases | null>(null);
+  const [busy, setBusy] = useState<null | "purchase" | "restore" | "confirm">(null);
   const [message, setMessage] = useState<string | null>(null);
-  const queryClient = useQueryClient();
-  const iapReady = status !== null && "entitlement" in status && status.iapReady;
-  // Client (key + plugin) AND server (IAP on, secrets, migration) both ready.
-  const canIap = iapAvailable() && iapReady;
 
   useEffect(() => {
     // INITIAL_SESSION also supplies the initial identity without a racing read.
@@ -178,10 +177,10 @@ export function NativeSubscription() {
       setAccount(currentAccount.current);
       setBusy(null);
       setStatus(null);
+      setStore("loading");
+      setHold(null);
       setMessage(null);
-      setStoreUser(null);
-      setStorefront(null);
-      setPackages({});
+      signed.current = null;
     });
     return () => {
       currentAccount.current = undefined;
@@ -189,49 +188,63 @@ export function NativeSubscription() {
     };
   }, []);
 
-  const [plansAttempt, setPlansAttempt] = useState(0);
-  const refresh = useCallback(async () => {
-    setStatus(null);
-    try {
-      const next = await getEntitlementStatus();
-      if (isCurrent()) setStatus(next);
-    } catch {
-      if (isCurrent())
-        setStatus({ error: "Subscription status is unavailable. Please try again." });
-    }
-  }, [isCurrent]);
-
-  useEffect(() => {
-    if (userId) void refresh();
-  }, [userId, refresh]);
-
-  useEffect(() => {
-    if (!userId) return;
-    setStoreUser(null);
-    setPackages({});
-    setPlansState("loading");
-    if (!canIap) return;
-    let current = true;
-    (async () => {
-      try {
-        await identify(userId);
-        if (!current || !isCurrent()) return;
-        setStoreUser(userId);
-        const country = await getStorefront();
-        if (!current || !isCurrent()) return;
-        setStorefront(country);
-        const loaded = await loadPackages();
-        if (!current || !isCurrent()) return;
-        setPackages(loaded);
-        setPlansState("ready");
-      } catch {
-        if (current && isCurrent()) setPlansState("error");
+  /** Tells our server what Apple signed. Answers null when the account changed meanwhile. */
+  const confirm = useCallback(
+    async (purchases: SignedPurchases) => {
+      signed.current = purchases;
+      const answer = await confirmPurchases(
+        () => syncMyStoreEntitlement({ data: purchases }),
+        stillSignedIn,
+      );
+      if (!answer || !isCurrent()) return null;
+      if ("status" in answer) setStatus(answer.status);
+      const holds = purchases.held.length > 0;
+      setHold(
+        answer.result === "other"
+          ? "other"
+          : answer.result === "unreachable" && holds
+            ? "unreachable"
+            : null,
+      );
+      if (answer.result === "active") {
+        void queryClient.invalidateQueries({ queryKey: ["subscription-state"] });
+        void queryClient.invalidateQueries({ queryKey: MY_ACCESS });
+        void refreshAIAllowance();
       }
-    })();
-    return () => {
-      current = false;
-    };
-  }, [userId, canIap, plansAttempt, isCurrent]);
+      return answer.result;
+    },
+    [queryClient, stillSignedIn, isCurrent],
+  );
+
+  const load = useCallback(async () => {
+    setStatus(null);
+    setStore("loading");
+    setHold(null);
+    let next: EntitlementStatus;
+    try {
+      next = await getEntitlementStatus();
+    } catch {
+      next = { error: "Subscription status is unavailable. Please try again." };
+    }
+    if (!isCurrent()) return;
+    if (!("entitlement" in next) || !next.iapReady || !iapAvailable()) return setStatus(next);
+    try {
+      const read = await readStore();
+      if (!isCurrent()) return;
+      // A purchase the server may not know yet comes first: nobody is offered a plan they already pay for.
+      if (!nothingSigned(read.purchases)) await confirm(read.purchases);
+      if (!isCurrent()) return;
+      setStore(read);
+    } catch {
+      if (!isCurrent()) return;
+      setStore("error");
+    }
+    setStatus((known) => known ?? next);
+  }, [confirm, isCurrent]);
+
+  useEffect(() => {
+    if (userId) void load();
+  }, [userId, load]);
 
   if (userId === undefined)
     return <p className="px-5 py-16 text-center text-muted-foreground">Loading…</p>;
@@ -253,47 +266,36 @@ export function NativeSubscription() {
     );
   }
 
-  // Server pipeline not ready (IAP off, secrets missing or migration not
-  // applied): keep the existing neutral screen. Nothing can be bought.
+  // The server cannot record a purchase yet: the neutral screen. Nothing can be bought.
   if (status && "entitlement" in status && !status.iapReady) return <NativeSubscriptionNotice />;
 
   const entitlement = status && "entitlement" in status ? status.entitlement : null;
+  const canIap = iapAvailable() && !!entitlement;
   const decision = decidePaywall({
     surface: currentSurface(),
     iapAvailable: canIap,
-    storefront,
+    storefront: null,
     // No link to buy on the website, in any storefront (owner decision).
     usExternalLinkEnabled: false,
     webCheckoutEnabled: false,
     entitlement,
   });
 
-  async function afterStoreChange(action: "purchase" | "restore") {
-    try {
-      const result = await confirmStoreChange(
-        action,
-        () => syncMyStoreEntitlement(),
-        stillSignedIn,
-      );
-      if (!result || !isCurrent()) return;
-      const next = "error" in result.status ? await getEntitlementStatus() : result.status;
-      if (!(await stillSignedIn())) return;
-      setMessage(result.message);
-      setStatus(next);
-      void queryClient.invalidateQueries({ queryKey: ["subscription-state"] });
-    } catch {
-      if (!isCurrent()) return;
-      setMessage("Couldn't confirm with the App Store yet. Tap Restore purchases in a minute.");
-    }
+  /** After buying: back to where they were, with the feature open. Without such a place, the plan is shown here. */
+  function finish() {
+    toast.success("RestPilot Premium is active. Thank you.");
+    const from = planReturn(new URLSearchParams(window.location.search).get("from"));
+    if (from) void navigate({ to: from as never, replace: true });
   }
 
   async function onBuy(plan: AppStorePlan) {
-    const pkg = packages[plan];
-    if (!pkg || busy || !userId || storeUser !== userId || !isCurrent()) return;
+    const product =
+      typeof store === "object" ? store.products.find((p) => p.plan === plan) : undefined;
+    if (!product || busy || !userId || !isCurrent()) return;
     setBusy("purchase");
     setMessage(null);
     try {
-      // Double-billing guard: re-check right before opening the App Store sheet.
+      // Someone may have subscribed on the website or another phone meanwhile: ask right before Apple's sheet opens.
       const latest = await getEntitlementStatus();
       if (!(await stillSignedIn())) return;
       if (
@@ -312,15 +314,30 @@ export function NativeSubscription() {
         );
         return;
       }
-      await identify(userId); // no-op when already this user; never buy as someone else
-      if (!(await stillSignedIn())) return;
-      const result = await purchase(pkg);
-      if (result === "cancelled" || !(await stillSignedIn())) return;
-      await afterStoreChange("purchase");
-    } catch {
+      const result = await buy(product.id, userId);
       if (!isCurrent()) return;
+      if (result.outcome === "cancelled") return;
+      if (result.outcome === "pending") {
+        setMessage(
+          "Your purchase is waiting for approval. Premium opens by itself once it is approved.",
+        );
+        return;
+      }
+      const confirmed = await confirm(result.purchases);
+      if (confirmed === "active") finish();
+      // Apple said "bought"; our server not agreeing is our problem to clear up, never a reason to sell again.
+      else if (confirmed === "nothing") setHold("unreachable");
+    } catch (error) {
+      if (!isCurrent()) return;
+      const code = storeErrorCode(error);
       setMessage(
-        "We couldn't confirm the purchase. Check your App Store subscriptions before trying again.",
+        code === "OFFLINE"
+          ? "The App Store can't be reached. Check your connection and try again."
+          : code === "UNAVAILABLE"
+            ? "This plan isn't available right now. Please try again later."
+            : code === "BUSY"
+              ? "Another App Store window is still open."
+              : "The purchase wasn't completed. If Apple shows a charge, tap Restore purchases before trying again.",
       );
     } finally {
       if (isCurrent()) setBusy(null);
@@ -328,25 +345,43 @@ export function NativeSubscription() {
   }
 
   async function onRestore() {
-    if (busy || !userId || storeUser !== userId || !isCurrent()) return;
+    if (busy || !isCurrent()) return;
     setBusy("restore");
     setMessage(null);
     try {
-      await identify(userId);
+      const read = await restoreStore();
       if (!(await stillSignedIn())) return;
-      await restore();
-      if (!(await stillSignedIn())) return;
-      await afterStoreChange("restore");
-    } catch {
+      const result = nothingSigned(read.purchases) ? "nothing" : await confirm(read.purchases);
       if (!isCurrent()) return;
+      setStore(read);
+      if (result === "active") setMessage("Purchases restored. RestPilot Premium is active.");
+      if (result === "unreachable" && read.purchases.held.length === 0)
+        setMessage("We couldn't check with our server. Check your connection and try again.");
+      if (result === "nothing")
+        setMessage("No active App Store subscription was found for this Apple Account.");
+    } catch (error) {
+      if (!isCurrent() || storeErrorCode(error) === "CANCELLED") return;
       setMessage("Restore didn't complete. Check your connection and try again.");
     } finally {
       if (isCurrent()) setBusy(null);
     }
   }
 
-  const appleUrl = status && "entitlement" in status ? status.appleManagementUrl : null;
-  const plans = (["monthly", "annual"] as const).filter((p) => packages[p]);
+  async function onCheckAgain() {
+    if (busy || !signed.current || !isCurrent()) return;
+    setBusy("confirm");
+    if ((await confirm(signed.current)) === "active") finish();
+    if (isCurrent()) setBusy(null);
+  }
+
+  function onManage() {
+    setMessage(null);
+    manageStoreSubscription().catch(() => {
+      if (isCurrent()) setMessage("Open Settings → your name → Subscriptions to manage it.");
+    });
+  }
+
+  const sellable = decision.view === "purchase" && !hold;
 
   return (
     <section
@@ -360,6 +395,7 @@ export function NativeSubscription() {
         <h1 className="mt-3 text-3xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
           Your plan
         </h1>
+        <FreeAccessLine className="mt-2 text-sm text-muted-foreground" />
       </header>
 
       {status && "error" in status && (
@@ -367,7 +403,7 @@ export function NativeSubscription() {
           <p>{status.error}</p>
           <button
             type="button"
-            onClick={() => void refresh()}
+            onClick={() => void load()}
             className="mt-3 min-h-11 rounded-full border border-border px-5 font-semibold"
           >
             Try again
@@ -389,12 +425,12 @@ export function NativeSubscription() {
               role="alert"
               className="rounded-2xl border border-destructive/40 bg-destructive/10 p-4 text-sm"
             >
-              You have more than one renewing RestPilot subscription. Cancel one of them below so
-              you are not charged twice.
+              You have more than one renewing RestPilot subscription. Cancel one of them so you are
+              not charged twice.
             </p>
           )}
           {decision.manage.map((m) => (
-            <ManageRow key={m.source} source={m.source} path={m.path} appleUrl={appleUrl} />
+            <ManageRow key={m.source} source={m.source} path={m.path} onManage={onManage} />
           ))}
         </>
       )}
@@ -412,65 +448,107 @@ export function NativeSubscription() {
             </p>
           </section>
           {decision.manage.map((m) => (
-            <ManageRow key={m.source} source={m.source} path={m.path} appleUrl={appleUrl} />
+            <ManageRow key={m.source} source={m.source} path={m.path} onManage={onManage} />
           ))}
         </>
       )}
 
-      {decision.view === "purchase" &&
-        (plansState === "loading" ? (
-          <p className="text-muted-foreground" aria-live="polite">
-            Loading plans…
+      {decision.view === "purchase" && hold && (
+        <section role="alert" className="rounded-2xl border border-border bg-card p-5 text-sm">
+          {hold === "other" ? (
+            <>
+              <p className="font-semibold">This Apple Account already pays for RestPilot Premium</p>
+              <p className="mt-1 text-muted-foreground">
+                The subscription belongs to another RestPilot account. Sign in with that account to
+                use it. Buying again here would not add anything.
+              </p>
+              <button
+                type="button"
+                onClick={onManage}
+                className="mt-3 min-h-11 rounded-full border border-border px-5 font-semibold"
+              >
+                Manage subscription
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="font-semibold">Apple has your purchase</p>
+              <p className="mt-1 text-muted-foreground">
+                We couldn&apos;t confirm it with our server yet. You don&apos;t need to buy again:
+                Premium opens as soon as the connection works.
+              </p>
+              <button
+                type="button"
+                onClick={() => void onCheckAgain()}
+                disabled={busy !== null}
+                className="mt-3 min-h-11 rounded-full border border-border px-5 font-semibold disabled:opacity-60"
+              >
+                {busy === "confirm" ? "Checking…" : "Check again"}
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {sellable && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Premium keeps the AI sleep coach, spoken answers and live voice conversations open, with
+            a larger allowance. {ALWAYS_FREE}
           </p>
-        ) : plansState === "error" || plans.length === 0 ? (
-          <div className="text-sm text-muted-foreground">
-            <p>Subscriptions are not available right now.</p>
-            <button
-              type="button"
-              onClick={() => setPlansAttempt((n) => n + 1)}
-              className="mt-3 min-h-11 rounded-full border border-border px-5 font-semibold text-foreground"
-            >
-              Try again
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="grid gap-3">
-              {plans.map((plan) => {
-                const product = packages[plan]!.product;
-                const freeTrial = product.introPrice?.price === 0;
-                return (
-                  <button
-                    key={plan}
-                    type="button"
-                    disabled={busy !== null || storeUser !== userId}
-                    onClick={() => void onBuy(plan)}
-                    className="flex min-h-16 flex-col items-start rounded-2xl border border-border bg-card p-4 text-left disabled:opacity-60"
-                  >
-                    <span className="font-semibold">
-                      {PLAN_LABEL[plan]} · {product.priceString ?? ""} / {CADENCE[plan]}
-                    </span>
-                    {freeTrial && (
-                      <span className="text-xs text-primary">
-                        14-day free trial for eligible new subscribers, then {product.priceString} /{" "}
-                        {CADENCE[plan]}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+          {store === "loading" ? (
+            <p className="text-muted-foreground" aria-live="polite">
+              Loading plans…
+            </p>
+          ) : store === "error" || store.products.length === 0 ? (
+            <div className="text-sm text-muted-foreground">
+              <p>The App Store plans can&apos;t be loaded right now.</p>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="mt-3 min-h-11 rounded-full border border-border px-5 font-semibold text-foreground"
+              >
+                Try again
+              </button>
             </div>
-            <PurchaseTerms />
-            <a
-              href={APPLE_SUBSCRIPTIONS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="self-start text-sm font-semibold text-primary underline"
-            >
-              Manage App Store subscriptions
-            </a>
-          </>
-        ))}
+          ) : (
+            <>
+              {!store.canPay && (
+                <p className="text-sm">Purchases are switched off on this iPhone (Screen Time).</p>
+              )}
+              <div className="grid gap-3">
+                {(["monthly", "annual"] as const).map((plan) => {
+                  const product = store.products.find((p) => p.plan === plan);
+                  return product ? (
+                    <button
+                      key={plan}
+                      type="button"
+                      disabled={busy !== null || !store.canPay}
+                      onClick={() => void onBuy(plan)}
+                      className="flex min-h-16 flex-col items-start rounded-2xl border border-border bg-card p-4 text-left disabled:opacity-60"
+                    >
+                      <span className="font-semibold">
+                        {PLAN_LABEL[plan]} · {product.price} / {CADENCE[plan]}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {product.price} every {CADENCE[plan]} until you cancel
+                      </span>
+                    </button>
+                  ) : null;
+                })}
+              </div>
+              <PurchaseTerms />
+              <button
+                type="button"
+                onClick={onManage}
+                className="min-h-11 self-start text-sm font-semibold text-primary underline"
+              >
+                Manage subscription
+              </button>
+            </>
+          )}
+        </>
+      )}
 
       {decision.view === "unavailable" && (
         <p className="text-muted-foreground">
@@ -478,7 +556,7 @@ export function NativeSubscription() {
         </p>
       )}
 
-      {decision.restore && decision.view !== "loading" && storeUser === userId && (
+      {decision.restore && decision.view !== "loading" && (
         <button
           type="button"
           onClick={() => void onRestore()}

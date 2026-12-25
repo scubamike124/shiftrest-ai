@@ -1,7 +1,7 @@
 // Regression lock for the production website Stripe checkout (owner: "Preserve
 // the existing Lovable website and Stripe checkout"). Runs the real handler
 // with Stripe/Supabase replaced, as a normal browser request, and pins the
-// exact Stripe requests monthly and annual send, including the 14-day trial.
+// exact Stripe requests monthly and annual send, without a trial (owner decision, Dec 2026).
 // Any change to what the website sends Stripe must fail here first.
 import test from 'node:test';
 import { assert, billingHarness } from './_native-harness.mjs';
@@ -14,7 +14,7 @@ const session = (priceId, customer) => ({
   return_url: RETURN,
   customer,
   metadata: { userId: 'user-123', priceId },
-  subscription_data: { metadata: { userId: 'user-123' }, trial_period_days: 14 },
+  subscription_data: { metadata: { userId: 'user-123' } },
 });
 
 for (const priceId of ['restpilot_monthly', 'restpilot_annual']) {
@@ -48,10 +48,10 @@ for (const priceId of ['restpilot_monthly', 'restpilot_annual']) {
     assert.deepEqual(reqs.at(-1)[1], session(priceId, 'cus_email'));
   });
 
-  test(`website ${priceId}: 14-day free trial is present`, async () => {
+  test(`website ${priceId}: no trial is sent to Stripe`, async () => {
     const h = billingHarness({ webCheckout: true });
     await h.checkout(priceId);
-    assert.equal(h.requests().at(-1)[1].subscription_data.trial_period_days, 14);
+    assert.equal('trial_period_days' in h.requests().at(-1)[1].subscription_data, false);
   });
 }
 

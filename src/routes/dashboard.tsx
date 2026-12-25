@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
 import { CompanionIntroSheet } from "@/components/companion/CompanionIntroSheet";
+import { FreeAccessNote } from "@/components/subscription/FreeAccess";
 import { CompanionHero } from "@/components/home/CompanionHero";
 import { HomeCard, HomeCardHeader } from "@/components/home/HomeCard";
 import { SleepSoundsCard } from "@/components/home/SleepSoundsCard";
@@ -415,6 +416,7 @@ function Dashboard() {
 
       <OfflineBanner userId={userId} />
       <CompanionIntroSheet />
+      <FreeAccessNote />
 
       {insights && (
         <HomeCard accent className="!p-0">

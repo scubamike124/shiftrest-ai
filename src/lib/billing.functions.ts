@@ -3,6 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { isNativeAppRequest, NATIVE_PURCHASE_UNAVAILABLE } from "@/lib/native-app";
 import { webCheckoutEnabled, WEB_CHECKOUT_DISABLED_MESSAGE } from "@/lib/billing-flags";
 import { appleSubscriptionBlocksCheckout } from "@/lib/entitlements/checkout-guard";
+import { appSellsPremium } from "@/lib/entitlements/store-switch";
 import { isAllowedReturnUrl, RETURN_URL_REFUSED } from "@/lib/billing-return-url";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
@@ -14,7 +15,7 @@ import {
 type CheckoutResult = { clientSecret: string } | { error: string };
 type PortalResult = { url: string } | { error: string };
 
-// Prices that should NOT get a free trial (one-time purchase)
+// One-time prices, never sold as a subscription
 const ONE_TIME_PRICES = new Set(["restpilot_lifetime"]);
 // The $99 lifetime membership was permanently discontinued for new customers
 // (owner decision, Nov 14 2026). Only the recurring plans can be bought.
@@ -80,9 +81,8 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
     try {
       const { supabase, userId } = context;
       // Duplicate-billing guard: never sell a Stripe subscription to someone
-      // already subscribed through the App Store. Inert unless IAP_ENABLED=true,
-      // so with IAP off the requests sent to Stripe are unchanged.
-      if (process.env.IAP_ENABLED === "true") {
+      // already subscribed through the App Store.
+      if (appSellsPremium(process.env)) {
         const refusal = await appleSubscriptionBlocksCheckout(userId, process.env);
         if (refusal) return { error: refusal };
       }
@@ -95,7 +95,7 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
       const stripePrice = prices.data[0];
       // Hard guard: a known one-time price MUST be one-time in Stripe. If it
       // ever syncs as recurring, fail loudly instead of opening a subscription
-      // checkout with a trial.
+      // checkout.
       const forcedOneTime = ONE_TIME_PRICES.has(data.priceId);
       if (forcedOneTime && stripePrice.type === "recurring") {
         throw new Error(
@@ -107,7 +107,6 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
         throw new Error("Only monthly and annual subscriptions can be purchased.");
       }
       const isRecurring = !forcedOneTime && stripePrice.type === "recurring";
-      const offerTrial = isRecurring;
 
       const customerId = await resolveOrCreateCustomer(stripe, { email, userId });
 
@@ -132,10 +131,8 @@ export const createCheckoutSession = createServerFn({ method: "POST" })
         }),
         metadata: { userId, priceId: data.priceId },
         ...(isRecurring && {
-          subscription_data: {
-            metadata: { userId },
-            ...(offerTrial && { trial_period_days: 14 }),
-          },
+          // No trial: the free 24 hours (docs/storekit) need no checkout. A running trial keeps its terms at Stripe.
+          subscription_data: { metadata: { userId } },
         }),
       });
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadTs } from './_load-ts.mjs';
 
-const m = loadTs('src/lib/entitlements/merge.ts');
+const m = loadTs('src/lib/entitlements/merge.ts', { modules: { './store-switch': loadTs('src/lib/entitlements/store-switch.ts') } });
 const NOW = Date.parse('2026-11-14T12:00:00Z');
 const DAY = 86_400_000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -130,12 +130,11 @@ test('status Stripe environment: explicit, token-derived, else live (never throw
   assert.equal(m.statusStripeEnvironment({ PAYMENTS_ENVIRONMENT: 'bogus' }), 'live');
 });
 
-test('Apple environments: none unless IAP is on; sandbox only with its own opt-in', () => {
-  assert.deepEqual(m.appleEnvironmentsFrom({}), []);
-  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_HONOR_SANDBOX: 'true' }), []);
-  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_ENABLED: 'true' }), ['live']);
-  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_ENABLED: 'true', IAP_HONOR_SANDBOX: '1' }), ['live']);
-  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_ENABLED: 'true', IAP_HONOR_SANDBOX: 'true' }), ['live', 'sandbox']);
+test('Apple environments: real and sandbox purchases count, each can be switched off', () => {
+  assert.deepEqual(m.appleEnvironmentsFrom({}), ['live', 'sandbox']);
+  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_ENABLED: 'true' }), ['live', 'sandbox']);
+  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_HONOR_SANDBOX: 'false' }), ['live']);
+  assert.deepEqual(m.appleEnvironmentsFrom({ IAP_ENABLED: 'false' }), []);
 });
 
 test('voice adapter: billing grace right after an Apple free trial stays metered as a trial', () => {

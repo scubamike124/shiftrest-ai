@@ -1,6 +1,6 @@
 // RestPilot Apple IAP follow-ups on #63: (1) /legal/subscription covers both
 // billing paths and shows no website purchase link in the app; (2) the app
-// re-syncs the App Store entitlement on open/foreground; (3) rollback docs.
+// keeps the server in step with the App Store; (3) the set-up document.
 // Real code is run with mocked fetch/server fns. No network.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -111,110 +111,28 @@ test('/legal pages source: use the first-render-safe hook, not useIsNativeApp', 
   assert.doesNotMatch(read('src/routes/legal.subscription.tsx'), /Subscriptions are processed by our payment provider \(currently\s+Stripe\)\. By subscribing/);
 });
 
-// ---- (2) foreground re-sync -------------------------------------------------
-const resync = loadTs('src/lib/entitlements/store-resync.ts');
-const NOW = Date.UTC(2026, 10, 15);
-const DAY = 86_400_000;
-const ent = (channels = [], active = channels.length > 0) => ({ active, channels });
-const ok = (entitlement, iapReady = true) => ({ entitlement, appleManagementUrl: null, iapReady });
-const apple = (expiresAt) => ({ source: 'apple', plan: 'monthly', state: 'active', expiresAt, willRenew: true, environment: 'live' });
-const stripe = { source: 'stripe', plan: 'annual', state: 'active', expiresAt: NOW + 200 * DAY, willRenew: true, environment: 'live' };
-
-function harness(over = {}) {
-  const calls = { status: 0, sync: 0 };
-  const deps = {
-    isNativeApp: () => true,
-    iapAvailable: () => true,
-    userId: 'u1',
-    getStatus: async () => { calls.status++; return ok(ent()); },
-    sync: async () => { calls.sync++; return ok(ent([apple(NOW + 30 * DAY)])); },
-    now: () => NOW,
-    lastAttempt: new Map(),
-    ...over,
-  };
-  return { deps, calls };
-}
-
-test('resync: no-op on the web, without IAP, when signed out, when the server is not ready or errors', async () => {
-  for (const [name, over, outcome] of [
-    ['web', { isNativeApp: () => false }, 'skipped-web'],
-    ['iap not available', { iapAvailable: () => false }, 'skipped-not-ready'],
-    ['signed out', { userId: null }, 'skipped-signed-out'],
-    ['server iapReady false', { getStatus: async () => ok(ent(), false) }, 'skipped-not-ready'],
-    ['status error', { getStatus: async () => ({ error: 'x' }) }, 'skipped-not-ready'],
-  ]) {
-    const h = harness(over);
-    assert.equal(await resync.resyncStoreEntitlement(h.deps), outcome, name);
-    assert.equal(h.calls.sync, 0, name + ': no sync');
-  }
-  const web = harness({ isNativeApp: () => false });
-  await resync.resyncStoreEntitlement(web.deps);
-  assert.equal(web.calls.status, 0, 'web: not even a status read');
-});
-
-test('resync: syncs when the Apple row is missing/expired or near expiry; not otherwise', async () => {
-  let h = harness();
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced', 'no Apple access');
-  assert.equal(h.calls.sync, 1);
-  h = harness({ getStatus: async () => ok(ent([apple(NOW + 1 * DAY)])) });
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced', 'near expiry');
-  h = harness({ getStatus: async () => ok(ent([apple(NOW + 20 * DAY)])) });
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'skipped-not-needed', 'healthy Apple');
-  assert.equal(h.calls.sync, 0);
-  h = harness({ getStatus: async () => ok(ent([stripe])) });
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'skipped-not-needed', 'website subscriber');
-  assert.equal(h.calls.sync, 0);
-});
-
-test('resync: client throttle, failures swallowed, never throws', async () => {
-  const h = harness();
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced');
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'skipped-recent', 'foreground again straight away');
-  assert.equal(h.calls.sync, 1);
-  // no-Apple users wait longer than near-expiry users
-  h.deps.now = () => NOW + 60 * 60 * 1000;
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'skipped-recent', 'still within 6h for a user with no Apple access');
-  h.deps.now = () => NOW + 7 * 60 * 60 * 1000;
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced');
-  const bad = harness({ sync: async () => { throw new Error('boom'); } });
-  assert.equal(await resync.resyncStoreEntitlement(bad.deps), 'failed');
-  const err = harness({ sync: async () => ({ error: 'Still checking' }) });
-  assert.equal(await resync.resyncStoreEntitlement(err.deps), 'failed');
-  const statusThrows = harness({ getStatus: async () => { throw new Error('net'); } });
-  assert.equal(await resync.resyncStoreEntitlement(statusThrows.deps), 'failed');
-});
-
-test('resync: Apple access ending within 3 days is NOT re-asked within the 30 minute minimum gap', async () => {
-  const h = harness({ getStatus: async () => ok(ent([apple(NOW + 1 * DAY)])) });
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced');
-  h.deps.now = () => NOW + 29 * 60 * 1000;
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'skipped-recent');
-  assert.equal(h.calls.sync, 1);
-  h.deps.now = () => NOW + 31 * 60 * 1000;
-  assert.equal(await resync.resyncStoreEntitlement(h.deps), 'synced');
-  assert.equal(h.calls.sync, 2);
-});
-
-test('resync is wired: root mounts it for signed-in users; it renders nothing and has no purchase UI', () => {
+// ---- (2) keeping in step with the App Store: behaviour in app-store-client.test.mjs
+test('it is wired: root mounts it for signed-in people; it listens to opening, coming to the front and Apple, and sells nothing', () => {
   const root = read('src/routes/__root.tsx');
   assert.match(root, /\{signedIn && <StoreEntitlementResync \/>\}/);
   const c = read('src/components/subscription/StoreEntitlementResync.tsx');
-  assert.match(c, /return null;/);
-  assert.match(c, /syncMyStoreEntitlement\(\)/);
+  assert.match(c, /syncMyStoreEntitlement\(\{ data: purchases \}\)/);
   assert.match(c, /visibilitychange/);
-  assert.doesNotMatch(c, /purchase\(|restore\(|checkout|createCheckout|\/paywall|\/pricing/);
+  assert.match(c, /onStoreChanged\(run\)/);
+  assert.doesNotMatch(c, /buy\(|restoreStore|checkout|createCheckout|\/pricing/);
 });
 
-// ---- (3) rollback docs ------------------------------------------------------
-test('APPLE-IAP-SETUP rollback section states the safe order and the go/no-go', () => {
+test('/legal/subscription describes the free 24 hours and no trial that turns into a charge', () => {
+  const t = text(renderLegal('mounted-app'));
+  assert.match(t, /once, for 24 hours/);
+  assert.match(t, /no payment details, nothing is charged and nothing renews/);
+  assert.match(t, /one-way code made from your email address/);
+  assert.doesNotMatch(t, /when an eligible free trial ends|At the end of the trial, your plan will auto-renew/);
+});
+
+// ---- (3) the set-up document ------------------------------------------------
+test('APPLE-IAP-SETUP states the order, the way back and that no key or secret is needed', () => {
   const doc = read('docs/restpilot-upgrade-2026-11/APPLE-IAP-SETUP.md');
-  const sec = doc.slice(doc.indexOf('## 4. Rollback'), doc.indexOf('## 5.'));
-  assert.match(sec, /Stop NEW App Store sales[^\n]*remove `VITE_REVENUECAT_IOS_API_KEY` and Publish/);
-  assert.match(sec, /Keep `IAP_ENABLED=true` while ANY Apple subscriber exists/);
-  assert.match(sec, /hides their Premium/);
-  assert.match(sec, /disables Restore/);
-  assert.match(sec, /duplicate-billing guard inert/);
-  assert.match(sec, /`IAP_HONOR_SANDBOX` OFF after App Review/);
-  assert.match(sec, /sandbox and TestFlight purchases grant real Premium/);
-  assert.match(sec, /sandbox webhook from RevenueCat returns HTTP 200 with a valid signature[\s\S]*no-go/i);
+  for (const s of [/2026-12-25-premium\.sql[\s\S]*Publish/, /api\/public\/app-store\/notifications/, /No secret and no key/, /IAP_ENABLED=false/, /IAP_HONOR_SANDBOX=false/, /premium-rollback\.sql/]) assert.match(doc, s);
+  assert.doesNotMatch(doc, /REVENUECAT_|appl_/);
 });

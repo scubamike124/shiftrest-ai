@@ -11,22 +11,25 @@ import {
   type StoreEntitlementRow,
   type StripeSubscriptionRow,
 } from "./merge";
-import { isMissingRelationError, isStoreNotReady } from "./store-sync.server";
+import type { Ownership } from "./apple-store.server";
+import { signedPurchases } from "./app-store-products";
+import { isMissingRelationError, isStoreNotReady } from "./store-errors";
+import { appSellsPremium } from "./store-switch";
 
 export type EntitlementStatus =
   | {
       entitlement: Entitlement;
       appleManagementUrl: string | null;
-      /** The whole Apple pipeline is ready on the server: IAP_ENABLED=true,
-       *  RevenueCat secrets set and the store_entitlements migration applied.
-       *  The app offers an App Store purchase only when this is true, so
-       *  nobody is charged by Apple without an entitlement sync. */
+      /** The server can record a purchase: the database change of docs/storekit
+       *  is applied and sales are not switched off. The app offers a purchase
+       *  only when this is true, so nobody pays Apple for nothing. */
       iapReady: boolean;
     }
   | { error: string; retryAfterMs?: number };
 
 const APPLE_SUBSCRIPTIONS_URL = "https://apps.apple.com/account/subscriptions";
 const UNAVAILABLE = "Subscription status is unavailable. Please try again.";
+const IAP_UNAVAILABLE = "In-app purchases are not available yet.";
 
 function serverEnv(): Record<string, string | undefined> {
   // The build's publishable Stripe token tells which Stripe environment's rows
@@ -38,10 +41,10 @@ function serverEnv(): Record<string, string | undefined> {
 }
 
 type StoreRow = StoreEntitlementRow & { management_url: string | null };
-/** store_entitlements is not in the generated types until the owner applies
- *  the pending migration; read it through a narrow untyped view. */
+/** apple_subscriptions is not in the generated types until the owner applies
+ *  docs/storekit; read both through a narrow untyped view. */
 interface StoreReader {
-  from(table: "store_entitlements"): {
+  from(table: "store_entitlements" | "apple_subscriptions"): {
     select(columns: string): {
       eq(column: "user_id", value: string): PromiseLike<{ data: unknown; error: unknown }>;
     };
@@ -53,7 +56,7 @@ function warnMissingTable() {
   if (warnedMissing) return;
   warnedMissing = true;
   console.warn(
-    "[iap] IAP_ENABLED=true but public.store_entitlements is missing (migration not applied): Apple entitlements are inert",
+    "[app-store] docs/storekit is not applied: App Store purchases are off, everything else works",
   );
 }
 
@@ -75,15 +78,19 @@ async function readStatus(
     // Store rows are backend-only. Scope the service read to the verified
     // middleware identity. Stripe above stays on the user's RLS client.
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const store = await (supabaseAdmin as unknown as StoreReader)
-      .from("store_entitlements")
-      .select(
-        "environment, plan, period_type, expires_at, grace_expires_at, will_renew, management_url",
-      )
-      .eq("user_id", userId);
-    if (store.error && isMissingRelationError(store.error)) {
-      warnMissingTable(); // Table absent: Apple is inert, Stripe status still works.
-    } else if (store.error || !Array.isArray(store.data)) {
+    const db = supabaseAdmin as unknown as StoreReader;
+    const [store, owned] = await Promise.all([
+      db
+        .from("store_entitlements")
+        .select(
+          "environment, plan, period_type, expires_at, grace_expires_at, will_renew, management_url",
+        )
+        .eq("user_id", userId),
+      db.from("apple_subscriptions").select("environment").eq("user_id", userId),
+    ]);
+    if ([store, owned].some((x) => x.error && isMissingRelationError(x.error))) {
+      warnMissingTable(); // Not applied: Apple is inert, Stripe status still works.
+    } else if (store.error || owned.error || !Array.isArray(store.data)) {
       return { error: UNAVAILABLE };
     } else {
       storeRows = store.data as StoreRow[];
@@ -98,8 +105,7 @@ async function readStatus(
     ? (storeRows.find((r) => typeof r.management_url === "string")?.management_url ??
       APPLE_SUBSCRIPTIONS_URL)
     : null;
-  const iapReady = storeReady && !!env.REVENUECAT_SECRET_API_KEY && !!env.REVENUECAT_WEBHOOK_SECRET;
-  return { entitlement, appleManagementUrl, iapReady };
+  return { entitlement, appleManagementUrl, iapReady: storeReady };
 }
 
 /** The signed-in user's merged entitlement across Stripe and the App Store. */
@@ -113,56 +119,49 @@ export const getEntitlementStatus = createServerFn({ method: "GET" })
     }
   });
 
-// Per-instance throttle: a restore button cannot be used to hammer RevenueCat.
-const lastSync = new Map<string, number>();
-const SYNC_INTERVAL_MS = 10_000;
-const IAP_UNAVAILABLE = "In-app purchases are not available yet.";
+/** The account's Premium status, and whose the subscription is that this iPhone's Apple Account holds. */
+export type StoreSyncStatus = EntitlementStatus & { held?: Ownership };
 
-/** Refresh the signed-in user's App Store entitlement from RevenueCat
- *  (after a purchase or "Restore purchases"), then return the merged status.
- *  The user ID comes from the verified session, never from the client. */
+const SYNC_LIMIT = { bucket: "app-store", limit: 20, windowSec: 60 } as const;
+
+/** The iPhone app reports Apple's signed purchases after a purchase, a restore, or on opening. The account always comes
+ *  from the verified session. What the texts are worth is decided in apple-store.server.ts. */
 export const syncMyStoreEntitlement = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }): Promise<EntitlementStatus> => {
+  .inputValidator((data: unknown) => signedPurchases(data))
+  .handler(async ({ context, data }): Promise<StoreSyncStatus> => {
     const env = serverEnv();
-    if (env.IAP_ENABLED !== "true") return { error: IAP_UNAVAILABLE };
-    const now = Date.now();
-    const previous = lastSync.get(context.userId) ?? 0;
-    if (now - previous < SYNC_INTERVAL_MS) {
+    if (!appSellsPremium(env)) return { error: IAP_UNAVAILABLE };
+    const { enforceRateLimit } = await import("@/lib/api/ratelimit.server");
+    const limited = await enforceRateLimit(context.userId, SYNC_LIMIT);
+    if (limited) {
       return {
-        error: "Still checking with the App Store. Please try again in a few seconds.",
-        retryAfterMs: SYNC_INTERVAL_MS - (now - previous),
+        error: "Still checking with the App Store. Please try again in a minute.",
+        retryAfterMs: Number(limited.headers.get("retry-after") ?? "60") * 1000,
       };
     }
-    lastSync.set(context.userId, now);
-    if (lastSync.size > 10_000) lastSync.clear();
-    // Only call RevenueCat when the whole pipeline is ready (secrets set and
-    // the store_entitlements migration applied); otherwise stay inert.
+    let held: Ownership;
     try {
-      const pre = await readStatus(context.supabase, context.userId);
-      if ("error" in pre) return pre;
-      if (!pre.iapReady) return { error: IAP_UNAVAILABLE };
-    } catch {
-      return { error: UNAVAILABLE };
-    }
-    try {
-      const [{ syncStoreEntitlement }, { storeSyncDeps }] = await Promise.all([
-        import("./store-sync.server"),
-        import("./store-db.server"),
+      const [{ recordPurchases }, { supabaseAdmin }] = await Promise.all([
+        import("./apple-store.server"),
+        import("@/integrations/supabase/client.server"),
       ]);
-      await syncStoreEntitlement(context.userId, await storeSyncDeps());
+      held = await recordPurchases(supabaseAdmin, context.userId, data, env);
     } catch (error) {
       if (isStoreNotReady(error)) {
         warnMissingTable();
         return { error: IAP_UNAVAILABLE };
       }
+      console.error(
+        "[app-store] sync failed:",
+        error instanceof Error ? error.message : "unknown error",
+      );
       return {
-        error:
-          "Couldn't confirm your App Store purchase yet. Please try Restore again in a minute.",
+        error: "Couldn't confirm your App Store purchase yet. Please try again in a minute.",
       };
     }
     try {
-      return await readStatus(context.supabase, context.userId);
+      return { ...(await readStatus(context.supabase, context.userId)), held };
     } catch {
       return { error: UNAVAILABLE };
     }

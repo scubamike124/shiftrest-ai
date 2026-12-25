@@ -35,7 +35,7 @@ function checkoutHarness(priceType = 'recurring', { webCheckout = true } = {}) {
     // Website request (not the iPhone app): the native-app refusal does not apply.
     getRequest: () => new Request('https://restpilotai.com/', { headers: { 'user-agent': 'Mozilla/5.0 (Macintosh)' } }), isNativeAppRequest: () => false, NATIVE_PURCHASE_UNAVAILABLE: '',
     webCheckoutEnabled: () => webCheckout, WEB_CHECKOUT_DISABLED_MESSAGE: 'off',
-    process: { env: {} }, appleSubscriptionBlocksCheckout: async () => { throw new Error('guard must not run with IAP off'); } });
+    process: { env: {} }, appSellsPremium: () => true, appleSubscriptionBlocksCheckout: async () => null });
   const { createCheckoutSession } = vm.runInContext(`${source}\n({createCheckoutSession})`, ctx);
   const supabase = { auth: { async getUser() { return { data: { user: { email: 'a@example.test' } } }; } } };
   return {
@@ -72,12 +72,12 @@ test('checkout refuses any non-catalog or one-time price', async () => {
   assert.ok(!oneTime.calls.includes('checkout:create'));
 });
 
-test('monthly and annual keep subscription mode and the 14-day trial', async () => {
+test('monthly and annual keep subscription mode, without a trial (the free 24 hours need no checkout)', async () => {
   for (const priceId of ['restpilot_monthly', 'restpilot_annual']) {
     const h = checkoutHarness();
     assert.equal((await h.checkout(priceId)).clientSecret, 'cs');
     assert.equal(h.payload.mode, 'subscription');
-    assert.equal(h.payload.subscription_data.trial_period_days, 14);
+    assert.equal("trial_period_days" in h.payload.subscription_data, false);
   }
 });
 
@@ -96,12 +96,12 @@ test('no customer-facing screen offers a $99 or lifetime purchase', () => {
   assert.deepEqual(offenders, []);
 });
 
-test('pricing pages still show monthly $7.99, annual $49.99 and the 14-day trial', () => {
+test('pricing pages still show monthly $7.99, annual $49.99 and no trial', () => {
   for (const f of ['src/routes/pricing.tsx', 'src/routes/paywall.tsx', 'src/routes/index.tsx']) {
     const text = read(f);
     assert.match(text, /\$7\.99/, f);
     assert.match(text, /\$49\.99/, f);
-    assert.match(text, /14-day free trial/, f);
+    assert.doesNotMatch(text, /14.day|free trial/i, f);
   }
 });
 

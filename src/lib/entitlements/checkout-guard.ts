@@ -1,7 +1,7 @@
 // Server-side duplicate-billing guard for website Stripe checkout.
 //
 // Called by createCheckoutSession (only reached when website checkout is
-// enabled) and active only when IAP_ENABLED=true. It refuses to create a
+// enabled), unless App Store sales are switched off. It refuses to create a
 // Stripe checkout session for a user who already has an active App Store
 // subscription. It fails closed: if the App Store status cannot be read, no
 // checkout is created. The one exception is a missing store_entitlements
@@ -9,8 +9,9 @@
 // recorded at all, so there is nothing to collide with. Tested in
 // tests/subscription-lifecycle.test.mjs.
 
-import { appleEnvironmentsFrom, mergeEntitlements, type StoreEntitlementRow } from "./merge";
-import { isMissingRelationError } from "./store-sync.server";
+import { mergeEntitlements, type StoreEntitlementRow } from "./merge";
+import { isMissingRelationError } from "./store-errors";
+import { appSellsPremium } from "./store-switch";
 
 export const APPLE_ACTIVE_CHECKOUT_MESSAGE =
   "You already have RestPilot Premium through the App Store. Manage it in iPhone Settings → your name → Subscriptions.";
@@ -31,8 +32,7 @@ export async function appleSubscriptionBlocksCheckout(
   vars: Record<string, string | undefined>,
   now = Date.now(),
 ): Promise<string | null> {
-  const appleEnvironments = appleEnvironmentsFrom(vars);
-  if (appleEnvironments.length === 0) return null;
+  if (!appSellsPremium(vars)) return null;
   let result: { data: unknown; error: unknown };
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -50,7 +50,8 @@ export async function appleSubscriptionBlocksCheckout(
   if (result.error || !Array.isArray(result.data)) return APPLE_STATUS_UNAVAILABLE_MESSAGE;
   const merged = mergeEntitlements([], result.data as StoreEntitlementRow[], {
     stripeEnvironment: null,
-    appleEnvironments,
+    // A test purchase (TestFlight, App Review) costs nothing, so it is no reason to refuse a real one.
+    appleEnvironments: ["live"],
     now,
   });
   return merged.hasApple ? APPLE_ACTIVE_CHECKOUT_MESSAGE : null;

@@ -1,37 +1,61 @@
-// Client bridge to the RevenueCat Capacitor plugin inside the iOS app shell.
+// The website's side of the "RestPilotStore" plugin in the iPhone app: Apple's StoreKit 2, no third party.
 //
-// The iOS shell (ios-app/, bundle com.restpilotai.app) loads this site via
-// Capacitor `server.url`, so the web bundle does not import @capacitor/core or
-// the plugin package (@revenuecat/purchases-capacitor, installed natively).
-// The shell's injected bridge exposes
-// `window.Capacitor.nativePromise(plugin, method, opts)` and lists installed
-// native plugins in `PluginHeaders`. Every call here is inert unless ALL hold:
-//   - VITE_REVENUECAT_IOS_API_KEY is a public RevenueCat Apple SDK key (appl_…),
-//   - the page runs inside the iOS app shell with the "Purchases" plugin installed.
-// The paywall additionally requires the server to report IAP ready
-// (IAP_ENABLED=true, RevenueCat secrets set, store_entitlements migration
-// applied), so nobody can be charged by Apple without an entitlement sync.
-// No secret lives here: the Apple SDK key is designed to ship in apps.
+// The app loads this site, so nothing here imports the plugin: the app's bridge offers window.Capacitor.nativePromise
+// and lists installed plugins in PluginHeaders. Everything is inert outside the app and in builds without the plugin.
+// The plugin only hands over what Apple signed; whether that is worth anything is decided on the server.
 
 import { isNativeApp } from "@/lib/native-app";
-import { revenueCatIosKey } from "@/lib/billing-flags";
+import {
+  planForProduct,
+  signedPurchases,
+  type SignedPurchases,
+  type AppStorePlan,
+} from "./app-store-products";
 import type { Surface } from "./paywall-policy";
-import { packagesByPlan, type AppStorePlan, type RevenueCatPackage } from "./revenuecat";
 
+type Handle = { remove?: () => unknown };
 type NativeBridge = {
   nativePromise?: (plugin: string, method: string, options?: unknown) => Promise<unknown>;
+  addListener?: (
+    plugin: string,
+    event: string,
+    callback: (data: unknown) => void,
+  ) => Handle | Promise<Handle>;
   PluginHeaders?: { name?: string }[];
   getPlatform?: () => string;
 };
 
-const PLUGIN = "Purchases";
+const PLUGIN = "RestPilotStore";
+
+/** One plan as the App Store sells it to this person. The price is Apple's own text: never rebuild or convert it. */
+export interface StoreProduct {
+  id: string;
+  plan: AppStorePlan;
+  price: string;
+}
+export interface StoreState {
+  /** False when this iPhone may not buy (Screen Time, a managed device). */
+  canPay: boolean;
+  products: StoreProduct[];
+  purchases: SignedPurchases;
+}
+export type BuyResult =
+  | { outcome: "bought"; purchases: SignedPurchases }
+  | { outcome: "pending" }
+  | { outcome: "cancelled" };
+
+export type StoreErrorCode = "CANCELLED" | "OFFLINE" | "UNAVAILABLE" | "BUSY" | "FAILED";
+export function storeErrorCode(error: unknown): StoreErrorCode {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "CANCELLED" || code === "OFFLINE" || code === "UNAVAILABLE" || code === "BUSY"
+    ? code
+    : "FAILED";
+}
 
 function nativeBridge(): NativeBridge | null {
   if (typeof window === "undefined") return null;
   return (window as unknown as { Capacitor?: NativeBridge }).Capacitor ?? null;
 }
-
-const sdkKey = revenueCatIosKey;
 
 export function currentSurface(): Surface {
   if (!isNativeApp()) return "web";
@@ -42,7 +66,9 @@ export function currentSurface(): Surface {
   }
 }
 
-export function purchasesPluginInstalled(): boolean {
+/** This iPhone build can sell Premium. Whether the server can record it is asked separately (iapReady). */
+export function iapAvailable(): boolean {
+  if (currentSurface() !== "ios") return false;
   const cap = nativeBridge();
   return (
     typeof cap?.nativePromise === "function" &&
@@ -51,88 +77,79 @@ export function purchasesPluginInstalled(): boolean {
   );
 }
 
-/** The client side of IAP is present: key set, iOS shell with the plugin.
- *  (The server's readiness is checked separately, see NativeSubscription.) */
-export function iapAvailable(): boolean {
-  return (
-    sdkKey() !== null &&
-    currentSurface() === "ios" &&
-    purchasesPluginInstalled()
-  );
-}
-
-function call<T>(method: string, options?: unknown): Promise<T> {
+async function call(
+  method: string,
+  options: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
   const cap = nativeBridge();
-  if (!iapAvailable() || typeof cap?.nativePromise !== "function") {
-    return Promise.reject(new Error("In-app purchases are not available in this build."));
+  if (!iapAvailable() || !cap?.nativePromise)
+    throw Object.assign(new Error("No store in this build"), { code: "UNAVAILABLE" });
+  return ((await cap.nativePromise(PLUGIN, method, options)) ?? {}) as Record<string, unknown>;
+}
+
+function storeState(raw: Record<string, unknown>): StoreState {
+  const products: StoreProduct[] = [];
+  for (const p of Array.isArray(raw.products) ? (raw.products as Record<string, unknown>[]) : []) {
+    const plan = planForProduct(p?.id);
+    if (plan && typeof p.price === "string" && p.price && !products.some((x) => x.plan === plan))
+      products.push({ id: p.id as string, plan, price: p.price });
   }
-  return cap.nativePromise(PLUGIN, method, options) as Promise<T>;
+  return { canPay: raw.canPay !== false, products, purchases: signedPurchases(raw) };
 }
 
-let configuredFor: string | null = null;
-let identifyQueue: Promise<void> = Promise.resolve();
+/** The plans, and what this iPhone's Apple Account holds. Shows nothing and asks nothing. */
+export const readStore = async (): Promise<StoreState> => storeState(await call("state"));
+/** Asks Apple again; Apple may ask the person to sign in. */
+export const restoreStore = async (): Promise<StoreState> => storeState(await call("restore"));
 
-/** Identify the purchaser as the signed-in RestPilot user (Supabase UUID), so
- *  App Store purchases attach to the account, never to an anonymous ID or a
- *  previously signed-in user. Calls are serialized: a later sign-in always
- *  wins, and a caller awaiting identify(x) resumes only once the SDK is x. */
-export function identify(userId: string): Promise<void> {
-  const run = identifyQueue.then(async () => {
-    if (configuredFor === userId) return;
-    // The native SDK outlives page reloads; configure once, then switch users.
-    const state =
-      configuredFor === null
-        ? await call<{ isConfigured?: unknown }>("isConfigured")
-        : { isConfigured: true };
-    if (state?.isConfigured === true) {
-      await call("logIn", { appUserID: userId });
-    } else {
-      await call("configure", { apiKey: sdkKey(), appUserID: userId });
-    }
-    configuredFor = userId;
-  });
-  identifyQueue = run.catch(() => undefined);
-  return run;
-}
-
-/** Storefront country. getStorefront exists only in newer plugin releases;
- *  where it rejects the storefront is unknown, which the policy treats as
- *  non-US (no links). Main never renders a purchase link anyway. */
-export async function getStorefront(): Promise<string | null> {
+/** Opens Apple's payment sheet. `account` is signed into the purchase by Apple, so it can belong to nobody else. */
+export async function buy(product: string, account: string): Promise<BuyResult> {
   try {
-    const sf = await call<{ countryCode?: unknown }>("getStorefront");
-    return typeof sf?.countryCode === "string" ? sf.countryCode : null;
-  } catch {
-    return null; // Unknown storefront is treated as non-US by the policy.
-  }
-}
-
-export async function loadPackages(): Promise<Partial<Record<AppStorePlan, RevenueCatPackage>>> {
-  return packagesByPlan(await call("getOfferings"));
-}
-
-function isUserCancel(error: unknown): boolean {
-  const e = error as {
-    userCancelled?: unknown;
-    code?: unknown;
-    data?: { userCancelled?: unknown };
-  } | null;
-  return e?.userCancelled === true || e?.data?.userCancelled === true || String(e?.code) === "1";
-}
-
-export async function purchase(pkg: RevenueCatPackage): Promise<"purchased" | "cancelled"> {
-  try {
-    await call("purchasePackage", { aPackage: pkg });
-    return "purchased";
+    const raw = await call("buy", { product, account });
+    if (raw.outcome === "pending") return { outcome: "pending" };
+    if (raw.outcome === "cancelled") return { outcome: "cancelled" };
+    const purchases = signedPurchases(raw);
+    if (
+      raw.outcome === "bought" &&
+      typeof raw.jws === "string" &&
+      !purchases.held.includes(raw.jws)
+    )
+      purchases.held.unshift(raw.jws);
+    if (raw.outcome !== "bought" || purchases.held.length === 0)
+      throw new Error("Unexpected answer from the store");
+    return { outcome: "bought", purchases: signedPurchases(purchases) };
   } catch (error) {
-    if (isUserCancel(error)) return "cancelled";
+    if (storeErrorCode(error) === "CANCELLED") return { outcome: "cancelled" };
     throw error;
   }
 }
 
-export async function restore(): Promise<void> {
-  await call("restorePurchases");
+/** Apple's own page for changing or cancelling, over the app. */
+export async function manageStoreSubscription(): Promise<void> {
+  await call("manage");
 }
 
-/** Apple's own subscription management page (opens the App Store sheet). */
+/** Purchases that arrive outside a tap: a renewal, an approval by a parent, a refund. Returns the way to stop. */
+export function onStoreChanged(callback: (purchases: SignedPurchases) => void): () => void {
+  const cap = nativeBridge();
+  if (!iapAvailable() || typeof cap?.addListener !== "function") return () => {};
+  let stopped = false;
+  let handle: Handle | null = null;
+  void Promise.resolve(
+    cap.addListener(PLUGIN, "changed", (data) => {
+      if (!stopped) callback(signedPurchases(data));
+    }),
+  )
+    .then((h) => {
+      handle = h;
+      if (stopped) void h?.remove?.();
+    })
+    .catch(() => undefined);
+  return () => {
+    stopped = true;
+    void handle?.remove?.();
+  };
+}
+
+/** Apple's page for managing subscriptions, for the website. */
 export const APPLE_SUBSCRIPTIONS_URL = "https://apps.apple.com/account/subscriptions";

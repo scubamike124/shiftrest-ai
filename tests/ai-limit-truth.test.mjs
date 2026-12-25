@@ -323,15 +323,18 @@ test("the status never decides: the same status gives different messages for dif
 
 // ---- 3. what the user actually sees (toast) ---------------------------------
 
-function toastHarness({ native }) {
+function toastHarness({ native, sells = false, heard = null }) {
   const toasts = [];
-  const location = { href: "/companion" };
+  const location = { href: "/companion", pathname: "/companion", search: "" };
+  // `heard`: the app shell listens and takes the tap itself; without it the page is opened.
+  const dispatchEvent = (event) => !heard?.push([event.type, event.detail]);
   const load = makeLoader(
     {
       sonner: { toast: { error: (title, opts) => toasts.push({ title, opts: opts ?? {} }) } },
       "@/lib/native-app": { isNativeApp: () => native },
+      "@/lib/entitlements/iap-bridge": { iapAvailable: () => sells },
     },
-    { window: { location } },
+    { window: { location, dispatchEvent }, CustomEvent },
   );
   const client = load("src/lib/ai/refusal-client.ts");
   return { toasts, location, client };
@@ -348,13 +351,13 @@ async function toastFor(caseResult, native) {
   return { ...h, refusal: r, toast: h.toasts[0] };
 }
 
-test("toast: the allowance shows an Upgrade action on the website and none in the app", async () => {
+test("toast: the allowance shows the way to the plans on the website and none in the app", async () => {
   const allowance = await ai(coachBody(), { db: fakeDb({ budgetOk: false }) });
   const web = await toastFor(allowance, false);
   assert.equal(web.toasts.length, 1);
-  assert.equal(web.toast.opts.action.label, "Upgrade");
+  assert.equal(web.toast.opts.action.label, "See plans");
   web.toast.opts.action.onClick();
-  assert.equal(web.location.href, "/paywall");
+  assert.equal(web.location.href, "/paywall?from=%2Fcompanion", "and back to where they were");
   assert.doesNotMatch(web.toast.title + web.toast.opts.description, /today's|unlimited/i);
 
   const app = await toastFor(allowance, true);
@@ -381,6 +384,35 @@ test("toast: provider busy / unavailable and rate limit never show an Upgrade ac
         /upgrade|today's AI limit|daily AI limit/i,
       );
     }
+  }
+});
+
+test("toast: a closed AI feature says why, with one tap to the plans or to the free 24 hours, and never sells where nothing is sold", async () => {
+  const { accessEndedBody, freeAccessLimitBody } = makeLoader({}, {})("src/lib/entitlements/access-copy.ts");
+  const show = async (body, status, options) => {
+    const heard = [];
+    const h = toastHarness({ ...options, heard });
+    h.client.toastAIRefusal(await h.client.readAIRefusal(new Response(JSON.stringify(body), { status })), "x");
+    const { title, opts } = h.toasts[0];
+    opts.action?.onClick();
+    return { text: `${title} ${opts.description ?? ""}`, action: opts.action?.label, heard: structuredClone(heard) };
+  };
+  for (const options of [{ native: false }, { native: true, sells: true }]) {
+    const over = await show(accessEndedBody({ reason: "ended" }), 403, options);
+    assert.match(over.text, /24 hours are over\..*part of RestPilot Premium.*everything you saved stays/);
+    assert.deepEqual([over.action, over.heard], ["See plans", [["restpilot:open-plans", { from: "/companion" }]]]);
+    const limit = await show(freeAccessLimitBody(), 429, options);
+    assert.equal(limit.action, "See plans");
+    assert.doesNotMatch(limit.text, /frees up/);
+  }
+  for (const options of [{ native: false }, { native: true }]) {
+    const fresh = await show(accessEndedBody({ reason: "not_started" }), 403, options);
+    assert.deepEqual([fresh.action, fresh.heard[0][0]], ["Start", "restpilot:offer-free-access"]);
+  }
+  for (const body of [accessEndedBody({ reason: "ended" }), accessEndedBody({ reason: "used_before" }), freeAccessLimitBody()]) {
+    const app = await show(body, 403, { native: true });
+    assert.equal(app.action, undefined);
+    assert.doesNotMatch(app.text, /premium|upgrade|subscri/i);
   }
 });
 

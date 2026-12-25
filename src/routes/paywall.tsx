@@ -10,6 +10,9 @@ import { toast } from "sonner";
 import { RenewalDisclosure } from "@/components/legal/RenewalDisclosure";
 import { AppSubscriptionScreen } from "@/components/subscription/AppSubscriptionScreen";
 import { isNativeApp, useIsNativeApp, useWebOnlyAfterMount } from "@/lib/native-app";
+import { ALWAYS_FREE } from "@/lib/entitlements/access-copy";
+import { PLAN_RETURN_KEY, planReturn } from "@/lib/entitlements/plan-navigation";
+import { FreeAccessLine } from "@/components/subscription/FreeAccess";
 import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
 
 // Stripe's React wrappers ship ~50–70 kB min+gz. Split them into an async
@@ -37,19 +40,23 @@ export const Route = createFileRoute("/paywall")({
       {
         name: "description",
         content:
-          "Unlock unlimited AI Sleep Coach conversations, voice briefings, advanced wind-down notifications, and personalized recovery plans.",
+          "The AI sleep coach, spoken answers and live voice conversations, with a larger allowance. Monthly or yearly.",
       },
     ],
   }),
+  // Where to go back to after buying: the feature that led here.
+  validateSearch: (search: Record<string, unknown>): { from?: string } => {
+    const from = planReturn(search.from);
+    return from ? { from } : {};
+  },
   component: Paywall,
 });
 
 const PERKS = [
-  { title: "Unlimited AI Sleep Coach", desc: "Conversational, expert guidance whenever a shift throws you off." },
-  { title: "Voice briefings & shift-swap copilot", desc: "60-second audio plans and AI swap analysis on demand." },
-  { title: "Smart wind-down alerts", desc: "Gentle nudges before your sleep window — across rotating schedules." },
-  { title: "Recovery plans for any rotation", desc: "Auto-built schedules for 2-on-2-off, 4-on-3-off, Pitman, DuPont, and irregular swings." },
-  { title: "Light & caffeine timing", desc: "Per-shift recommendations that adapt to sunrise and your wake time." },
+  { title: "AI sleep coach", desc: "Ask whenever a shift throws you off. It knows your schedule, and remembers only what you allow." },
+  { title: "Spoken answers and live voice", desc: "Talk instead of typing, and hear your brief." },
+  { title: "AI brief, insights and shift-swap advice", desc: "Made from your own shifts and sleep." },
+  { title: "Larger AI allowance", desc: "Much more than the free 24 hours include, within fair-use limits." },
 ];
 
 // Lifetime was discontinued for new customers (Nov 14 2026); only recurring
@@ -80,6 +87,10 @@ function Paywall() {
       toast.error("Payments aren't configured for this build yet.");
       return;
     }
+    // After Stripe the profile page confirms Premium, then goes on to this place.
+    const from = planReturn(new URLSearchParams(window.location.search).get("from"));
+    if (from) sessionStorage.setItem(PLAN_RETURN_KEY, from);
+    else sessionStorage.removeItem(PLAN_RETURN_KEY);
     setLoading(true);
     try {
       const { data } = await supabase.auth.getSession();
@@ -87,7 +98,7 @@ function Paywall() {
         // Persist the intent so we can resume checkout after the user signs in.
         sessionStorage.setItem("restpilot_pending_checkout", tier);
         toast.info("Sign in to continue to checkout.");
-        navigate({ to: "/auth", search: { return: "/paywall" } as never });
+        navigate({ to: "/auth", search: { return: window.location.pathname + window.location.search } as never });
         return;
       }
       const result = await createCheckoutSession({
@@ -170,7 +181,7 @@ function Paywall() {
     );
   }
 
-  const ctaLabel = loading ? "Please wait…" : "Start 14-day free trial";
+  const ctaLabel = loading ? "Please wait…" : selectedTier === "annual" ? "Subscribe for $49.99 a year" : "Subscribe for $7.99 a month";
 
   return (
     <main className="flex flex-col px-5 pt-12 pb-6">
@@ -182,9 +193,10 @@ function Paywall() {
           Sleep like the sun never moved.
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          RestPilot Premium gives you the AI Sleep Coach and adaptive notifications built
-          for the chaos of shift work.
+          RestPilot Premium keeps the AI sleep coach, spoken answers and live voice conversations
+          open, with a larger allowance.
         </p>
+        <FreeAccessLine className="mt-2 text-sm text-muted-foreground" />
       </div>
 
       <ul className="mt-6 flex flex-col gap-3">
@@ -203,6 +215,7 @@ function Paywall() {
           </li>
         ))}
       </ul>
+      <p className="mt-3 text-xs text-muted-foreground">Without Premium: {ALWAYS_FREE}</p>
 
       <Link
         to="/science"
@@ -217,20 +230,20 @@ function Paywall() {
         <PlanCard
           label="Monthly"
           price="$7.99"
-          sub="per month · 14-day free trial"
+          sub="per month"
           selected={checkoutOn && selectedTier === "monthly"}
           onSelect={checkoutOn ? () => setSelectedTier("monthly") : undefined}
-          perks={["Unlimited AI Coach", "Wind-down alerts", "Smart Light Plan"]}
+          perks={["AI sleep coach with memory", "Spoken answers and live voice", "Larger AI allowance"]}
         />
         <PlanCard
           label="Annual"
           price="$49.99"
-          sub="per year · save 48% · 14-day free trial"
+          sub="per year · save 48%"
           highlighted
           badge="Most popular"
           selected={checkoutOn && selectedTier === "annual"}
           onSelect={checkoutOn ? () => setSelectedTier("annual") : undefined}
-          perks={["Everything in Monthly", "Voice briefings", "Shift-swap copilot"]}
+          perks={["Everything in Monthly", "One payment a year"]}
         />
       </div>
 
@@ -249,7 +262,7 @@ function Paywall() {
           </button>
 
           <p className="mt-2 text-center text-[11px] text-muted-foreground">
-            No charge today · Cancel anytime before your trial ends
+            Charged today, then every period until you cancel
           </p>
 
           <div className="mt-4 flex flex-col items-center gap-1.5 text-[10px] text-muted-foreground">
