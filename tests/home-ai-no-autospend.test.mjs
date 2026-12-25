@@ -384,6 +384,8 @@ test("no other page fetches an AI route on mount: every call site is user-trigge
     "src/routes/companion.tsx": "send / mic tap / first tap greeting",
     "src/routes/coach.tsx": "send button",
     "src/routes/pilot.tsx": "mic tap / send",
+    "src/lib/live/useLiveVoice.ts": "mic tap on Companion",
+    "src/components/companion/LiveCompanion.tsx": "send / first tap greeting",
     "src/routes/swap.tsx": "'Analyze' button",
     "src/routes/lab.avatar-poc.simli.tsx": "lab page, button",
   };

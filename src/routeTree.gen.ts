@@ -47,6 +47,7 @@ import { Route as ApiAiRouteImport } from './routes/api/ai'
 import { Route as ApiBriefRouteImport } from './routes/api/brief'
 import { Route as ApiCoachRouteImport } from './routes/api/coach'
 import { Route as ApiInsightsRouteImport } from './routes/api/insights'
+import { Route as ApiLiveRouteImport } from './routes/api/live'
 import { Route as ApiLiveCheckRouteImport } from './routes/api/live-check'
 import { Route as ApiSttRouteImport } from './routes/api/stt'
 import { Route as ApiSwapRouteImport } from './routes/api/swap'
@@ -291,6 +292,11 @@ const ApiCoachRoute = ApiCoachRouteImport.update({
 const ApiInsightsRoute = ApiInsightsRouteImport.update({
   id: '/api/insights',
   path: '/api/insights',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLiveRoute = ApiLiveRouteImport.update({
+  id: '/api/live',
+  path: '/api/live',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiLiveCheckRoute = ApiLiveCheckRouteImport.update({
@@ -623,6 +629,7 @@ export interface FileRoutesByFullPath {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/live': typeof ApiLiveRoute
   '/api/live-check': typeof ApiLiveCheckRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
@@ -717,6 +724,7 @@ export interface FileRoutesByTo {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/live': typeof ApiLiveRoute
   '/api/live-check': typeof ApiLiveCheckRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
@@ -813,6 +821,7 @@ export interface FileRoutesById {
   '/api/brief': typeof ApiBriefRoute
   '/api/coach': typeof ApiCoachRoute
   '/api/insights': typeof ApiInsightsRoute
+  '/api/live': typeof ApiLiveRoute
   '/api/live-check': typeof ApiLiveCheckRoute
   '/api/stt': typeof ApiSttRoute
   '/api/swap': typeof ApiSwapRoute
@@ -910,6 +919,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/live'
     | '/api/live-check'
     | '/api/stt'
     | '/api/swap'
@@ -1004,6 +1014,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/live'
     | '/api/live-check'
     | '/api/stt'
     | '/api/swap'
@@ -1099,6 +1110,7 @@ export interface FileRouteTypes {
     | '/api/brief'
     | '/api/coach'
     | '/api/insights'
+    | '/api/live'
     | '/api/live-check'
     | '/api/stt'
     | '/api/swap'
@@ -1196,6 +1208,7 @@ export interface RootRouteChildren {
   ApiBriefRoute: typeof ApiBriefRoute
   ApiCoachRoute: typeof ApiCoachRoute
   ApiInsightsRoute: typeof ApiInsightsRoute
+  ApiLiveRoute: typeof ApiLiveRoute
   ApiLiveCheckRoute: typeof ApiLiveCheckRoute
   ApiSttRoute: typeof ApiSttRoute
   ApiSwapRoute: typeof ApiSwapRoute
@@ -1499,6 +1512,13 @@ declare module '@tanstack/react-router' {
       path: '/api/insights'
       fullPath: '/api/insights'
       preLoaderRoute: typeof ApiInsightsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/live': {
+      id: '/api/live'
+      path: '/api/live'
+      fullPath: '/api/live'
+      preLoaderRoute: typeof ApiLiveRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/live-check': {
@@ -2012,6 +2032,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBriefRoute: ApiBriefRoute,
   ApiCoachRoute: ApiCoachRoute,
   ApiInsightsRoute: ApiInsightsRoute,
+  ApiLiveRoute: ApiLiveRoute,
   ApiLiveCheckRoute: ApiLiveCheckRoute,
   ApiSttRoute: ApiSttRoute,
   ApiSwapRoute: ApiSwapRoute,

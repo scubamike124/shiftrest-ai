@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Mic,
@@ -153,6 +153,11 @@ import {
   withoutCrisisTurns,
 } from "@/lib/safety/crisis-cues";
 import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
+import { hasLiveVoice } from "@/lib/live/live-access.functions";
+
+const LiveCompanion = lazy(() =>
+  import("@/components/companion/LiveCompanion").then((m) => ({ default: m.LiveCompanion })),
+);
 
 /**
  * Toasts that tell the user to tap the mic. The default toast position (bottom, above the
@@ -205,7 +210,7 @@ export const Route = createFileRoute("/companion")({
       },
     ],
   }),
-  component: CompanionPage,
+  component: Companion,
 });
 
 type Msg = {
@@ -238,6 +243,24 @@ function timeGreeting(name: string): { hi: string; sub: string } {
           ? "Want me to help you wind down?"
           : "Want something quiet to help you sleep?";
   return { hi, sub };
+}
+
+/** The page every customer has, unless the server says that this account gets the live voice. */
+function Companion() {
+  const user = useSession().session?.user?.id;
+  const live = useQuery({
+    queryKey: ["live-voice", user],
+    queryFn: () => hasLiveVoice(),
+    enabled: !!user,
+    staleTime: Infinity,
+    retry: false,
+  }).data;
+  if (live !== true) return <CompanionPage />;
+  return (
+    <Suspense fallback={null}>
+      <LiveCompanion />
+    </Suspense>
+  );
 }
 
 function CompanionPage() {

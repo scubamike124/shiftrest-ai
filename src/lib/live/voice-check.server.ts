@@ -243,7 +243,7 @@ export async function startCheckCall(
       return page.emit(e);
     },
     gone: page.gone,
-    secondsLeft: async () => 0,
+    timeLeft: async () => ({ seconds: 0, limit: "minutes" }),
     charge: async (s) => void (connected += s),
     onUsage: (u) => {
       const x = (u ?? {}) as RealtimeUsage & {

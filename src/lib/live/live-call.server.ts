@@ -26,6 +26,7 @@ export type LiveControl = {
 export type LiveEndReason =
   | "user" // the page closed the call or went away
   | "minutes" // the plan's voice minutes are used up
+  | "access" // the free 24 hours (or Premium) ended during the call
   | "idle"
   | "time_limit"
   | "crisis"
@@ -49,8 +50,8 @@ export type LiveCallDeps = {
   control: LiveControl;
   /** Seconds granted before the call was started. */
   firstSeconds: number;
-  /** Seconds left on the plan, not counting the current block; asked shortly before it ends. */
-  secondsLeft(): Promise<number>;
+  /** What is left on the plan, not counting the current block; asked shortly before it ends. */
+  timeLeft(): Promise<{ seconds: number; limit: "minutes" | "access" }>;
   /** Record connected seconds. Never called with 0: a call that did not connect costs nothing. */
   charge(seconds: number): Promise<void>;
   /** Returns false once the page is gone. */
@@ -94,6 +95,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   let blockStart = 0; // seconds into the call
   let blockSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, deps.firstSeconds);
   let next: number | null = null; // seconds granted for the next block
+  let limit: "minutes" | "access" = "minutes"; // what ends the call when none are
   let total = 0;
   let work: Promise<void> = Promise.resolve();
 
@@ -137,14 +139,18 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
     if (next === null && t >= blockEnd - LIVE_LIMITS.RESERVE_AHEAD_SECONDS) {
       try {
         if (deps.consent && !(await deps.consent())) return end("consent");
-        const left = (await deps.secondsLeft()) - blockSeconds;
-        next = Math.max(0, Math.min(LIVE_LIMITS.BLOCK_SECONDS, left));
+        const left = await deps.timeLeft();
+        // The current block is charged when it ends; its minutes are not free any more. Access
+        // ends by the clock, so there the rest of the current block is what is spoken for.
+        const spoken = left.limit === "access" ? Math.max(0, blockEnd - elapsed()) : blockSeconds;
+        next = Math.max(0, Math.min(LIVE_LIMITS.BLOCK_SECONDS, left.seconds - spoken));
+        limit = left.limit;
       } catch {
         next = 0; // cannot be checked: the call ends with the block that was granted
       }
     }
     if (reason === null && elapsed() >= blockEnd) {
-      if (!next) return wrapUp("minutes");
+      if (!next) return wrapUp(limit);
       const done = blockSeconds;
       blockStart = blockEnd;
       blockSeconds = next;

@@ -7,12 +7,31 @@ import { useSession } from "@/hooks/use-session";
  * (ai_remaining over the rolling 24 h window); while it is being re-read the
  * meter says "checking" instead of showing an old figure.
  */
-export function AllowanceMeter({ className = "", poll = false }: { className?: string; poll?: boolean }) {
+export function AllowanceMeter({
+  className = "",
+  poll = false,
+  line = false,
+}: {
+  className?: string;
+  poll?: boolean;
+  /** One small line without the bar. */
+  line?: boolean;
+}) {
   const { session } = useSession();
   const userId = session?.user?.id ?? null;
   const view = useAIAllowance(userId, { pollMs: poll ? 60_000 : undefined });
   if (!userId) return null;
   const m = meterView(view);
+  if (line)
+    return (
+      <p
+        data-allowance-meter
+        aria-live="polite"
+        className={`break-words text-xs text-muted-foreground ${className}`}
+      >
+        {m.tone === "neutral" ? m.label : `${m.label}. ${m.detail}`}
+      </p>
+    );
   const bar = m.tone === "low" ? "bg-amber" : m.tone === "empty" ? "bg-muted-foreground/60" : "bg-primary";
   return (
     <div

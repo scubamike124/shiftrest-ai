@@ -9,6 +9,7 @@
 import { toast } from "sonner";
 import { isNativeApp } from "@/lib/native-app";
 import { iapAvailable } from "@/lib/entitlements/iap-bridge";
+import { accessEndedBody, type NoAccessReason } from "@/lib/entitlements/access-copy";
 import { offerFreeAccess, openPlans } from "@/lib/entitlements/plan-navigation";
 import { describeAIRefusal, type AIRefusal } from "./refusal";
 
@@ -24,6 +25,10 @@ export async function readAIRefusal(resp: Response): Promise<AIRefusal> {
     retryAfterHeader: resp.headers.get("retry-after"),
   });
 }
+
+/** The refusal the server would give an account without access, for a tap that can know it beforehand. */
+export const noAccessRefusal = (reason: NoAccessReason): AIRefusal =>
+  describeAIRefusal(403, accessEndedBody({ reason }), surface());
 
 /**
  * Same as readAIRefusal + aiRefusalText for a caller that has already parsed
