@@ -40,8 +40,13 @@ export const NO_SPEECH_MS = 10_000;
 export const KEEP_OPEN_MS = 12_000;
 /** The answer is over when its sound has been quiet for this long. */
 export const REPLY_QUIET_MS = 900;
+/** After a tap into an answer: what is left of it is over when it has been quiet for this long. */
+const OLD_QUIET_MS = 600;
+/** Text that arrives this soon after an answer, or after a tap into it, still belongs to it. */
+const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
 const QUIET_LEVEL = 0.003;
+const VOICE_LEVEL = 0.01;
 
 const MIC: MediaStreamConstraints = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -73,6 +78,10 @@ export class LiveClient {
   private userText = "";
   private lastSoundAt = 0;
   private replyStarted = false;
+  /** What is left of an answer the user has tapped into; it is muted until it has gone quiet. */
+  private old: { loudAt: number } | null = null;
+  private oldTextUntil = 0;
+  private loudPolls = 0;
   private noSpeech: ReturnType<typeof setTimeout> | null = null;
   private keepOpen: ReturnType<typeof setTimeout> | null = null;
 
@@ -95,6 +104,8 @@ export class LiveClient {
     this.closing = null;
     this.userText = "";
     this.replyStarted = false;
+    this.old = null;
+    this.oldTextUntil = 0;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
     const micP = this.d.getUserMedia(MIC); // before any await
@@ -163,12 +174,17 @@ export class LiveClient {
       return;
     }
     if (this.closing) return;
-    // Talk again, or talk over the answer: it falls silent at once.
+    // Talk again, or talk over the answer: it falls silent at once. Only the old answer: the
+    // sound is back as soon as that is over, so the first words of the next one are heard.
     const epoch = this.epoch;
     this.clear("keepOpen");
-    this.d.audio.muted = true;
-    this.command({ type: "response.cancel" });
-    this.command({ type: "output_audio_buffer.clear" });
+    this.oldTextUntil = Date.now() + OLD_TEXT_MS;
+    if (this.status !== "waiting") {
+      this.d.audio.muted = true;
+      this.old = { loudAt: Date.now() };
+      this.command({ type: "response.cancel" });
+      this.command({ type: "output_audio_buffer.clear" });
+    }
     this.replyStarted = false;
     let mic: MediaStream;
     try {
@@ -249,15 +265,28 @@ export class LiveClient {
       return;
     }
     if (this.replyStarted) return;
-    this.replyStarted = true;
+    if (Date.now() < this.oldTextUntil && !this.userText) return;
+    this.beginReply();
     this.lastSoundAt = Date.now() + 1500; // the first words can arrive before their sound
+  }
+
+  /** An answer has begun: its text or its sound is here, whichever comes first. */
+  private beginReply() {
+    this.replyStarted = true;
+    this.lastSoundAt = Date.now();
+    this.old = null;
     this.d.audio.muted = this.d.quiet?.() ?? false;
+    this.userTurn();
+    if (this.mode === "tap") this.closeMic();
+    this.clear("noSpeech");
+    this.clear("keepOpen");
+    this.set("speaking");
+  }
+
+  private userTurn() {
     const said = this.userText.trim();
     this.userText = "";
     if (said) this.d.onUserTurn(said);
-    if (this.mode === "tap") this.closeMic();
-    this.clear("keepOpen");
-    this.set("speaking");
   }
 
   /** How loud the reply is right now, from the connection itself. */
@@ -277,8 +306,24 @@ export class LiveClient {
     if (pc !== this.pc) return;
     const now = Date.now();
     if (level > QUIET_LEVEL) this.lastSoundAt = Math.max(this.lastSoundAt, now);
+    if (this.old) {
+      if (level > QUIET_LEVEL) this.old.loudAt = now;
+      else if (now - this.old.loudAt >= OLD_QUIET_MS) {
+        this.old = null;
+        this.d.audio.muted = this.d.quiet?.() ?? false;
+      }
+      return;
+    }
+    if (this.status === "listening" || this.status === "thinking") {
+      this.loudPolls = level > VOICE_LEVEL ? this.loudPolls + 1 : 0;
+      if (this.loudPolls >= 2) this.beginReply();
+      return;
+    }
     if (this.status !== "speaking" || now - this.lastSoundAt <= REPLY_QUIET_MS) return;
     this.replyStarted = false;
+    this.oldTextUntil = now + OLD_TEXT_MS;
+    this.loudPolls = 0;
+    this.userTurn(); // its text can arrive after the answer has begun
     if (this.closing) return this.finish(this.closing);
     if (this.mode === "handsfree" || this.micOpen) return this.set("listening");
     this.set("waiting");

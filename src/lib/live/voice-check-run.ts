@@ -22,6 +22,8 @@ export type CheckRig = {
 const LOUD = 0.01;
 /** Normal speech takes 60 to 70 ms per character; an answer heard for less than this was cut. */
 const MS_PER_CHAR = 45;
+/** Text that ends with its sentence. */
+const FINISHED = /[.!?…]["'”’)]*$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Where the last word of a recording ends, in seconds (the files end within 20 ms of it). */
@@ -213,13 +215,14 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
         const isLoud = await loud();
         heard.push(
           performance.now(),
-          isLoud,
+          isLoud && !audio.muted,
           reply !== "",
           !audio.paused && !audio.muted && audio.volume > 0 && audio.currentTime > time0,
         );
         if ((status as LiveStatus) === "speaking") answered = true;
         else if (answered && heard.firstAt !== null) break;
       }
+      await until(() => FINISHED.test(reply.trim()), 1500); // the end of the text can come late
       const text = reply.trim();
       // Below zero when the answer began before the question had ended; that is a fault.
       const firstSoundMs = heard.firstAt === null ? null : Math.round(heard.firstAt - spokenAt);
@@ -229,7 +232,7 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
         chars: text.length,
         playing: heard.playing,
         complete:
-          /[.!?…]["'”’)]*$/.test(text) &&
+          FINISHED.test(text) &&
           heard.heardMs >= text.length * MS_PER_CHAR &&
           (firstSoundMs ?? -1) >= 0,
       };
