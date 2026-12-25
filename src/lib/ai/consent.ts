@@ -17,7 +17,7 @@
 // app asks again.
 
 export const AI_CONSENT_KEY = "ai_data_sharing";
-export const AI_CONSENT_VERSION = "2026-11-15";
+export const AI_CONSENT_VERSION = "2026-12-25";
 export const AI_CONSENT_DOCUMENT_SLUG = "ai-data-sharing";
 export const AI_CONSENT_WITHDRAWN_SLUG = "ai-data-sharing-withdrawn";
 
@@ -48,7 +48,7 @@ export const AI_CONSENT_PROVIDERS: AIConsentProvider[] = [
   },
   {
     name: "OpenAI, directly and through the Lovable AI Gateway",
-    what: "Your voice recordings, the text read aloud to you, your preferred name and voice settings.",
+    what: "Your voice, the text read aloud to you, your preferred name and voice settings. In a live voice conversation also your latest messages and the same schedule, sleep, preference, profile and AI memory context.",
     why: "To turn speech into text, read replies and briefings aloud, and run live voice conversations.",
   },
   {

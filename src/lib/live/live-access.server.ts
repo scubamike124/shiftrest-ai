@@ -8,7 +8,7 @@ export const LIVE_ENGINE: LiveEngine = "direct";
  * the tester or admin role get the live voice (the lab gate, api/lab-gate.server.ts). Turn it on
  * together with the consent and privacy text for live conversations, in one change.
  */
-export const LIVE_VOICE_OPEN: boolean = false;
+export const LIVE_VOICE_OPEN: boolean = true;
 
 export async function mayUseLiveVoice(
   request: Request,

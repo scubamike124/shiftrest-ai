@@ -47,7 +47,7 @@ function renderPage(file, mode) {
     '@/components/legal/LegalLayout': { LegalLayout: ({ children }) => React.createElement('div', null, children) },
     '@/lib/legal/meta': { findLegalDoc: () => ({ title: 'Legal', summary: 's', path: '/legal/x' }) },
     '@/lib/native-app': nativeApp,
-    '@/lib/entitlements/access-copy': { VOICE_OFFER: 'spoken answers and hands-free conversation' },
+    '@/lib/entitlements/access-copy': { VOICE_OFFER: 'spoken answers and live voice conversations' },
     '@/components/legal/SubscriptionTermsLink': { SubscriptionTermsLink: () => 'Subscription Terms' },
   };
   vm.compileFunction(js, ['module', 'exports', 'require'])(module, module.exports, (n) => { if (n in mods) return mods[n]; throw new Error('unexpected ' + n); });

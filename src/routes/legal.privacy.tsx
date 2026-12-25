@@ -268,7 +268,10 @@ export const Route = createFileRoute("/legal/privacy")({
         <li>
           <strong>OpenAI</strong> (directly, and through the Lovable AI
           Gateway): your voice recordings, the text read aloud to you, your
-          preferred name and your voice settings. Used for speech-to-text,
+          preferred name and your voice settings. In a live voice conversation
+          your voice goes from your device directly to OpenAI, and OpenAI also
+          receives your latest messages and the context named above for Google
+          Gemini. RestPilot does not keep a recording. Used for speech-to-text,
           spoken replies and briefings, and live voice conversations.
         </li>
         <li>
@@ -291,8 +294,8 @@ export const Route = createFileRoute("/legal/privacy")({
         RestPilot keeps working. You can withdraw your permission at any time
         in Profile → Privacy &amp; AI data sharing; new
         AI requests stop immediately, and a live voice conversation on that
-        device ends (one already running on another device continues until it
-        ends). Withdrawing does not recall data already sent for earlier
+        device ends (one already running on another device ends within about a
+        minute). Withdrawing does not recall data already sent for earlier
         requests. We do not sell this data or use it for
         advertising. Each provider is listed, with a link to its privacy
         policy, in{" "}

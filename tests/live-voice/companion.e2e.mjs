@@ -297,22 +297,38 @@ await access({ state: "premium" });
   await c.close();
 }
 {
+  // Without the tester role: the page of the switch (LIVE_VOICE_OPEN).
+  const on = /LIVE_VOICE_OPEN: boolean = true/.test(
+    readFileSync(new URL("../../src/lib/live/live-access.server.ts", import.meta.url), "utf8"),
+  );
   prov.state.refuse = {};
   await fetch(`${sb}/__tester?v=0`);
-  const n = starts();
-  const asked = [];
   const { p, c, errors } = await open({
-    wait: (page) => {
-      page.on("request", (r) => /api\/live/.test(r.url()) && asked.push(r.url()));
-      return page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 });
-    },
+    wait: (page) => page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 }),
   });
+  const live = await p.locator("[data-companion-composer]").count();
+  if (on) {
+    await mic(p, "Start voice conversation");
+    await says(p, "Listening…");
+    // A second page of the same account is told so; the first goes on.
+    const q = await c.newPage();
+    await q.goto(`${site}/companion`);
+    await q.locator("[data-companion-composer]").waitFor({ timeout: 60_000 });
+    await q.waitForTimeout(2500);
+    const n = starts();
+    await mic(q, "Start voice conversation");
+    await q
+      .getByText("You are already talking to your Companion somewhere else.")
+      .first()
+      .waitFor({ timeout: 10_000 });
+    check(
+      "a second call of the same account is refused in one plain sentence",
+      starts() === n && starts() - closes() === 1,
+    );
+  }
   check(
-    "a customer has the page and the voice of before",
-    (await p.locator("[data-companion-composer]").count()) === 0 &&
-      starts() === n &&
-      !asked.length &&
-      !errors.length,
+    on ? "a customer has the live voice" : "a customer has the page and the voice of before",
+    live === (on ? 1 : 0) && !errors.length,
   );
   await c.close();
 }

@@ -9,7 +9,7 @@ export type NoAccessReason = "not_started" | "ended" | "used_before";
  * What talking is called in every text that offers it. While the live voice is switched off for customers
  * (LIVE_VOICE_OPEN, lib/live/live-access.server.ts) this says what they have today; a test ties the two together.
  */
-export const VOICE_OFFER = "spoken answers and hands-free conversation";
+export const VOICE_OFFER = "spoken answers and live voice conversations";
 export const VOICE_OFFER_TITLE = VOICE_OFFER[0].toUpperCase() + VOICE_OFFER.slice(1);
 
 /** What the AI needs Premium (or the running 24 hours) for, and what never does. */

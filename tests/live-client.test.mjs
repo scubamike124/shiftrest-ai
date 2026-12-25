@@ -548,13 +548,14 @@ test("the page around it: ends on leaving, gives the audio session and the sleep
   assert.match(page, /<audio ref=\{live\.audioRef\} playsInline/);
 });
 
-test("customers keep the voice they have: the switch is off, and page and server ask the same rule", async () => {
+test("the live voice is on for everyone, and page and server ask the same rule", async () => {
   const access = (role) =>
     makeLoader({
       "@/lib/api/lab-gate.server": { requireLabAccess: async () => (role ? null : {}) },
     })("src/lib/live/live-access.server.ts");
-  assert.equal(access(false).LIVE_VOICE_OPEN, false);
-  assert.equal((await access(false).mayUseLiveVoice({})).allowed, false);
+  assert.equal(access(false).LIVE_VOICE_OPEN, true);
+  assert.equal((await access(false).mayUseLiveVoice({})).allowed, true);
+  assert.match(read("src/lib/ai/consent.ts"), /In a live voice conversation also your latest messages/);
   assert.equal((await access(true).mayUseLiveVoice({})).allowed, true);
   assert.match(
     read("src/routes/api/live.ts"),
