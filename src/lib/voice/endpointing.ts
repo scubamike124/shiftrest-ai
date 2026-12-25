@@ -58,6 +58,9 @@ export type FrameResult = {
   end: EndReason | null;
 };
 
+/** Quiet audio kept in front of the first voiced block when the upload is trimmed (trimToSpeech). */
+export const LEAD_KEEP_MS = 500;
+
 /** Blocks that seed the noise floor. */
 const SEED_BLOCKS = 3;
 /** Used when the first blocks are not clearly quiet (never learned from speech). */
@@ -168,8 +171,11 @@ export class Endpointer {
     // the first voiced block. Counted from the start, someone who tapped and thought for a few
     // seconds before speaking was cut off mid-sentence (6 s of thinking left 9 s to speak). The
     // wait for a first word is bounded by `noSpeechMs`, so a capture is never open longer than
-    // noSpeechMs + maxMs, and the audio that is uploaded (silence is trimmed) is no longer than before.
-    const spoken = this.hasVoice ? now - this.firstVoiceAt : elapsed;
+    // noSpeechMs + maxMs. The quiet lead-in that trimToSpeech keeps in front of the first word
+    // counts as part of the utterance, so the uploaded audio is never longer than `maxMs`, the
+    // same upper bound as before.
+    const lead = Math.min(LEAD_KEEP_MS, this.firstVoiceAt - this.startedAt);
+    const spoken = this.hasVoice ? now - this.firstVoiceAt + lead : elapsed;
     let end: EndReason | null = null;
     if (this.hasVoice && elapsed > c.minElapsedMs && this.quietMs > this.windowMs()) end = "silence";
     else if (!this.hasVoice && elapsed > c.noSpeechMs) end = "no_speech";
@@ -226,7 +232,7 @@ export function trimToSpeech(
   sampleRate: number,
   opts: TrimOptions = {},
 ): Float32Array[] {
-  const leadKeep = opts.leadKeepMs ?? 500;
+  const leadKeep = opts.leadKeepMs ?? LEAD_KEEP_MS;
   const tailKeep = opts.tailKeepMs ?? 500;
   let first = -1;
   let last = -1;

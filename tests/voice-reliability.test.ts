@@ -15,6 +15,7 @@ import {
 } from "../src/lib/voice/request-deadline";
 import {
   ACCIDENTAL_STOP_MS,
+  LEAD_KEEP_MS,
   TOO_SHORT_TO_SPEAK_MS,
   ENDPOINT_DEFAULTS,
   Endpointer,
@@ -155,14 +156,29 @@ describe("recording length limit", () => {
     expect(end.at).toBeLessThan(17_000 + 2300);
   });
 
-  test("speech itself is still limited to 15 s, counted from the first word", () => {
+  test("the utterance is still limited to 15 s: the kept lead-in plus the speech, counted from the first word", () => {
     const end = run([
       [0.002, 6000],
       [0.12, 30_000],
     ])!;
     expect(end.reason).toBe("max_length");
-    expect(end.at).toBeGreaterThan(6000 + 15_000 - 2 * BLOCK_MS);
-    expect(end.at).toBeLessThan(6000 + 15_000 + 3 * BLOCK_MS);
+    // 0.5 s of quiet is kept in front of the first word, so 14.5 s of speech make a 15 s upload.
+    expect(end.at).toBeGreaterThan(6000 + 15_000 - LEAD_KEEP_MS - 2 * BLOCK_MS);
+    expect(end.at).toBeLessThan(6000 + 15_000 - LEAD_KEEP_MS + 3 * BLOCK_MS);
+  });
+
+  test("the uploaded audio is never longer than the limit, wherever the first word falls", () => {
+    for (const quietMs of [0, 200, 500, 1200, 6000, 9900]) {
+      const end = run([
+        [0.002, quietMs],
+        [0.12, 60_000],
+      ])!;
+      expect(end.reason).toBe("max_length");
+      const firstVoiceAt = Math.ceil(quietMs / BLOCK_MS) * BLOCK_MS;
+      const uploadedMs = end.at - firstVoiceAt + Math.min(LEAD_KEEP_MS, firstVoiceAt);
+      expect(uploadedMs).toBeLessThanOrEqual(15_000 + 2 * BLOCK_MS);
+      expect(uploadedMs).toBeGreaterThan(15_000 - 2 * BLOCK_MS);
+    }
   });
 
   test("speaking from the first moment still ends at 15 s, exactly as before", () => {
