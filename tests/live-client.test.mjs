@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { makeLoader, read } from "./_ai-route-harness.mjs";
 
-function rig({ mic = "ok", answer = null, quiet = false } = {}) {
+function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
   let now = 0;
   let id = 0;
   const jobs = new Map();
@@ -80,7 +80,10 @@ function rig({ mic = "ok", answer = null, quiet = false } = {}) {
       if (mic !== "ok") return Promise.reject(Object.assign(new Error(), { name: mic }));
       const t = track();
       mics.push(t);
-      return Promise.resolve({ getTracks: () => [t], getAudioTracks: () => [t] });
+      const granted = { getTracks: () => [t], getAudioTracks: () => [t] };
+      return micAfter
+        ? new Promise((r) => at(() => r(granted), micAfter))
+        : Promise.resolve(granted);
     },
     createPeer: () => {
       const h = {};
@@ -443,6 +446,7 @@ test("every way a call can end closes the microphone and the connection", async 
 test("a call that never connects ends after 15 seconds", async () => {
   const r = rig();
   void r.client.start("tap", {});
+  await r.flush();
   await r.pass(15_100);
   assert.equal(r.out.ends[0][0], "connect");
   closedAll(r);
@@ -522,6 +526,16 @@ test("refusals of the server are told in one plain sentence without a sale", asy
   }
 });
 
+test("time to answer the iPhone's microphone question is not counted as connecting", async () => {
+  const r = rig({ micAfter: 40_000 });
+  void r.client.start("tap", {});
+  await r.pass(39_000);
+  assert.equal(r.client.status, "connecting");
+  await r.pass(2000);
+  assert.ok(r.log.includes("asked server"));
+  assert.equal(r.out.ends.length, 0);
+});
+
 test("the page around it: ends on leaving, gives the audio session and the sleep sounds back, asks AI permission first", () => {
   const hook = read("src/lib/live/useLiveVoice.ts");
   assert.match(
@@ -555,7 +569,10 @@ test("the live voice is on for everyone, and page and server ask the same rule",
     })("src/lib/live/live-access.server.ts");
   assert.equal(access(false).LIVE_VOICE_OPEN, true);
   assert.equal((await access(false).mayUseLiveVoice({})).allowed, true);
-  assert.match(read("src/lib/ai/consent.ts"), /In a live voice conversation also your latest messages/);
+  assert.match(
+    read("src/lib/ai/consent.ts"),
+    /In a live voice conversation also your latest messages/,
+  );
   assert.equal((await access(true).mayUseLiveVoice({})).allowed, true);
   assert.match(
     read("src/routes/api/live.ts"),

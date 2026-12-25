@@ -32,7 +32,7 @@ export type LiveClientDeps = {
   onEnd(end: LiveEnd, line: string | null): void;
 };
 
-/** Longest wait from the tap to a connected call. */
+/** Longest wait from the open microphone to a connected call. */
 export const CONNECT_TIMEOUT_MS = 15_000;
 /** Tap mode: nothing was said for this long after the call was ready. */
 export const NO_SPEECH_MS = 10_000;
@@ -128,7 +128,6 @@ export class LiveClient {
     this.d.audio.muted = this.d.quiet?.() ?? false;
     const micP = this.d.getUserMedia(MIC); // before any await
     this.silent = this.d.silence();
-    this.after(CONNECT_TIMEOUT_MS, () => this.finish("connect"));
     let mic: MediaStream;
     try {
       mic = await micP;
@@ -140,6 +139,8 @@ export class LiveClient {
     }
     if (!mine()) return stopAll(mic);
     this.takeMic(mic);
+    // Counted from here: the iPhone may have asked for the microphone first, and answering takes time.
+    this.after(CONNECT_TIMEOUT_MS, () => this.finish("connect"));
     try {
       const pc = this.d.createPeer();
       this.pc = pc;
