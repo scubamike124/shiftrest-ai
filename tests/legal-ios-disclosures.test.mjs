@@ -26,9 +26,11 @@ test("privacy policy has a dedicated Apple Health section with the real facts", 
 
 test("location text says coordinates are stored and names every recipient", () => {
   assert.match(policy, /stored in your account/);
-  assert.match(policy, /Open-Meteo/);
-  assert.match(policy, /BigDataCloud receives the coordinates/);
-  assert.match(policy, /OSRM/);
+  assert.match(policy, /Norwegian Meteorological Institute receives them rounded to about 1 km/);
+  for (const gone of [/Open-Meteo/, /BigDataCloud/, /OSRM/]) {
+    assert.doesNotMatch(policy, gone);
+    assert.doesNotMatch(third, gone);
+  }
   assert.match(policy, /four decimal places, about 11 metres/);
   assert.match(policy, /do not track your location in the background/);
   assert.doesNotMatch(policy, /approximate latitude\/longitude/);
@@ -36,10 +38,11 @@ test("location text says coordinates are stored and names every recipient", () =
     assert.match(policy, new RegExp(w));
 });
 
-test("review fixes: BigDataCloud auto lookup, OSRM origin, coach health details, contact form", () => {
-  assert.match(third, /also automatically when we need a city name for a saved location/);
-  assert.match(third, /your saved location and your saved destinations/);
-  assert.doesNotMatch(third, /your current location or saved places/);
+test("review fixes: data credits, coach health details, contact form", () => {
+  // CC BY 4.0 asks for the source, the licence and a word that the data was changed.
+  assert.match(flat(third), /MET Norway , shortened and converted/);
+  assert.match(flat(third), /GeoNames , shortened/);
+  assert.match(read("src/routes/legal.third-parties.tsx"), /creativecommons\.org\/licenses\/by\/4\.0/);
   assert.match(policy, /health or sleep details you choose to share in a message are stored/);
   assert.match(policy, /AI memories about your health/);
   assert.match(policy, /Contact form: if you write to us through the contact form, the name, email address and message/);
@@ -49,9 +52,9 @@ test("local storage section covers the iPhone web view and Apple Health", () => 
   assert.match(policy, /iPhone app this storage is the app's own web view/);
 });
 
-test("third parties: Apple sign-in and OSRM listed live; Apple Health and maps not 'planned'", () => {
+test("third parties: Apple sign-in and the weather service listed live; Apple Health and maps not 'planned'", () => {
   const active = third.slice(third.indexOf("const ACTIVE"), third.indexOf("const PLANNED"));
-  for (const n of ["Apple (Sign in with Apple, optional)", "OSRM", "BigDataCloud", "Open-Meteo", "Stripe"])
+  for (const n of ["Apple (Sign in with Apple, optional)", "MET Norway", "Stripe"])
     assert.ok(active.includes(n), n);
   const planned = third.slice(third.indexOf("const PLANNED"), third.indexOf("export const Route"));
   for (const n of ["Apple Health", "Traffic", "Maps", "Calendar"])

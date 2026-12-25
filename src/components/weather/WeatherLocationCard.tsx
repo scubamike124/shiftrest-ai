@@ -1,6 +1,6 @@
 // Slice 12 — Step 2. Permission-based location entry for the Weather skill.
 // Two paths: (1) ask the browser for geolocation, (2) manual city/ZIP entry
-// via Open-Meteo geocoding. Writes lat/lon onto user_prefs and marks the
+// looked up in our own server. Writes lat/lon onto user_prefs and marks the
 // Weather skill connected. Privacy-first: no auto-grab on mount.
 
 import { useCallback, useEffect, useState } from "react";
@@ -161,7 +161,7 @@ export function WeatherLocationCard({
         <div className="flex-1">
           <p className="text-sm font-semibold">Weather location</p>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-            Used only to fetch the local forecast and air quality. Stored on your account.
+            Used only to fetch the local forecast. Stored on your account.
             Rounded to ~100m. No third-party tracking.
           </p>
         </div>

@@ -184,6 +184,7 @@ export const getEveningBrief = createServerFn({ method: "GET" })
             low: tomorrowWeather.low,
             morningTempC: tomorrowWeather.morningTempC,
             precipProbabilityMax: tomorrowWeather.precipProbabilityMax,
+            rainPercent: tomorrowWeather.rainPercent,
             condition: tomorrowWeather.condition,
             icon: tomorrowWeather.icon,
           }

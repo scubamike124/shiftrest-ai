@@ -52,6 +52,8 @@ export type EveningBriefDTO = {
     low: number;
     morningTempC: number | null;
     precipProbabilityMax: number;
+    /** The percentage to show, or null where the forecast gives none. */
+    rainPercent: number | null;
     condition: string;
     icon: string;
   } | null;

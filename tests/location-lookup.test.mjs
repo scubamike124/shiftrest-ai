@@ -1,15 +1,11 @@
-// Regression for the production blocker of 15 Nov 2026 (restpilot-ai issue #2):
-// Profile > Location > Detect said "Couldn't look up your city" and typing
-// "Los Angeles" said "City not found". Cause: the page called two outside
-// hosts from the browser (api.bigdatacloud.net, geocoding-api.open-meteo.com)
-// that the site's own Content-Security-Policy (connect-src in src/start.ts)
-// does not allow, so the browser blocked both and the code read that as
-// "no result".
+// Regression for the production blocker of 15 Nov 2026 (restpilot-ai issue #2): Profile > Location said "City not found"
+// because the site's own Content-Security-Policy blocked the outside hosts the page called. Since 25 Dec 2026 the page
+// calls none: places are looked up inside our own server.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import ts from "typescript";
+import { loadTs } from "./_load-ts.mjs";
 
 const read = (p) => fs.readFileSync(p, "utf8");
 
@@ -60,9 +56,9 @@ test("every outside host that browser code fetches is allowed by connect-src", (
 
 test("Profile looks a typed city up on the server, not from the browser", () => {
   const profile = read("src/routes/profile.tsx");
-  assert.ok(!profile.includes("geocoding-api.open-meteo.com"), "no direct geocoder call from the page");
   assert.match(profile, /useServerFn\(geocodeWeatherQuery\)/);
-  assert.ok(allowed("api.bigdatacloud.net", connectSrc()), "the Detect reverse lookup host is allowed");
+  assert.match(profile, /useServerFn\(namePlaceAt\)/, "Detect names the city on the server too");
+  assert.ok(!/fetch\(\s*[`"']https?:/.test(profile), "the page asks no outside service");
 });
 
 test('Profile never says "City not found" when the lookup itself failed', () => {
@@ -73,43 +69,53 @@ test('Profile never says "City not found" when the lookup itself failed', () => 
   assert.match(profile, /PERMISSION_DENIED/, "a denied permission gets its own message");
 });
 
-// geocodeLocationDetailed, run for real with a stand-in for the network.
-async function loadGeocoder() {
-  const src = read("src/lib/weather.server.ts");
-  const start = src.indexOf("export type GeocodeResult");
-  const js = ts.transpileModule(src.slice(start), {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
-}
+// The real lookup with the real data (GeoNames, US Census). No network.
+const data = loadTs("src/lib/places/data.server.ts");
+const lookup = (stub = data) => loadTs("src/lib/places/places.server.ts", { modules: { "./data.server": stub } });
+const places = lookup();
+const weather = (p) => loadTs("src/lib/weather.server.ts", { modules: { "@/lib/places/places.server": p }, globals: { fetch: () => assert.fail("no request") } });
 
-async function withFetch(fake, fn) {
-  const real = globalThis.fetch;
-  globalThis.fetch = fake;
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = real;
-  }
-}
+test("a typed city, state or ZIP is found inside our own server", async () => {
+  const find = async (q) => {
+    const r = await weather(places).geocodeLocationDetailed(q);
+    return r.status === "ok" ? r.label : r.status;
+  };
+  for (const [q, label] of [
+    ["  Los Angeles ", "Los Angeles, California, US"],
+    ["New York, NY", "New York City, New York, US"],
+    ["new york ny", "New York City, New York, US"],
+    ["Springfield, Illinois", "Springfield, Illinois, US"],
+    ["Paris", "Paris, Île-de-France, FR"],
+    ["Paris, TX, USA", "Paris, Texas, US"],
+    ["London, Canada", "London, Ontario, CA"],
+    ["saint louis", "St. Louis, Missouri, US"],
+    ["münchen", "Munich, Bavaria, DE"],
+    ["Sao Paulo", "São Paulo, São Paulo, BR"],
+    ["Las Veg", "Las Vegas, Nevada, US"],
+    ["90210", "90210, Los Angeles, California"],
+    ["Zzzzqqq", "not_found"],
+    ["99999", "not_found"],
+    ["Paris, Zzz", "not_found"],
+  ])
+    assert.equal(await find(q), label, q);
+  const la = await weather(places).geocodeLocation("Los Angeles");
+  assert.ok(Math.abs(la.lat - 34.05) < 0.02 && Math.abs(la.lon + 118.24) < 0.02);
+  assert.equal(await weather(places).geocodeLocation("Zzzzqqq"), null);
+});
 
-test("geocoder: a match, no match and a failed lookup are three different answers", async () => {
-  const { geocodeLocationDetailed, geocodeLocation } = await loadGeocoder();
-  const la = { results: [{ latitude: 34.05223, longitude: -118.24368, name: "Los Angeles", admin1: "California", country_code: "US" }] };
+test("a lookup that fails is not told as 'not found'", async () => {
+  const broken = { findPlace: async () => { throw new Error("no data"); }, placeAt: async () => null };
+  assert.deepEqual(await weather(broken).geocodeLocationDetailed("Los Angeles"), { status: "unavailable" });
+});
 
-  let asked = "";
-  const ok = await withFetch(async (u) => { asked = String(u); return new Response(JSON.stringify(la)); }, () => geocodeLocationDetailed("  Los Angeles "));
-  assert.deepEqual(ok, { status: "ok", lat: 34.05223, lon: -118.24368, label: "Los Angeles, California, US" });
-  assert.match(asked, /name=Los%20Angeles&/, "the query is trimmed and encoded");
-
-  assert.deepEqual(await withFetch(async () => new Response("{}"), () => geocodeLocationDetailed("Zzzzqqq")), { status: "not_found" });
-  assert.deepEqual(await withFetch(async () => new Response("busy", { status: 503 }), () => geocodeLocationDetailed("Los Angeles")), { status: "unavailable" });
-  assert.deepEqual(await withFetch(async () => { throw new TypeError("network"); }, () => geocodeLocationDetailed("Los Angeles")), { status: "unavailable" });
-  assert.deepEqual(await withFetch(async () => new Response("<html>"), () => geocodeLocationDetailed("Los Angeles")), { status: "unavailable" });
-
-  // The older helper keeps its contract for its other caller (traffic).
-  assert.equal(await withFetch(async () => new Response("{}"), () => geocodeLocation("Zzzzqqq")), null);
-  assert.deepEqual(await withFetch(async () => new Response(JSON.stringify(la)), () => geocodeLocation("Los Angeles")), { lat: 34.05223, lon: -118.24368, label: "Los Angeles, California, US" });
+test("a point gets the name of its town, a suburb its own, the sea none", async () => {
+  const at = async (lat, lon) => (await places.placeAt(lat, lon))?.name ?? null;
+  assert.equal(await at(40.7128, -74.006), "New York City");
+  assert.equal(await at(34.0522, -118.2437), "Los Angeles");
+  assert.equal(await at(34.02, -118.49), "Santa Monica");
+  assert.equal(await at(51.5, -0.12), "London");
+  assert.equal(await at(0, -30), null);
+  assert.equal((await places.placeAt(33.45, -112.07)).timeZone, "America/Phoenix");
 });
 
 test("the site's Permissions-Policy lets its own pages ask for location", () => {

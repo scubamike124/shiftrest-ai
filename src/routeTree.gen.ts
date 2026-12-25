@@ -80,6 +80,7 @@ import { Route as AuthenticatedLabPilotRealtimeRouteImport } from './routes/_aut
 import { Route as ApiPublicContactRouteImport } from './routes/api/public/contact'
 import { Route as ApiPublicCspReportRouteImport } from './routes/api/public/csp-report'
 import { Route as ApiPublicHealthRouteImport } from './routes/api/public/health'
+import { Route as ApiPublicReviewerAccountRouteImport } from './routes/api/public/reviewer-account'
 import { Route as ApiPublicVersionRouteImport } from './routes/api/public/version'
 import { Route as LabAvatarPocIndexRouteImport } from './routes/lab.avatar-poc.index'
 import { Route as LabAvatarPocDebugRouteImport } from './routes/lab.avatar-poc.debug'
@@ -457,6 +458,12 @@ const ApiPublicHealthRoute = ApiPublicHealthRouteImport.update({
   path: '/api/public/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicReviewerAccountRoute =
+  ApiPublicReviewerAccountRouteImport.update({
+    id: '/api/public/reviewer-account',
+    path: '/api/public/reviewer-account',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicVersionRoute = ApiPublicVersionRouteImport.update({
   id: '/api/public/version',
   path: '/api/public/version',
@@ -643,6 +650,7 @@ export interface FileRoutesByFullPath {
   '/api/public/contact': typeof ApiPublicContactRoute
   '/api/public/csp-report': typeof ApiPublicCspReportRoute
   '/api/public/health': typeof ApiPublicHealthRoute
+  '/api/public/reviewer-account': typeof ApiPublicReviewerAccountRoute
   '/api/public/version': typeof ApiPublicVersionRoute
   '/lab/avatar-poc/debug': typeof LabAvatarPocDebugRoute
   '/lab/avatar-poc/simli': typeof LabAvatarPocSimliRoute
@@ -734,6 +742,7 @@ export interface FileRoutesByTo {
   '/api/public/contact': typeof ApiPublicContactRoute
   '/api/public/csp-report': typeof ApiPublicCspReportRoute
   '/api/public/health': typeof ApiPublicHealthRoute
+  '/api/public/reviewer-account': typeof ApiPublicReviewerAccountRoute
   '/api/public/version': typeof ApiPublicVersionRoute
   '/lab/avatar-poc/debug': typeof LabAvatarPocDebugRoute
   '/lab/avatar-poc/simli': typeof LabAvatarPocSimliRoute
@@ -829,6 +838,7 @@ export interface FileRoutesById {
   '/api/public/contact': typeof ApiPublicContactRoute
   '/api/public/csp-report': typeof ApiPublicCspReportRoute
   '/api/public/health': typeof ApiPublicHealthRoute
+  '/api/public/reviewer-account': typeof ApiPublicReviewerAccountRoute
   '/api/public/version': typeof ApiPublicVersionRoute
   '/lab/avatar-poc/debug': typeof LabAvatarPocDebugRoute
   '/lab/avatar-poc/simli': typeof LabAvatarPocSimliRoute
@@ -924,6 +934,7 @@ export interface FileRouteTypes {
     | '/api/public/contact'
     | '/api/public/csp-report'
     | '/api/public/health'
+    | '/api/public/reviewer-account'
     | '/api/public/version'
     | '/lab/avatar-poc/debug'
     | '/lab/avatar-poc/simli'
@@ -1015,6 +1026,7 @@ export interface FileRouteTypes {
     | '/api/public/contact'
     | '/api/public/csp-report'
     | '/api/public/health'
+    | '/api/public/reviewer-account'
     | '/api/public/version'
     | '/lab/avatar-poc/debug'
     | '/lab/avatar-poc/simli'
@@ -1109,6 +1121,7 @@ export interface FileRouteTypes {
     | '/api/public/contact'
     | '/api/public/csp-report'
     | '/api/public/health'
+    | '/api/public/reviewer-account'
     | '/api/public/version'
     | '/lab/avatar-poc/debug'
     | '/lab/avatar-poc/simli'
@@ -1186,6 +1199,7 @@ export interface RootRouteChildren {
   ApiPublicContactRoute: typeof ApiPublicContactRoute
   ApiPublicCspReportRoute: typeof ApiPublicCspReportRoute
   ApiPublicHealthRoute: typeof ApiPublicHealthRoute
+  ApiPublicReviewerAccountRoute: typeof ApiPublicReviewerAccountRoute
   ApiPublicVersionRoute: typeof ApiPublicVersionRoute
   LovableEmailSuppressionRoute: typeof LovableEmailSuppressionRoute
   ApiLabSimliSessionRoute: typeof ApiLabSimliSessionRoute
@@ -1705,6 +1719,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/reviewer-account': {
+      id: '/api/public/reviewer-account'
+      path: '/api/public/reviewer-account'
+      fullPath: '/api/public/reviewer-account'
+      preLoaderRoute: typeof ApiPublicReviewerAccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/version': {
       id: '/api/public/version'
       path: '/api/public/version'
@@ -1986,6 +2007,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicContactRoute: ApiPublicContactRoute,
   ApiPublicCspReportRoute: ApiPublicCspReportRoute,
   ApiPublicHealthRoute: ApiPublicHealthRoute,
+  ApiPublicReviewerAccountRoute: ApiPublicReviewerAccountRoute,
   ApiPublicVersionRoute: ApiPublicVersionRoute,
   LovableEmailSuppressionRoute: LovableEmailSuppressionRoute,
   ApiLabSimliSessionRoute: ApiLabSimliSessionRoute,

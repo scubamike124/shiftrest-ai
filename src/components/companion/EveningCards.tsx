@@ -39,8 +39,8 @@ export function TomorrowWeatherCard({ weather }: { weather: EveningBriefDTO["tom
           <p className="mt-0.5 text-sm">
             {weather.morningTempC != null ? `${Math.round(weather.morningTempC)}° at 8 AM · ` : ""}
             {weather.condition}, {Math.round(weather.high)}° / {Math.round(weather.low)}°
-            {weather.precipProbabilityMax >= 30
-              ? ` · ${Math.round(weather.precipProbabilityMax)}% rain`
+            {(weather.rainPercent ?? 0) >= 30
+              ? ` · ${Math.round(weather.rainPercent!)}% rain`
               : ""}
           </p>
         </div>
