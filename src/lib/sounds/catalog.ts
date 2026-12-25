@@ -42,13 +42,6 @@ export const TRACKS: SoundTrack[] = [
   { slug: "pink_noise",  label: "Pink Noise",    emoji: "🌸", kind: "synth", synth: "pink_noise",   defaultVolume: 0.5 },
   { slug: "brown_noise", label: "Brown Noise",   emoji: "🟤", kind: "synth", synth: "brown_noise",  defaultVolume: 0.6 },
   { slug: "fan",         label: "Fan",           emoji: "🌀", kind: "synth", synth: "fan",          defaultVolume: 0.6 },
-  // File-backed tracks — audio files to be uploaded via lovable-assets next pass.
-  { slug: "fireplace",   label: "Fireplace",     emoji: "🔥", kind: "file", src: null, defaultVolume: 0.6 },
-  { slug: "forest",      label: "Forest",        emoji: "🌲", kind: "file", src: null, defaultVolume: 0.6 },
-  { slug: "thunder",     label: "Thunder",       emoji: "⛈️", kind: "file", src: null, defaultVolume: 0.4 },
-  { slug: "coffee_shop", label: "Coffee Shop",   emoji: "☕", kind: "file", src: null, defaultVolume: 0.5 },
-  { slug: "crickets",    label: "Night Crickets",emoji: "🦗", kind: "file", src: null, defaultVolume: 0.5 },
-  { slug: "cabin",       label: "Cabin",         emoji: "🏚️", kind: "file", src: null, defaultVolume: 0.5 },
 ];
 
 export const TRACK_BY_SLUG: Record<string, SoundTrack> = Object.fromEntries(

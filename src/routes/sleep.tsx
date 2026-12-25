@@ -43,16 +43,11 @@ function useMixerSnapshot() {
 function TrackCard({ track }: { track: SoundTrack }) {
   const active = mixer.isActive(track.slug);
   const volume = mixer.trackVolume(track.slug);
-  const isAvailable = track.kind === "synth" || (track.kind === "file" && track.src);
 
   const toggle = useCallback(async () => {
-    if (!isAvailable) {
-      toast("Coming soon", { description: "We're adding this sound shortly." });
-      return;
-    }
     if (active) await mixer.stop(track.slug);
     else await mixer.play(track.slug);
-  }, [active, isAvailable, track.slug]);
+  }, [active, track.slug]);
 
   return (
     <Card
@@ -60,7 +55,7 @@ function TrackCard({ track }: { track: SoundTrack }) {
         active
           ? "border-2 border-primary bg-primary/15 shadow-[var(--shadow-glow)]"
           : "border border-border/60 hover:border-border"
-      } ${!isAvailable ? "opacity-60" : ""}`}
+      }`}
     >
       <button
         type="button"
@@ -74,11 +69,6 @@ function TrackCard({ track }: { track: SoundTrack }) {
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <p className={`truncate text-sm font-semibold ${active ? "text-primary" : ""}`}>{track.label}</p>
-            {!isAvailable && (
-              <Badge variant="outline" className="text-[10px]">
-                Soon
-              </Badge>
-            )}
             {active && (
               <Badge className="border-primary/40 bg-primary/20 text-[10px] font-semibold text-primary">
                 <span className="mr-1 inline-block h-1.5 w-1.5 animate-pulse motion-reduce:animate-none rounded-full bg-primary" />

@@ -142,7 +142,7 @@ export const SKILL_CATALOG: readonly SkillDescriptor[] = [
   {
     id: "sleep_sounds",
     name: "Sleep Sounds",
-    summary: "White noise, rain, ocean, forest, fireplace, fan, ambient music, and timers.",
+    summary: "White noise, rain, ocean, river, wind, fan, and timers.",
     details:
       "A built-in mixer with synthesizer-based and curated soundscapes plus a sleep timer. Plays locally on this device — no streaming, no account, no data leaves the app. Voice commands like 'Play rain' and 'Sleep timer 30' route here.",
     builtin: true,

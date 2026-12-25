@@ -486,7 +486,7 @@ function DashboardSection() {
             {/* last night */}
             <div className="lg:col-span-4 rounded-2xl border border-border bg-background/40 p-5">
               <p className="text-[10px] font-semibold uppercase tracking-widest text-indigo-glow">
-                Last night · Oura
+                Last night
               </p>
               <p className="mt-1 text-3xl font-semibold">6h 04m</p>
               <p className="text-xs text-muted-foreground">REM low · HRV 38 · readiness 71</p>
