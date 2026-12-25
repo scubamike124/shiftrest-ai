@@ -61,12 +61,14 @@ export async function extractAndStoreMemories(opts: {
   userId: string;
   userTurn: string;
   assistantTurn: string;
+  /** The chat request's headers: the iPhone app has the free allowance. */
+  headers?: Headers | null;
 }): Promise<number> {
   const start = Date.now();
   const snippet = `USER: ${opts.userTurn}\nASSISTANT: ${opts.assistantTurn}`.slice(0, 4000);
 
   const hold: BudgetHold = { units: estimateTextTokens(EXTRACT_SYSTEM.length + snippet.length) + 400 };
-  if (await requireAIBudget(opts.userId, opts.admin, hold)) return 0;
+  if (await requireAIBudget(opts.userId, opts.admin, hold, opts.headers)) return 0;
   let result;
   let parsed: { memories?: Extracted[] };
   try {

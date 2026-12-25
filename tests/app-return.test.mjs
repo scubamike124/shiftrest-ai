@@ -251,7 +251,8 @@ test("a hostile URL opened while signed in only navigates; it never touches the 
     },
   };
   installAppUrlListener(win);
-  await new Promise((r) => setTimeout(r, 10));
+  // Wait for the navigation itself, not a fixed time: 10 ms was too short on a busy machine.
+  for (let i = 0; i < 200 && !assigned.length; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(calls, []);
   // The destination is the callback route, which in the shell is "confirm" (nothing verified yet).
   assert.match(assigned[0], /^\/auth\/callback\?/);

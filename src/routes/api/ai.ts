@@ -573,6 +573,7 @@ export const Route = createFileRoute("/api/ai")({
                         userId,
                         userTurn,
                         assistantTurn: assistant,
+                        headers: request.headers,
                       });
                     }
                   } catch (e) {
