@@ -9,6 +9,7 @@ const here = dirname(new URL(import.meta.url).pathname);
 const srcRoot = resolve(process.argv[2] ?? join(here, "..", ".."));
 const outDir = resolve(process.argv[3] ?? join(here, "out"));
 const stub = (name: string) => join(here, "stubs", name);
+const ownModules = join(here, "node_modules") + "/";
 const OVERRIDES: Record<string, string> = {
   "@/integrations/supabase/client": stub("supabase-client.ts"),
   "@tanstack/react-router": stub("router.tsx"),
@@ -95,9 +96,12 @@ const result = await Bun.build({
           if (p.startsWith("node:") || p.startsWith("cloudflare:") || p.startsWith("virtual:")) {
             return stubFor(p);
           }
-          // A package: use the copy installed for the harness, else the universal stand-in.
+          // A package: use the copy installed for the harness, else the universal stand-in. A copy
+          // found higher up (the project's own node_modules) is NOT used: the page must be bundled
+          // from the same small set of packages whatever else is installed around it.
           try {
-            return { path: Bun.resolveSync(p, here) };
+            const found = Bun.resolveSync(p, here);
+            return found.startsWith(ownModules) ? { path: found } : stubFor(p);
           } catch {
             return stubFor(p);
           }

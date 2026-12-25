@@ -138,7 +138,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
         state.aiCount += 1;
         const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen"];
         const text = state.varyReply
-          ? `Okay, thought ${NUMBERS[(state.aiCount - 1) % NUMBERS.length]} for tonight. ${state.reply}`
+          ? `Okay, thought ${NUMBERS[(state.aiCount - 1) % NUMBERS.length]} for tonight. ${state.reply}`.trim()
           : state.reply;
         const words = text.split(/(?<= )/);
         for (const w of words) {

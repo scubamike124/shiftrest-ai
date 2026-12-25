@@ -85,7 +85,8 @@ const scenarios = {
   },
   /** N tap-to-talk turns; stage medians and p90 from the page's own timing store. */
   async "latency-tap"() {
-    const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY });
+    // One short sentence per reply (numbered by the stand-in), so a turn fits two microphone loops.
+    const s = await session({ wav: "short-loop.wav", reply: "" });
     try {
       for (let i = 0; i < turnsWanted; i++) {
         // short-loop.wav: 0.3 s quiet, 2.2 s speech, 2.7 s quiet. Tap in the quiet tail so that every
