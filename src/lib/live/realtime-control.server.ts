@@ -163,9 +163,15 @@ export async function connectRealtime(opts: {
   const callId = res.headers.get("location")?.split("/").pop() ?? "";
   if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
   const hangup = () =>
-    fetch(`${API}/calls/${callId}/hangup`, { method: "POST", headers }).then(
-      () => undefined,
-      () => undefined,
+    fetch(`${API}/calls/${callId}/hangup`, {
+      method: "POST",
+      headers,
+      signal: AbortSignal.timeout(8000),
+    }).then(
+      (r) => {
+        if (!r.ok) console.error("[live] hangup refused", r.status);
+      },
+      () => console.error("[live] hangup failed"),
     );
 
   let socket: Socket;

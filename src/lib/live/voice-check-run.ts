@@ -3,6 +3,7 @@
  * "microphone" is a recorded question played into a Web Audio stream; no real microphone is used.
  */
 import { LiveClient, type LiveStatus } from "./live-client";
+import { steadyStream } from "./steady-stream";
 import type { LiveEnd } from "./live-lines";
 import type { CheckResult, CheckStep, CheckTurn } from "./voice-check-plan";
 
@@ -12,14 +13,18 @@ export type CheckRig = {
   audio: HTMLAudioElement;
   clips: Record<string, Clip>;
   request(body: string, signal: AbortSignal): Promise<Response>;
+  /** How many answers of this call the voice service did not finish; null when it does not say. */
+  cutAnswers(call: string): Promise<number | null>;
   /** Told the client, so that the page can end the call when it is left. */
   onClient(c: LiveClient | null): void;
 };
 
 const LOUD = 0.01;
+/** Normal speech takes 60 to 70 ms per character; an answer heard for less than this was cut. */
+const MS_PER_CHAR = 45;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Where the last word of a recording ends, in seconds (the file has a little silence after it). */
+/** Where the last word of a recording ends, in seconds (the files end within 20 ms of it). */
 export function speechEnd(samples: Float32Array, rate: number): number {
   const block = Math.round(rate / 100);
   for (let i = samples.length - block; i > 0; i -= block) {
@@ -36,14 +41,21 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
   let ended: LiveEnd | null = null;
   let refused: string | null = null;
   let reply = "";
-  let mic: MediaStreamAudioDestinationNode | null = null;
+  let call: string | null = null;
+  let mic: AudioNode | null = null;
+  const streams: ReturnType<typeof steadyStream>[] = [];
+  const steady = () => {
+    const s = steadyStream(ctx);
+    streams.push(s);
+    return s;
+  };
   let pc: RTCPeerConnection | null = null;
   let analyser: AnalyserNode | null = null;
   const samples = new Float32Array(1024);
 
   // Between calls the element plays silence instead of stopping: Safari lets only an element that
   // a tap has started go on, and here one tap starts all calls.
-  const idle = ctx.createMediaStreamDestination().stream;
+  const idle = steady().stream;
   const client = new LiveClient({
     audio: {
       play: () => audio.play(),
@@ -62,10 +74,11 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
         void audio.play().catch(() => undefined);
       },
     },
-    silence: () => ctx.createMediaStreamDestination().stream.getAudioTracks()[0] ?? null,
+    silence: () => steady().stream.getAudioTracks()[0] ?? null,
     getUserMedia: async () => {
-      mic = ctx.createMediaStreamDestination();
-      return mic.stream;
+      const s = steady();
+      mic = s.node;
+      return s.stream;
     },
     createPeer: () => {
       pc = new RTCPeerConnection();
@@ -85,6 +98,7 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
         JSON.stringify({ ...JSON.parse(body), engine: step.engine }),
         signal,
       );
+      call = res.headers.get("x-check-call");
       if (!res.ok) {
         const b = (await res
           .clone()
@@ -165,9 +179,9 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
         await sleep(25);
         const isLoud = await loud();
         const t = performance.now();
-        // An answer that begins before the question has ended is a mistake of its own: it shows
-        // as a time below zero and as an answer to half a question.
-        if (isLoud && (reply || t > spokenAt)) {
+        // Only sound that belongs to an answer counts, so not before its text has begun. An answer
+        // that begins before the question has ended shows as a time below zero, and is a fault.
+        if (isLoud && reply) {
           turn.firstSoundMs ??= Math.round(t - spokenAt);
           turn.heardMs += Math.min(200, t - last);
           if (!audio.paused && !audio.muted && audio.volume > 0 && audio.currentTime > time0)
@@ -182,7 +196,7 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
       turn.chars = text.length;
       turn.complete =
         /[.!?…]["'”’)]*$/.test(text) &&
-        turn.heardMs >= text.length * 30 &&
+        turn.heardMs >= text.length * MS_PER_CHAR &&
         (turn.firstSoundMs ?? -1) >= 0;
       turns.push(turn);
       if (turn.firstSoundMs === null) break;
@@ -191,6 +205,8 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
   const end = ended ?? "finished";
   client.end();
   rig.onClient(null);
+  for (const s of streams) s.release();
+  const cut = call && turns.length ? await rig.cutAnswers(call) : null;
   return {
     stage: step.stage,
     engine: step.engine,
@@ -200,5 +216,6 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
     end,
     turns,
     expected: step.clips.length,
+    cut,
   };
 }

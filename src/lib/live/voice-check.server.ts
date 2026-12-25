@@ -30,15 +30,20 @@ import {
 } from "./live-pricing";
 
 export const BUDGET_USD = 1;
-/** Longest check call. The page ends its calls much earlier. */
-export const CHECK_CALL_SECONDS = 75;
+/** Every call is closed this long after it was asked for, begun or not. The page ends it much earlier. */
+export const CHECK_CALL_SECONDS = 70;
+/** A voice service that has not accepted the call by then is given up. */
+const CONNECT_SECONDS = 20;
 export const CALL_INTENT = "voice_check_call";
 export const RESULT_INTENT = "voice_check_result";
 /** The direct engine is ended when its own token count reaches this. */
 const DIRECT_CALL_USD = 0.06;
 
-export const maxCallUsd = (e: LiveEngine) =>
-  e === "gateway" ? (GPT_LIVE_USD_PER_MINUTE * CHECK_CALL_SECONDS) / 60 : DIRECT_CALL_USD + 0.02;
+/**
+ * Booked before a call starts, and more than it can cost: for the gateway 90 seconds, because closing
+ * can take 15; for the direct engine one more answer after DIRECT_CALL_USD and one that is cut off.
+ */
+export const maxCallUsd = (e: LiveEngine) => (e === "gateway" ? 0.075 : 0.12);
 
 /** Connected seconds at the active price, at least the 15 seconds that are always billed. */
 export const gatewayUsd = (seconds: number) =>
@@ -100,6 +105,21 @@ export async function checkState(admin: Admin): Promise<Response> {
   }
 }
 
+/** How many answers of a finished call were not completed; `cut` is absent until it is settled. */
+export async function callState(admin: Admin, id: string): Promise<Response> {
+  const { data } = await admin
+    .from("ai_log")
+    .select("error")
+    .eq("intent", CALL_INTENT)
+    .eq("id", id)
+    .limit(1);
+  const row = JSON.parse(((data ?? []) as { error: string }[])[0]?.error ?? "{}") as {
+    engine?: string;
+    cut?: number;
+  };
+  return json(200, row.cut === undefined ? {} : { cut: row.engine === "direct" ? row.cut : null });
+}
+
 export async function startCheckCall(
   request: Request,
   userId: string,
@@ -159,36 +179,66 @@ export async function startCheckCall(
 
   const began = Date.now();
   let control: LiveControl;
+  const connecting = connectEngine(engine, {
+    apiKey,
+    sdp: body.sdp,
+    instructions: `${PILOT_VOICE_SYSTEM}\n\n${PROFILE}\n\n${RULES}`,
+    input: [],
+    voice: "marin",
+    safetyId: await sha256(`voice-check:${userId}`),
+  });
+  let late: ReturnType<typeof setTimeout> | undefined;
   try {
-    control = await connectEngine(engine, {
-      apiKey,
-      sdp: body.sdp,
-      instructions: `${PILOT_VOICE_SYSTEM}\n\n${PROFILE}\n\n${RULES}`,
-      input: [],
-      voice: "marin",
-      safetyId: await sha256(`voice-check:${userId}`),
-    });
+    control = await Promise.race([
+      connecting,
+      new Promise<never>((_, reject) => {
+        late = setTimeout(
+          () => reject(Object.assign(new Error(), { code: "connect_timeout" })),
+          CONNECT_SECONDS * 1000,
+        );
+      }),
+    ]);
   } catch (e) {
+    void connecting.then((c) => c.close()).catch(() => undefined); // accepted after all: end it
     const why = startError(e);
-    // Refused with an answer: nothing ran. Anything else may have run, so it stays booked.
-    await settle(why.status !== null && why.status >= 400 ? 0 : highest, {
+    // Refused with an answer: nothing ran. Anything else may have run (also a call that could not be
+    // controlled), so it stays booked.
+    const nothingRan = why.status !== null && why.status >= 400 && !/^control_/.test(why.code);
+    await settle(nothingRan ? 0 : highest, {
       refused: why.code,
       status: why.status,
-      message: why.message,
     });
-    return json(502, { code: "refused", provider: why, ms: Date.now() - began });
+    return json(502, {
+      code: "refused",
+      provider: { code: why.code, status: why.status },
+      ms: Date.now() - began,
+    });
+  } finally {
+    clearTimeout(late);
   }
   const startMs = Date.now() - began;
+
+  // The last word on the length of a call, whatever else goes wrong.
+  const hard = setTimeout(
+    () => void control.close().catch(() => undefined),
+    CHECK_CALL_SECONDS * 1000 - startMs,
+  );
 
   const page = pageStream(request);
   const usage: RealtimeUsage[] = [];
   const states: string[] = [];
+  /** An answer has begun whose use of tokens has not been reported, or a report came without it. */
+  let open = false;
+  let unreported = false;
   const cost = () => usage.reduce((n, u) => n + realtimeUsd(u), 0);
   let connected = 0;
   const call = runLiveCall({
     control,
     firstSeconds: CHECK_CALL_SECONDS,
-    emit: page.emit,
+    emit: (e) => {
+      if (e.t === "text" && e.who === "assistant") open = true;
+      return page.emit(e);
+    },
     gone: page.gone,
     secondsLeft: async () => 0,
     charge: async (s) => void (connected += s),
@@ -198,19 +248,27 @@ export async function startCheckCall(
         transcription?: { seconds?: number };
       };
       usage.push(x);
-      if (x.status) states.push(x.status);
+      if (x.status) {
+        states.push(x.status);
+        open = false;
+        if (!x.input_token_details || !x.output_token_details) unreported = true;
+      }
       if (engine === "direct" && cost() > DIRECT_CALL_USD) void control.close();
     },
   }).then(async (r) => {
+    clearTimeout(hard);
     // The time from the accepted start counts too: the gateway bills from there.
     const seconds = Math.max(r.seconds, connected);
     const total = (pick: (u: RealtimeUsage) => number | undefined) =>
       usage.reduce((n, u) => n + (pick(u) ?? 0), 0);
-    // The direct engine reports what each finished answer used. The transcription is priced by
-    // time; a call that ended before any answer is booked with a flat cent.
-    const direct =
-      Math.max(cost(), states.length ? 0 : 0.01) + (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60;
-    const usd = engine === "gateway" ? gatewayUsd((Date.now() - began) / 1000) : direct;
+    // The direct engine reports what each finished answer used; the transcription is priced by
+    // time. With any answer missing from those reports the highest amount stays booked.
+    const usd =
+      engine === "gateway"
+        ? gatewayUsd((Date.now() - began) / 1000)
+        : unreported || open || !states.length
+          ? highest
+          : cost() + (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60;
     await settle(
       Number(usd.toFixed(6)),
       {

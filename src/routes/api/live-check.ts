@@ -21,8 +21,9 @@ export const Route = createFileRoute("/api/live-check")({
       GET: async ({ request }) => {
         const who = await enter(request);
         if (!who) return notFound();
-        const { checkState } = await import("@/lib/live/voice-check.server");
-        return checkState(who.admin);
+        const { checkState, callState } = await import("@/lib/live/voice-check.server");
+        const id = new URL(request.url).searchParams.get("call");
+        return id ? callState(who.admin, id) : checkState(who.admin);
       },
       POST: async ({ request }) => {
         const who = await enter(request);

@@ -86,6 +86,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
 
   const turns: LiveTurn[] = [];
   let startedAt: number | null = null; // the server's clock starts with the call, not with the request
+  const createdAt = now();
   let lastSpeechAt = now();
   let lastBeatAt = now();
   let reason: LiveEndReason | null = null;
@@ -115,7 +116,11 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       // The page's own connection stands for the browser: it closes it when its media stops.
       void control.send({ type: "gateway.heartbeat" }).catch(() => undefined);
     }
-    if (startedAt === null) return;
+    if (startedAt === null) {
+      // Nobody can talk in a call that does not begin, but it may cost money.
+      if (now() - createdAt >= LIVE_LIMITS.START_SECONDS * 1000) end("provider");
+      return;
+    }
     const t = elapsed();
     if (closingAt) {
       // The page closes the call when the answer has been heard; this is for one that does not.

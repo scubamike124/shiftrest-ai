@@ -11,10 +11,18 @@ const args = [
 const br = await chromium.launch({ args });
 const prov = await startProvider(br, {
   port: 5400,
-  answerMs: scenario === "pass" ? 1800 : 1800,
+  answerMs: 2700, // the stand-in answer has 41 characters: normal speech
   thinkMs: scenario === "slow" ? 3600 : 700,
 });
 if (scenario === "refused") prov.state.refuse = { direct: 429, gateway: 403 };
+if (scenario === "hiccup") {
+  prov.state.refuse = { gateway: 503 }; // once
+  const first = setInterval(() => {
+    if (!prov.log.some((l) => l.what === "refused")) return;
+    prov.state.refuse = {};
+    clearInterval(first);
+  }, 100);
+}
 if (scenario === "one-refused") prov.state.refuse = { gateway: 403 };
 const post = (p, b) =>
   fetch(sb + p, { method: "POST", body: JSON.stringify(b) }).then((r) => r.json());
@@ -84,6 +92,7 @@ if (scenario !== "customer") {
       break;
     }
     if (/^(Finished|Stopped)/.test(t)) break;
+    if (scenario === "hiccup" && /conversation 5/.test(t)) break;
   }
   const rows = ((await (await fetch(sb + "/__state")).json()).T.ai_log ?? []).filter(
     (r) => r.user_id === session.user.id,

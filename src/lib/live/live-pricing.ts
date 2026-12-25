@@ -21,6 +21,8 @@ export const LIVE_LIMITS = {
   BLOCK_SECONDS: 60,
   /** The next block is reserved this long before the current one ends. */
   RESERVE_AHEAD_SECONDS: 10,
+  /** A call that has not begun after this long is ended. */
+  START_SECONDS: 20,
   /** Longest single call. */
   MAX_CALL_SECONDS: 15 * 60,
   /** Nobody has spoken for this long: the call ends (silence is billed by the "gateway" engine). */

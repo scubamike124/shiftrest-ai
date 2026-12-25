@@ -807,7 +807,7 @@ test("live voice: only the voice check can start a call, and its dollar limit is
   ]);
   const src = stripComments(read("src/lib/live/voice-check.server.ts"));
   const refuse = src.indexOf("if (spent > BUDGET_USD)");
-  assert.ok(refuse > 0 && refuse < src.indexOf("await connectEngine("));
+  assert.ok(refuse > 0 && refuse < src.indexOf("connectEngine(engine"));
 });
 
 test("the scan ignores comments (a commented-out gate does not count)", () => {

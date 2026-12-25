@@ -143,13 +143,11 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
           )?.[1],
         });
         if (state.refuse.direct)
-          return void r
-            .writeHead(state.refuse.direct, { "content-type": "application/json" })
-            .end(
-              JSON.stringify({
-                error: { code: "insufficient_quota", message: "You exceeded your current quota." },
-              }),
-            );
+          return void r.writeHead(state.refuse.direct, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              error: { code: "insufficient_quota", message: "You exceeded your current quota." },
+            }),
+          );
         const sdp =
           /name="sdp"\r\n\r\n([\s\S]*?)\r\n--/.exec(Buffer.concat(parts).toString())[1].trimEnd() +
           "\r\n";
@@ -177,10 +175,12 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (q, s, h) => {
     const u = new URL(q.url, "http://x");
-    if (u.pathname === "/v1/live/sessions" && state.refuse.gateway)
+    if (u.pathname === "/v1/live/sessions" && state.refuse.gateway) {
+      log.push({ what: "refused" });
       return s.end(
         `HTTP/1.1 ${state.refuse.gateway} No\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"error":{"code":"model_not_enabled","message":"Live is not enabled for this workspace."}}`,
       );
+    }
     wss.handleUpgrade(q, s, h, (ws) => {
       if (u.pathname === "/v1/realtime")
         return void socks.set(u.searchParams.get("call_id"), { ws, kind: "realtime" });

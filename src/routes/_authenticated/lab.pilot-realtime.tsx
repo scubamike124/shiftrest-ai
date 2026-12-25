@@ -13,6 +13,7 @@ import type { LiveClient } from "@/lib/live/live-client";
 import type { LiveEngine } from "@/lib/live/live-pricing";
 import { CONVERSATIONS, nextStep, passed, type CheckResult } from "@/lib/live/voice-check-plan";
 import { runConversation, speechEnd, type Clip } from "@/lib/live/voice-check-run";
+import { steadyStream } from "@/lib/live/steady-stream";
 
 export const Route = createFileRoute("/_authenticated/lab/pilot-realtime")({
   head: () => ({
@@ -21,7 +22,7 @@ export const Route = createFileRoute("/_authenticated/lab/pilot-realtime")({
   component: VoiceCheck,
 });
 
-const KEY = "restpilot.voiceCheck.v1";
+const KEY = "restpilot.voiceCheck.v2"; /* a new number with every corrected check */
 type Saved = { run: string; results: CheckResult[] };
 type State = { ok: true; spent: number; perMinute: Partial<Record<LiveEngine, number>> };
 
@@ -35,9 +36,25 @@ function load(): Saved {
   return { run: Math.random().toString(16).slice(2, 10), results: [] };
 }
 
-async function call(method: string, body?: string, signal?: AbortSignal): Promise<Response> {
+/** The server settles a call a moment after it has ended. */
+async function cutAnswers(id: string): Promise<number | null> {
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    const res = await call("GET", undefined, undefined, `?call=${id}`).catch(() => null);
+    const { cut } = (res?.ok ? await res.json() : {}) as { cut?: number | null };
+    if (cut !== undefined) return cut;
+  }
+  return null;
+}
+
+async function call(
+  method: string,
+  body?: string,
+  signal?: AbortSignal,
+  query = "",
+): Promise<Response> {
   const { data } = await supabase.auth.getSession();
-  return fetch("/api/live-check", {
+  return fetch(`/api/live-check${query}`, {
     method,
     body,
     signal,
@@ -52,6 +69,7 @@ const STOPPED: Record<string, string> = {
   hidden: "Stopped because this page was left or the phone was locked. Tap Continue.",
   budget_used: "Stopped: the $1 limit for this check is used up. The results so far are saved.",
   offline: "Stopped: no connection. Tap Continue when you are online.",
+  sound: "Stopped because the phone paused the sound. Tap Continue.",
   error: "Stopped by an error. Tap Continue to try again.",
 };
 
@@ -97,7 +115,8 @@ function VoiceCheck() {
     // Inside the tap: the sound output and the audio element need it.
     const ctx = new AudioContext();
     void ctx.resume();
-    audio.srcObject = ctx.createMediaStreamDestination().stream;
+    const idle = steadyStream(ctx);
+    audio.srcObject = idle.stream;
     void audio.play().catch(() => undefined);
     const lock = await (
       navigator as Navigator & {
@@ -117,7 +136,13 @@ function VoiceCheck() {
       }
       for (;;) {
         if ((why = stopRef.current)) break;
-        if (ctx.state !== "running") await ctx.resume();
+        // After a phone call or Siri the iPhone may never answer this.
+        if (ctx.state !== "running")
+          await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 3000))]);
+        if ((ctx.state as string) !== "running") {
+          why = "sound";
+          break;
+        }
         const state = await call("GET");
         if (!state.ok) {
           why = "error";
@@ -130,6 +155,8 @@ function VoiceCheck() {
             "PUT",
             JSON.stringify({ run: saved.run, done: step.done, engine: step.engine }),
           );
+          localStorage.removeItem(KEY); // the numbers are on the server; the next tap is a new run
+          setStarted(false);
           setFinished(true);
           setLine(
             step.done === "passed"
@@ -148,6 +175,7 @@ function VoiceCheck() {
             audio,
             clips,
             request: (body, signal) => call("POST", body, signal),
+            cutAnswers,
             onClient: (c) => (clientRef.current = c),
           },
           step,
@@ -182,6 +210,7 @@ function VoiceCheck() {
       setRunning(false);
       audio.pause();
       audio.srcObject = null;
+      idle.release();
       void ctx.close().catch(() => undefined);
       void lock?.release().catch(() => undefined);
     }
@@ -199,12 +228,12 @@ function VoiceCheck() {
       <p className="mt-6 text-base" role="status" aria-live="polite">
         {line}
       </p>
-      {!running && !finished && (
+      {!running && (
         <button
           className="mt-4 rounded-full bg-primary px-6 py-3 text-base font-semibold text-primary-foreground"
           onClick={() => void go()}
         >
-          {started ? "Continue" : "Start the check"}
+          {started ? "Continue" : finished ? "Run it again" : "Start the check"}
         </button>
       )}
       <audio ref={audioRef} playsInline className="hidden" />

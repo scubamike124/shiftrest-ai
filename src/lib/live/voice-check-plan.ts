@@ -23,15 +23,19 @@ export type CheckResult = {
   end: string;
   turns: CheckTurn[];
   expected: number;
+  /** Answers the voice service itself reports as not finished; null when it does not say. */
+  cut: number | null;
 };
 export type CheckStep = { stage: 1 | 2; engine: LiveEngine; mode: CheckMode; clips: string[] };
 
 export const CONVERSATIONS = 10;
 export const TARGET_MS = 3000;
+export const FIRST_TRIES = 2;
 const ENGINES: LiveEngine[] = ["gateway", "direct"];
 
 export const passed = (r: CheckResult) =>
   r.refused === null &&
+  !r.cut &&
   r.turns.length === r.expected &&
   r.turns.every((t) => t.firstSoundMs !== null && t.playing && t.complete);
 
@@ -41,8 +45,11 @@ export function median(values: number[]): number | null {
   const m = v.length >> 1;
   return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
 }
+/** Times to the first sound. A sound before the end of the question is a fault, not a fast answer. */
 export const soundTimes = (rs: CheckResult[]) =>
-  rs.flatMap((r) => r.turns.map((t) => t.firstSoundMs).filter((x): x is number => x !== null));
+  rs.flatMap((r) =>
+    r.turns.map((t) => t.firstSoundMs).filter((x): x is number => x !== null && x >= 0),
+  );
 
 /** An engine is out after two failed conversations, or when five are done and it is too slow. */
 export function outOfTheRace(rs: CheckResult[]): boolean {
@@ -55,9 +62,12 @@ export function nextStep(
   results: CheckResult[],
   usdPerMinute: Partial<Record<LiveEngine, number>>,
 ): CheckStep | { done: "passed" | "failed"; engine: LiveEngine | null } {
-  for (const engine of ENGINES)
-    if (!results.some((r) => r.stage === 1 && r.engine === engine))
+  // One try each, and a second one for an engine whose first try failed: it may have been a hiccup.
+  for (const engine of ENGINES) {
+    const tries = results.filter((r) => r.stage === 1 && r.engine === engine);
+    if (tries.length < FIRST_TRIES && !tries.some(passed))
       return { stage: 1, engine, mode: "handsfree", clips: ["coffee", "nap", "asleep"] };
+  }
   const order = ENGINES.filter((e) =>
     results.some((r) => r.stage === 1 && r.engine === e && passed(r)),
   ).sort((a, b) => (usdPerMinute[a] ?? 1) - (usdPerMinute[b] ?? 1));
