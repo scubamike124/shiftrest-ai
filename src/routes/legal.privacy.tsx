@@ -268,8 +268,8 @@ export const Route = createFileRoute("/legal/privacy")({
         <li>
           <strong>OpenAI</strong> (directly, and through the Lovable AI
           Gateway): your voice recordings, the text read aloud to you, your
-          preferred name and your voice settings. Used for speech-to-text,
-          spoken replies and briefings, and live voice conversations.
+          preferred name and your voice settings. Used for speech-to-text, and
+          for spoken replies and briefings.
         </li>
         <li>
           <strong>ElevenLabs:</strong> the text of companion replies being read
@@ -281,18 +281,16 @@ export const Route = createFileRoute("/legal/privacy")({
         to the coach or Companion looks like it mentions suicide, self-harm or
         an overdose, RestPilot shows crisis support on your device and does not
         send that message to an AI provider, whether or not you have allowed AI
-        features. Voice is different: when you use speech-to-text or a live
-        voice conversation, your audio is sent to the voice provider (OpenAI)
-        when you speak or record, before any check of the words can run.
+        features. Voice is different: when you speak to RestPilot, your
+        audio is sent to the voice provider (OpenAI) before any check of the
+        words can run.
       </p>
       <p>
         We ask for this permission once, before your first use of an AI
         feature. If you choose "Not now", nothing is sent and the rest of
         RestPilot keeps working. You can withdraw your permission at any time
         in Profile → Privacy &amp; AI data sharing; new
-        AI requests stop immediately, and a live voice conversation on that
-        device ends (one already running on another device continues until it
-        ends). Withdrawing does not recall data already sent for earlier
+        AI requests stop immediately. Withdrawing does not recall data already sent for earlier
         requests. We do not sell this data or use it for
         advertising. Each provider is listed, with a link to its privacy
         policy, in{" "}

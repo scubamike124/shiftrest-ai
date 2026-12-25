@@ -49,7 +49,7 @@ export const AI_CONSENT_PROVIDERS: AIConsentProvider[] = [
   {
     name: "OpenAI, directly and through the Lovable AI Gateway",
     what: "Your voice recordings, the text read aloud to you, your preferred name and voice settings.",
-    why: "To turn speech into text, read replies and briefings aloud, and run live voice conversations.",
+    why: "To turn speech into text, and read replies and briefings aloud.",
   },
   {
     name: "ElevenLabs",

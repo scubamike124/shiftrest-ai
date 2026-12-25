@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { Cookie, Settings2, X } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { isNativeApp } from "@/lib/native-app";
@@ -10,6 +10,7 @@ type Mode = "hidden" | "banner" | "pill";
 export function CookieBanner() {
   const [mode, setMode] = useState<Mode>("hidden");
   const [managing, setManaging] = useState(false);
+  const path = useRouterState({ select: (s) => s.location.pathname });
   const [prefs, setPrefs] = useState({
     preferences: false,
     analytics: false,
@@ -56,6 +57,8 @@ export function CookieBanner() {
   // Floating pill — never blocks content. Tappable to reopen. z-[45]: above the bottom
   // navigation (z-40), below every sheet and dialog (z-50+), so it cannot cover their buttons.
   if (mode === "pill") {
+    // On the app's plan screen it lay over "Manage subscription". Every other page shows it.
+    if (isNativeApp() && /^\/(paywall|pricing)\/?$/.test(path)) return null;
     return (
       <button
         type="button"
