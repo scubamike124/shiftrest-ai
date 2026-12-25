@@ -163,26 +163,25 @@ export const Route = createFileRoute("/legal/terms")({
         labor disputes, network or power failures, or governmental action.
       </p>
 
+      {/* Name the state here once it is chosen. */}
       <h2>16. Governing law and venue</h2>
       <p>
-        These Terms are governed by the laws of the State of [<em>to be
-        finalized by counsel</em>], excluding its conflict-of-laws rules. The
-        state and federal courts located in [<em>to be finalized by counsel</em>]
-        will have exclusive jurisdiction, except as set forth in Section 17.
+        These Terms are governed by the laws of the U.S. state in which the
+        provider of RestPilot AI has its principal place of business,
+        excluding its conflict-of-laws rules. The state and federal courts
+        located in that state will have exclusive jurisdiction. If you are a
+        consumer, you keep the protection of the mandatory laws of the place
+        where you live and any right to bring a claim in the courts there.
       </p>
 
-      <h2>17. Dispute resolution &amp; arbitration</h2>
+      {/* Courts, no arbitration, unless an arbitration body is chosen. */}
+      <h2>17. Dispute resolution</h2>
       <p>
-        We will first try to resolve any dispute informally by contacting{" "}
-        <a href="mailto:support@restpilotai.com">support@restpilotai.com</a>. If we
-        cannot resolve it within 60 days, any dispute will be resolved by
-        binding individual arbitration administered by [<em>arbitration body
-        to be selected by counsel</em>] under its then-current rules, except
-        you may bring qualifying claims in small-claims court. YOU AND
-        RESTPILOT AGREE THAT EACH MAY BRING CLAIMS AGAINST THE OTHER ONLY IN
-        AN INDIVIDUAL CAPACITY, AND NOT AS A PLAINTIFF OR CLASS MEMBER IN ANY
-        CLASS OR REPRESENTATIVE PROCEEDING. Jurisdictions that do not permit
-        such waivers are excluded.
+        Please contact us first at{" "}
+        <a href="mailto:support@restpilotai.com">support@restpilotai.com</a>, so
+        that we can try to resolve the dispute informally. If we cannot resolve
+        it within 60 days, either of us may bring it before the courts named in
+        Section 16, or before a small-claims court where the claim qualifies.
       </p>
 
       <h2 id="ugc">18. User-generated content</h2>

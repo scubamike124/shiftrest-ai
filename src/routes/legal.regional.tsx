@@ -37,8 +37,8 @@ export const Route = createFileRoute("/legal/regional")({
         performance of a contract (operating the Service), legitimate
         interests (security, fraud prevention, improving the Service),
         consent (notifications, optional AI memory), and legal obligation.
-        Our EU/UK representative and DPO contact will be listed here once
-        appointed by counsel.
+        For any data protection question, write to{" "}
+        <a href="mailto:support@restpilotai.com">support@restpilotai.com</a>.
       </p>
       <p>
         <strong>14-day withdrawal:</strong> Consumers in the EU/EEA may have

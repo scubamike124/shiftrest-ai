@@ -19,7 +19,7 @@ export const LEGAL_DOCS: LegalDoc[] = [
     path: "/legal/terms",
     title: "Terms of Service",
     summary: "The agreement that governs your use of RestPilot AI.",
-    effective: LEGAL_EFFECTIVE,
+    effective: "2026-12-25", // governing law and disputes completed: set to the day it is published
     category: "core",
   },
   {

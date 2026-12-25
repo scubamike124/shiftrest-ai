@@ -46,8 +46,6 @@ function LegalIndex() {
         <p className="mt-3 max-w-2xl text-sm text-muted-foreground">
           The full set of agreements, disclaimers, and disclosures that apply to
           your use of RestPilot AI. Effective {formatDate(LEGAL_EFFECTIVE)}.
-          Documents are draft templates and will be finalized by qualified
-          counsel before launch.
         </p>
       </header>
 

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ReactNode } from "react";
-import { AlertTriangle, FileText, Printer } from "lucide-react";
+import { FileText, Printer } from "lucide-react";
 import { listedLegalDocs, type LegalDoc } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
@@ -66,18 +66,6 @@ export function LegalLayout({ doc, children }: Props) {
               >
                 <Printer className="h-3 w-3" /> Print
               </button>
-            </div>
-
-            <div className="mt-5 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" />
-              <div>
-                <p className="font-semibold">Draft — pending attorney review</p>
-                <p className="mt-1 text-xs text-amber-200/80">
-                  This document is a working draft maintained by RestPilot AI. It
-                  is not a substitute for legal advice and will be reviewed and
-                  finalized by qualified counsel before launch.
-                </p>
-              </div>
             </div>
 
             <p className="mt-4 text-sm text-muted-foreground">{doc.summary}</p>
