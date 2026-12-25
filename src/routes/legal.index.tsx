@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
+import { iapAvailable } from "@/lib/entitlements/iap-bridge";
 import { LEGAL_EFFECTIVE, listedLegalDocs } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
@@ -33,7 +34,7 @@ const SECTIONS: Array<{ title: string; category: string }> = [
 ];
 
 function LegalIndex() {
-  const allDocs = listedLegalDocs(useIsNativeApp());
+  const allDocs = listedLegalDocs(useIsNativeApp(), iapAvailable());
   return (
     <section className="mx-auto w-full max-w-5xl px-5 pb-24 pt-12 lg:px-10" aria-label="Legal documents">
       <header>

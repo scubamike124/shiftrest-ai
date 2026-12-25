@@ -1,12 +1,16 @@
 import { Link } from "@tanstack/react-router";
 import { Moon } from "lucide-react";
+import { iapAvailable } from "@/lib/entitlements/iap-bridge";
 import { listedLegalDocs } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
 export function SiteFooter() {
   // No "Pricing", "Features" or "For sale" link inside the iPhone app.
   const inNativeApp = useIsNativeApp();
-  const legalLinks = listedLegalDocs(inNativeApp).map((d) => ({ to: d.path, label: d.title }));
+  const legalLinks = listedLegalDocs(inNativeApp, iapAvailable()).map((d) => ({
+    to: d.path,
+    label: d.title,
+  }));
 
   return (
     <footer className="mt-24 border-t border-border/60 bg-background/40">

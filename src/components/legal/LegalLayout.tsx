@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ReactNode } from "react";
 import { FileText, Printer } from "lucide-react";
+import { iapAvailable } from "@/lib/entitlements/iap-bridge";
 import { listedLegalDocs, type LegalDoc } from "@/lib/legal/meta";
 import { useIsNativeApp } from "@/lib/native-app";
 
@@ -27,7 +28,7 @@ export function LegalLayout({ doc, children }: Props) {
             All documents
           </p>
           <nav className="mt-4 flex flex-col gap-1">
-            {listedLegalDocs(inNativeApp).map((d) => (
+            {listedLegalDocs(inNativeApp, iapAvailable()).map((d) => (
               <Link
                 key={d.slug}
                 to={d.path}

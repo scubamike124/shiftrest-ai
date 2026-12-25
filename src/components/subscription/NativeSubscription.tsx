@@ -136,8 +136,12 @@ function PurchaseTerms() {
           See the{" "}
           <Link to="/legal/terms" className="text-primary underline">
             Terms of Use
+          </Link>
+          , the{" "}
+          <Link to="/legal/subscription" className="text-primary underline">
+            Subscription Terms
           </Link>{" "}
-          and{" "}
+          and the{" "}
           <Link to="/legal/privacy" className="text-primary underline">
             Privacy Policy
           </Link>

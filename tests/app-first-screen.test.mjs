@@ -4,12 +4,12 @@ import test from "node:test";
 import { assert, read, loadNativeApp, APP_UA, SAFARI_UA } from "./_native-harness.mjs";
 import { loadTs } from "./_load-ts.mjs";
 
-test("the website-only pages are exactly the marketing pages, the sale page and the subscription terms", () => {
+test("the website-only pages are exactly the marketing pages and the sale page; the plans and their terms follow whether the app sells", () => {
   const { isWebsiteOnlyPath } = loadNativeApp();
-  for (const p of ["/", "/features", "/for-sale", "/for-sale/", "/legal/subscription"]) assert.equal(isWebsiteOnlyPath(p), true, p);
+  for (const p of ["/", "/features", "/for-sale", "/for-sale/"]) assert.equal(isWebsiteOnlyPath(p), true, p);
   for (const p of ["/auth", "/dashboard", "/legal/privacy", "/science", "/safety", "/contact", "/auth/callback"])
     assert.equal(isWebsiteOnlyPath(p), false, p);
-  for (const p of ["/pricing", "/paywall"]) {
+  for (const p of ["/pricing", "/paywall", "/legal/subscription"]) {
     assert.equal(isWebsiteOnlyPath(p, false), true, `${p} in the free app`);
     assert.equal(isWebsiteOnlyPath(p, true), false, `${p} once the app sells`);
   }
@@ -36,12 +36,12 @@ test("the server answers the app with a redirect, never with the marketing page;
   const { appPageRedirect } = loadTs("src/lib/native-request.ts");
   const req = (path, ua, method = "GET") =>
     new Request("https://restpilotai.com" + path, { method, headers: { "user-agent": ua } });
-  for (const p of ["/", "/features", "/for-sale", "/legal/subscription", "/?utm=x"]) {
+  for (const p of ["/", "/features", "/for-sale", "/?utm=x"]) {
     assert.equal(appPageRedirect(req(p, APP_UA)), "/dashboard", p);
     assert.equal(appPageRedirect(req(p, SAFARI_UA)), null, p);
   }
-  for (const p of ["/pricing", "/paywall"])
-    assert.equal(appPageRedirect(req(p, APP_UA)), null, `${p}: the build check needs a 200`);
+  for (const p of ["/pricing", "/paywall", "/legal/subscription"])
+    assert.equal(appPageRedirect(req(p, APP_UA)), null, `${p}: left to the page, which knows whether the app sells`);
   assert.equal(appPageRedirect(req("/dashboard", APP_UA)), null, "no loop");
   assert.equal(appPageRedirect(req("/auth", APP_UA)), null);
   assert.equal(appPageRedirect(req("/", APP_UA, "POST")), null);

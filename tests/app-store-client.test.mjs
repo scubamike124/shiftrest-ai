@@ -128,8 +128,8 @@ test("the words: until when, no 'trial', no 'unlimited', nothing about buying wh
 
 test("the plan screen: Apple's price, renewal, terms, privacy, restore, manage; no Stripe, no website, no price of ours", () => {
   const src = read("src/components/subscription/NativeSubscription.tsx");
-  for (const s of ["Restore purchases", "Manage subscription", "renews automatically", 'to="/legal/terms"', 'to="/legal/privacy"', "{product.price} / {CADENCE[plan]}"]) assert.ok(src.includes(s), s);
-  assert.doesNotMatch(src, /createCheckoutSession|createPortalSession|@\/lib\/stripe|restpilotai\.com|\/pricing|\$\d|\btrial\b.*(day|free)|\/legal\/subscription|revenuecat/i);
+  for (const s of ["Restore purchases", "Manage subscription", "renews automatically", 'to="/legal/terms"', 'to="/legal/subscription"', 'to="/legal/privacy"', "{product.price} / {CADENCE[plan]}"]) assert.ok(src.includes(s), s);
+  assert.doesNotMatch(src, /createCheckoutSession|createPortalSession|@\/lib\/stripe|restpilotai\.com|\/pricing|\$\d|\btrial\b.*(day|free)|revenuecat/i);
   assert.match(src, /usExternalLinkEnabled: false/);
   assert.match(src, /if \(status && "entitlement" in status && !status\.iapReady\) return <NativeSubscriptionNotice \/>;/);
   const buy = src.indexOf("async function onBuy");

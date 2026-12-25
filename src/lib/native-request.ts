@@ -14,17 +14,11 @@ export function isNativeAppRequest(headers: Headers | null | undefined): boolean
 }
 
 /** Website-only pages. The app opens on sign-in (or Home when signed in) and
- *  never shows the marketing pages, the offer to sell the business or the
- *  website's plans and prices. */
-const WEBSITE_ONLY_PATHS: ReadonlySet<string> = new Set([
-  "/",
-  "/features",
-  "/for-sale",
-  "/legal/subscription",
-]);
+ *  never shows the marketing pages or the offer to sell the business. */
+const WEBSITE_ONLY_PATHS: ReadonlySet<string> = new Set(["/", "/features", "/for-sale"]);
 
-/** The plan pages: website-only too, until the app sells through the App Store. */
-const PLAN_PATHS: ReadonlySet<string> = new Set(["/pricing", "/paywall"]);
+/** The plans and their terms: website-only too, in an app build that does not sell through the App Store. */
+const PLAN_PATHS: ReadonlySet<string> = new Set(["/pricing", "/paywall", "/legal/subscription"]);
 
 export function isWebsiteOnlyPath(pathname: string, appSells = false): boolean {
   const path = pathname.replace(/(.)\/+$/, "$1");
