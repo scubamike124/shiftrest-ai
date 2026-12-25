@@ -34,3 +34,13 @@ test("the home page carries no testimonials without a source", () => {
   const s = read("src/routes/index.tsx");
   assert.doesNotMatch(s, /Testimonials|What people say|ICU RN, Boston|Devin ·|Priya ·/);
 });
+
+test("no page offers a wearable connection or a wake-up that does not exist, or denies keeping records", () => {
+  // Fitbit and Oura cannot be newly connected (src/components/WearableCard.tsx); the privacy policy says so.
+  for (const f of ["index", "features", "pricing", "health"])
+    assert.doesNotMatch(
+      read(`src/routes/${f}.tsx`),
+      /wearable sync|Fitbit & Oura sync|Fitbit and Oura today|Connect a wearable|wake you at the right time|No retention games/i,
+      f,
+    );
+});

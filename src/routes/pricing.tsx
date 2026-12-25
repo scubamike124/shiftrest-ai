@@ -41,7 +41,6 @@ const tiers = [
     perks: [
       "AI coach with memory",
       "Long Clock (7-day plan)",
-      "Wearable sync (Fitbit · Oura)",
       "Recovery playbooks",
       "Multi-employer rotations",
     ],
@@ -64,9 +63,7 @@ const tiers = [
 
 const matrix = [
   { label: "AI Coach with memory", values: [true, true] },
-
   { label: "Long Clock (7-day plan)", values: [true, true] },
-  { label: "Wearable sync", values: [true, true] },
   { label: "Multi-employer rotations", values: [true, true] },
   { label: "Recovery playbooks", values: [true, true] },
   { label: "Priority AI capacity", values: [false, true] },

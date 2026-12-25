@@ -6,7 +6,6 @@ import {
   Sun,
   Moon,
   Calendar,
-  Watch,
   MessageCircle,
   Shield,
   Bell,
@@ -21,20 +20,20 @@ export const Route = createFileRoute("/features")({
       {
         name: "description",
         content:
-          "Every feature inside RestPilot — AI coach with memory, Long Clock, wearable sync, multi-employer rotations, recovery playbooks.",
+          "Every feature inside RestPilot — AI coach with memory, Long Clock, multi-employer rotations, recovery playbooks.",
       },
       { property: "og:title", content: "Features — RestPilot AI" },
       {
         property: "og:description",
         content:
-          "Every feature inside RestPilot — AI coach with memory, Long Clock, wearable sync, multi-employer rotations, recovery playbooks.",
+          "Every feature inside RestPilot — AI coach with memory, Long Clock, multi-employer rotations, recovery playbooks.",
       },
       { property: "og:url", content: "https://restpilotai.com/features" },
       { name: "twitter:title", content: "Features — RestPilot AI" },
       {
         name: "twitter:description",
         content:
-          "Every feature inside RestPilot — AI coach with memory, Long Clock, wearable sync, multi-employer rotations, recovery playbooks.",
+          "Every feature inside RestPilot — AI coach with memory, Long Clock, multi-employer rotations, recovery playbooks.",
       },
     ],
     links: [{ rel: "canonical", href: "https://restpilotai.com/features" }],
@@ -94,11 +93,6 @@ const groups = [
         title: "Recovery playbooks",
         body: "Step-by-step protocols for jet lag, rotation flips, post-night recovery, and pre-stretch prep.",
       },
-      {
-        icon: Watch,
-        title: "Wearable sync",
-        body: "Fitbit and Oura today. The plan adapts to what actually happened last night, not what you guessed.",
-      },
     ],
   },
   {
@@ -113,7 +107,7 @@ const groups = [
       {
         icon: Shield,
         title: "Your data, your control",
-        body: "Delete your account and every shift, preference, and memory goes with it. No retention games.",
+        body: "Delete your account and every shift, preference, and memory goes with it.",
       },
     ],
   },

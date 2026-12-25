@@ -162,15 +162,9 @@ function HealthPage() {
         <Card className="p-4">
           <p className="text-sm font-medium">No wearable connected.</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Connect Fitbit or Oura to see your sleep, recovery, and consistency trends. We only read
-            what you authorize, and you can disconnect anytime.
+            Fitbit and Oura can&apos;t be newly connected at the moment. Trends appear here for
+            accounts that connected one earlier.
           </p>
-          <Link
-            to="/profile"
-            className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
-          >
-            Connect a wearable <ArrowRight className="h-4 w-4" />
-          </Link>
         </Card>
       ) : loading ? (
         <Card className="p-4 text-sm text-muted-foreground">Loading your trends…</Card>

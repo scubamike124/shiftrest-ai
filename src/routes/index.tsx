@@ -44,7 +44,7 @@ export const Route = createFileRoute("/")({
       {
         property: "og:description",
         content:
-          "Tap your companion after work. Ask for calming sounds, start a wind-down routine, or let Aura wake you at the right time.",
+          "Tap your companion after work. Ask for calming sounds or start a wind-down routine.",
       },
       { property: "og:url", content: "https://restpilotai.com/" },
       {
@@ -209,7 +209,7 @@ function Hero({ ctaHref }: { ctaHref: string }) {
 
             <p className="mt-5 text-xs text-muted-foreground">
               <Shield className="mr-1.5 inline h-3.5 w-3.5 text-indigo-glow" />
-              Private by default · Fitbit & Oura sync · Personalized memory
+              Private by default · Personalized memory
             </p>
             <p className="mt-2 text-xs text-muted-foreground">
               <Link to="/science" className="text-indigo-glow underline-offset-2 hover:underline">
@@ -970,7 +970,7 @@ function PricingPreview({ ctaHref }: { ctaHref: string }) {
       name: "Monthly",
       price: "$7.99",
       cadence: "/ month",
-      perks: ["14-day free trial", "All AI features", "Wearable sync"],
+      perks: ["14-day free trial", "All AI features"],
       featured: false,
     },
     {
