@@ -2,6 +2,8 @@
 // Read only through the first nonempty chunk, then relay with backpressure.
 export async function openAudioStream(
   upstream: Response,
+  /** Sees the first non-empty chunk (to tell raw PCM from mp3) before it is relayed. */
+  onFirstChunk?: (bytes: Uint8Array) => void,
 ): Promise<ReadableStream<Uint8Array> | null> {
   const type = (upstream.headers.get("content-type") || "").toLowerCase();
   const body = upstream.body;
@@ -19,6 +21,11 @@ export async function openAudioStream(
   while (!first.done && !first.value.byteLength) first = await reader.read();
   if (first.done) return null;
   const bytes = first.value;
+  try {
+    onFirstChunk?.(bytes);
+  } catch {
+    /* a broken observer must not break the audio */
+  }
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(bytes);
