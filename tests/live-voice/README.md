@@ -1,0 +1,18 @@
+# Live voice, in a browser, without a real service
+
+`provider.mjs` stands in for both voice services with real WebRTC media: a hidden Chromium page
+answers the call, listens for the end of speech and plays a tone as the answer. `check.e2e.mjs` runs
+the whole voice check page (`/lab/pilot-realtime`) against it.
+
+It needs the site on a dev server with `OPENAI_BASE_URL=http://127.0.0.1:5400/v1`,
+`LOVABLE_AI_GATEWAY_URL=http://127.0.0.1:5400`, any value for `OPENAI_API_KEY` and `LOVABLE_API_KEY`,
+and a stand-in for the database and sign-in.
+
+    PLAYWRIGHT_MODULE=<path to playwright/index.mjs> \
+      node tests/live-voice/check.e2e.mjs <site> <database stand-in> pass|refused|hiccup|left|customer
+
+It proves the page, the client, the money limit and the measuring. It does not prove the real
+services, an iPhone, its microphone, loudspeaker or network.
+
+The questions in `public/lab/*.mp3` are synthetic speech, made with Piper and its voice
+`en_US-ljspeech-medium` (LJ Speech dataset, public domain).

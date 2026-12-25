@@ -1,0 +1,230 @@
+// A local stand-in for both voice services, with real WebRTC media: a hidden Chromium page answers
+// the call, listens for the end of speech in the audio it receives and plays a tone as the answer.
+// It speaks OpenAI Realtime (POST /v1/realtime/calls and its control socket) and the Lovable AI
+// Gateway's live socket (/v1/live/sessions). Nothing here talks to a real service.
+import http from "node:http";
+import { WebSocketServer } from "ws";
+
+const page = () => {
+  window.calls = {};
+  window.answer = async (id, sdp, opts) => {
+    const ctx = new AudioContext();
+    const pc = new RTCPeerConnection();
+    const out = ctx.createMediaStreamDestination();
+    window.calls[id] = { pc, ctx };
+    pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
+    pc.ontrack = (e) => {
+      const el = new Audio();
+      el.muted = true;
+      el.srcObject = new MediaStream([e.track]);
+      void el.play();
+      const an = ctx.createAnalyser();
+      ctx.createMediaStreamSource(new MediaStream([e.track])).connect(an);
+      const d = new Float32Array(an.fftSize);
+      let voiced = 0,
+        quietAt = 0,
+        busy = false;
+      const t = setInterval(() => {
+        if (pc.connectionState === "closed") return clearInterval(t);
+        an.getFloatTimeDomainData(d);
+        let s = 0;
+        for (const v of d) s += v * v;
+        const now = performance.now();
+        if (Math.sqrt(s / d.length) > 0.01) {
+          voiced += 20;
+          quietAt = now;
+        } else if (voiced > 300 && !busy && now - quietAt > 500) {
+          voiced = 0;
+          busy = true;
+          setTimeout(
+            async () => {
+              const o = window.behave ?? opts;
+              window.event(id, "heard");
+              if (o.mute) return void (busy = false);
+              const osc = ctx.createOscillator(),
+                g = ctx.createGain();
+              osc.frequency.value = 220;
+              g.gain.value = 0.2;
+              osc.connect(g).connect(out);
+              osc.start();
+              window.event(id, "answer");
+              setTimeout(() => {
+                osc.stop();
+                window.event(id, "done");
+                busy = false;
+              }, o.answerMs);
+            },
+            (window.behave ?? opts).thinkMs,
+          );
+        }
+      }, 20);
+    };
+    await pc.setRemoteDescription({ type: "offer", sdp });
+    await pc.setLocalDescription(await pc.createAnswer());
+    await new Promise((r) =>
+      pc.iceGatheringState === "complete"
+        ? r()
+        : (pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r()),
+    );
+    return pc.localDescription.sdp;
+  };
+  window.hang = (id) => {
+    window.calls[id]?.pc.close();
+    void window.calls[id]?.ctx.close();
+    delete window.calls[id];
+  };
+};
+
+export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2500 } = {}) {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  const socks = new Map();
+  const log = [];
+  const state = {
+    refuse: {},
+    /** The text of an answer arrives this long after its sound. */
+    textLateMs: 0,
+    heard: "When should I nap?",
+    reply: "Try a short nap now, then dim the lights.",
+    opts: { thinkMs, answerMs },
+  };
+  const send = (id, e) =>
+    socks.get(id)?.ws.send(JSON.stringify({ event_id: `e${log.length}${Math.random()}`, ...e }));
+  await p.exposeFunction("event", async (id, what) => {
+    log.push({ id, what, at: Date.now() });
+    const live = socks.get(id)?.kind === "live";
+    if (what === "heard")
+      send(
+        id,
+        live
+          ? { type: "session.input_transcript.delta", delta: state.heard, start_ms: 0, end_ms: 1 }
+          : {
+              type: "conversation.item.input_audio_transcription.completed",
+              item_id: "i",
+              transcript: state.heard,
+            },
+      );
+    if (what === "answer") await new Promise((r) => setTimeout(r, state.textLateMs));
+    if (what === "answer")
+      for (const w of state.reply.split(/(?<= )/))
+        send(id, {
+          type: live ? "session.output_transcript.delta" : "response.output_audio_transcript.delta",
+          delta: w,
+          start_ms: 0,
+          end_ms: 1,
+        });
+    if (what === "done" && !live)
+      send(id, {
+        type: "response.done",
+        response: {
+          status: "completed",
+          usage: {
+            input_token_details: {
+              audio_tokens: 200,
+              text_tokens: 1800,
+              cached_tokens_details: { audio_tokens: 0, text_tokens: 1700 },
+            },
+            output_token_details: { audio_tokens: 60, text_tokens: 20 },
+          },
+        },
+      });
+  });
+  await p.goto("about:blank");
+  await p.evaluate(page);
+  let n = 0;
+  const server = http.createServer((q, r) => {
+    const parts = [];
+    q.on("data", (c) => parts.push(c));
+    q.on("end", async () => {
+      const u = new URL(q.url, "http://x");
+      if (u.pathname === "/v1/realtime/calls") {
+        log.push({
+          what: "start",
+          engine: "direct",
+          session: /name="session"\r\n\r\n([\s\S]*?)\r\n--/.exec(
+            Buffer.concat(parts).toString(),
+          )?.[1],
+        });
+        if (state.refuse.direct)
+          return void r.writeHead(state.refuse.direct, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              error: { code: "insufficient_quota", message: "You exceeded your current quota." },
+            }),
+          );
+        const sdp =
+          /name="sdp"\r\n\r\n([\s\S]*?)\r\n--/.exec(Buffer.concat(parts).toString())[1].trimEnd() +
+          "\r\n";
+        const id = `rtc_${++n}`;
+        const answer = await p.evaluate(
+          ([i, s, o]) => window.answer(i, s, o),
+          [id, sdp, state.opts],
+        );
+        return void r
+          .writeHead(201, {
+            location: `/v1/realtime/calls/${id}`,
+            "content-type": "application/sdp",
+          })
+          .end(answer);
+      }
+      const hang = /\/v1\/realtime\/calls\/(rtc_\d+)\/hangup/.exec(u.pathname);
+      if (hang) {
+        log.push({ what: "hangup", id: hang[1] });
+        await p.evaluate((i) => window.hang(i), hang[1]);
+        return void r.writeHead(200).end("{}");
+      }
+      r.writeHead(404).end();
+    });
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (q, s, h) => {
+    const u = new URL(q.url, "http://x");
+    if (u.pathname === "/v1/live/sessions" && state.refuse.gateway) {
+      log.push({ what: "refused" });
+      return s.end(
+        `HTTP/1.1 ${state.refuse.gateway} No\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"error":{"code":"model_not_enabled","message":"Live is not enabled for this workspace."}}`,
+      );
+    }
+    wss.handleUpgrade(q, s, h, (ws) => {
+      if (u.pathname === "/v1/realtime")
+        return void socks.set(u.searchParams.get("call_id"), { ws, kind: "realtime" });
+      const id = `live_${++n}`;
+      ws.on("message", async (m) => {
+        const e = JSON.parse(String(m));
+        if (e.type !== "session.start") log.push({ what: e.type, id });
+        if (e.type === "session.start") {
+          log.push({ what: "start", engine: "gateway", session: JSON.stringify(e.session) });
+          socks.set(id, { ws, kind: "live" });
+          const sdp = await p.evaluate(
+            ([i, x, o]) => window.answer(i, x, o),
+            [id, e.transport.sdp, state.opts],
+          );
+          send(id, {
+            type: "gateway.session.created",
+            session: { id },
+            transport: { type: "webrtc", sdp },
+          });
+          send(id, { type: "session.started", session: { id } });
+        } else if (e.type === "session.close") {
+          send(id, { type: "session.closed", usage: { seconds: 1 } });
+          await p.evaluate((i) => window.hang(i), id);
+          ws.close();
+        }
+      });
+    });
+  });
+  await new Promise((r) => server.listen(port, "127.0.0.1", r));
+  return {
+    state,
+    log,
+    send,
+    setOptions: (o) => {
+      Object.assign(state.opts, o);
+      return p.evaluate((x) => (window.behave = x), state.opts);
+    },
+    close: async () => {
+      wss.close();
+      server.close();
+      await ctx.close();
+    },
+  };
+}
