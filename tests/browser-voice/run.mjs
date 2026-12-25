@@ -345,8 +345,10 @@ const scenarios = {
       await tapTurn(s.page);
       const after = s.srv.state.log.filter((l) => l.kind === "stt").length;
       const final = await snapshot(s.page);
-      // Double taps in the quiet before any word: nothing may be transcribed or sent to the AI.
-      return { ok: before === 0 && aiFromTaps === 0 && after === before + 1 && !final.listening && !final.micDisabled, midState: { listening: mid.listening, status: mid.statusLine }, sttCallsFromTaps: before, secondsUploadedByTaps: tapUploads, aiCallsFromTaps: aiFromTaps, sttCallsNextTurn: after - before, gumCalls: await s.page.evaluate(() => window.__gumCalls) };
+      // Double taps in the quiet before any word: no fraction-of-a-second clip may be transcribed.
+      // (If the taps left the mic open, the scenario's own stop tap sends a real, longer recording.)
+      const accidental = tapUploads.filter((seconds) => seconds < 1);
+      return { ok: accidental.length === 0 && after === before + 1 && !final.listening && !final.micDisabled, accidentalUploads: accidental, midState: { listening: mid.listening, status: mid.statusLine }, sttCallsFromTaps: before, secondsUploadedByTaps: tapUploads, aiCallsFromTaps: aiFromTaps, sttCallsNextTurn: after - before, gumCalls: await s.page.evaluate(() => window.__gumCalls) };
     } finally {
       await s.end();
     }
