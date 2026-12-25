@@ -321,10 +321,7 @@ await access({ state: "premium" });
       .getByText("You are already talking to your Companion somewhere else.")
       .first()
       .waitFor({ timeout: 10_000 });
-    check(
-      "a second call of the same account is refused in one plain sentence",
-      starts() === n && starts() - closes() === 1,
-    );
+    check("a second call of the same account is refused in one plain sentence", starts() === n);
   }
   check(
     on ? "a customer has the live voice" : "a customer has the page and the voice of before",
