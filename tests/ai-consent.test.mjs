@@ -439,7 +439,7 @@ function loadRealtime(db, spy) {
     },
     "@/integrations/supabase/auth-middleware": { requireSupabaseAuth: {} },
     "@tanstack/react-start/server": { getRequest: () => new Request("https://x.test") },
-    "@/lib/api/lab-gate.server": { requireLabAccess: async () => null },
+    "@/lib/api/lab-gate.server": { requireLabAccess: async () => (spy.notTester ? {} : null) },
     "@/lib/realtime/trial-usage.functions": {
       loadTrialUsageState: async () => ({
         isTrial: false,
@@ -1243,6 +1243,13 @@ test("kill switch: flag unset => refused, no debit, no rate-limit hit, no provid
   assert.equal(r.ok, false);
   assert.equal(r.code, "voice_disabled");
   assert.equal(db.logRows.length, 0);
+});
+
+test("live voice of before: a customer is refused even when its setting is on, before any debit or provider call", async () => {
+  const spy = { calls: [], notTester: true };
+  const db = ledgerDb(REALTIME_CAP);
+  await assert.rejects(mintCall(db, spy), /voice_disabled/);
+  assert.deepEqual([spy.calls.length, db.logRows.length], [0, 0]);
 });
 
 test("kill switch: any value other than exactly 1 is off; set => normal path", async () => {
