@@ -1,3 +1,4 @@
+import { useIsNativeApp } from "@/lib/native-app";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarPlus, MapPin, Trash2, Upload } from "lucide-react";
@@ -22,6 +23,7 @@ export function EventsList({ signedIn }: { signedIn: boolean }) {
   const [startsAt, setStartsAt] = useState(defaultStart());
   const [location, setLocation] = useState("");
   const [reminderMin, setReminderMin] = useState(15);
+  const inNativeApp = useIsNativeApp();
   const [travelBufferMin, setTravelBufferMin] = useState(20);
 
   const { data: events = [], isLoading } = useQuery({
@@ -147,7 +149,9 @@ export function EventsList({ signedIn }: { signedIn: boolean }) {
                 className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm"
               />
             </label>
-          ) : (
+          ) : inNativeApp ? null : (
+            // Event reminders are sent by Web Push, which the iPhone app does not have:
+            // its reminders come from shifts and the sleep plan (lib/native/reminders.ts).
             <label className="block text-xs font-semibold text-muted-foreground">
               Remind me (min before)
               <input

@@ -22,3 +22,9 @@ test("no beta or 'come later' wording reaches the app", () => {
   assert.match(read("src/routes/settings.skills.tsx"), /inNativeApp \? "Enable Skills" : "Enable Skills \(beta\)"/);
   assert.match(read("src/routes/companion.tsx"), /isNativeApp\(\)\s*\? "Choose how your Companion behaves\."\s*: "Foundation controls\. Advanced memory/);
 });
+
+test("the app offers no event reminder: only Web Push sends them, and the app has none", () => {
+  assert.match(read("src/components/EventsList.tsx"), /inNativeApp \? null : \([\s\S]{0,400}Remind me \(min before\)/);
+  assert.match(read("src/routes/events.tsx"), /inNativeApp\s*\? "Your appointments and trips, next to your sleep plan\."/);
+  assert.doesNotMatch(read("src/lib/native/reminders.ts"), /user_events|fetchEvents/, "if this changes, show the field again");
+});

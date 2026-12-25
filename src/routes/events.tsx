@@ -1,3 +1,4 @@
+import { useIsNativeApp } from "@/lib/native-app";
 import { createFileRoute } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
 import { useEffect, useState } from "react";
@@ -38,6 +39,7 @@ function EventsPage() {
   }, []);
 
   const is = signedIn === true;
+  const inNativeApp = useIsNativeApp();
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-24 pt-12">
@@ -48,7 +50,9 @@ function EventsPage() {
         <div>
           <h1 className="text-lg font-semibold">Events</h1>
           <p className="text-xs text-muted-foreground">
-            Schedule what matters — RestPilot times reminders around your circadian window.
+            {inNativeApp
+              ? "Your appointments and trips, next to your sleep plan."
+              : "Schedule what matters — RestPilot times reminders around your circadian window."}
           </p>
         </div>
       </header>
