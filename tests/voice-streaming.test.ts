@@ -885,6 +885,8 @@ beforeAll(async () => {
   g.SpeechSynthesisUtterance = class {
     constructor(public text: string) {}
   };
+  // Streaming is off by default; these tests are about the build that turns it on.
+  process.env.VITE_COMPANION_TTS_STREAM = "on";
   const mod = await import("../src/lib/companion/speak");
   ({ speak, stopSpeaking } = mod);
   timing = (await import("../src/lib/companion/voice-timing")).voiceTiming;

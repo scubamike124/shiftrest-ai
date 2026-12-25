@@ -54,11 +54,12 @@ const ELEVENLABS_FLAG_ON =
 
 // Streamed first sound: ask /api/tts for raw PCM so a sentence starts playing while it is still
 // downloading (see pcm-stream.ts). Only an offer: the server answers what the gateway really
-// delivered, and anything but PCM takes the whole-clip mp3 path unchanged. "off" is the kill switch.
+// delivered, and anything but PCM takes the whole-clip mp3 path unchanged. Off unless a build sets
+// "on": not yet checked on a phone, and the hosting build does not apply .env.production.
 const TTS_STREAM_FLAG_ON =
-  typeof import.meta === "undefined" ||
-  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
-    ?.VITE_COMPANION_TTS_STREAM ?? "on") !== "off";
+  typeof import.meta !== "undefined" &&
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_COMPANION_TTS_STREAM === "on";
 const streamingSupported = () =>
   TTS_STREAM_FLAG_ON && typeof ReadableStream !== "undefined" && typeof Response !== "undefined";
 

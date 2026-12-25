@@ -268,3 +268,11 @@ describe("double tap on the mic", () => {
     expect(page.indexOf("void transcribeAndSend(blob, false, gen);", at)).toBeGreaterThan(at);
   });
 });
+
+describe("streamed voice is opt-in", () => {
+  test("without the build variable the page asks for the whole clip", () => {
+    const source = readFileSync(new URL("../src/lib/companion/speak.ts", import.meta.url), "utf8");
+    expect(source).toContain('?.VITE_COMPANION_TTS_STREAM === "on"');
+    expect(source).not.toContain("VITE_COMPANION_TTS_STREAM ??");
+  });
+});
