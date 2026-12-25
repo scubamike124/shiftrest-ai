@@ -1775,7 +1775,9 @@ function CompanionPage() {
               <SheetHeader className="text-left">
                 <SheetTitle>Companion settings</SheetTitle>
                 <SheetDescription>
-                  Foundation controls. Advanced memory and integrations come later.
+                  {isNativeApp()
+                    ? "Choose how your Companion behaves."
+                    : "Foundation controls. Advanced memory and integrations come later."}
                 </SheetDescription>
               </SheetHeader>
               <div className="mt-4 space-y-5">

@@ -2,6 +2,7 @@
 
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { requireSession } from "@/lib/require-session";
+import { useIsNativeApp } from "@/lib/native-app";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -105,6 +106,7 @@ function Sparkline({ data }: { data: Array<{ date: string; hours: number | null 
 }
 
 function HealthPage() {
+  const inNativeApp = useIsNativeApp();
   const summaryFn = useServerFn(getWearableSummary);
   const readingsFn = useServerFn(listWearableReadings);
 
@@ -164,6 +166,8 @@ function HealthPage() {
           <p className="mt-1 text-xs text-muted-foreground">
             Fitbit and Oura can&apos;t be newly connected at the moment. Trends appear here for
             accounts that connected one earlier.
+            {inNativeApp &&
+              " Your sleep from Apple Health, connected in Profile, is shown on Home and used in your plan."}
           </p>
         </Card>
       ) : loading ? (

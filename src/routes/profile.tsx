@@ -869,6 +869,18 @@ function Profile() {
       </section>
 
       <p className="text-[10px] leading-relaxed text-muted-foreground/70">{DISCLAIMER}</p>
+      {/* App Review 1.4.1: the sources of health advice must be easy to find in the app. */}
+      <p className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+        <Link to="/science" className="text-primary underline">
+          The research we use
+        </Link>
+        <Link to="/safety" className="text-primary underline">
+          Safety Center
+        </Link>
+        <Link to="/contact" className="text-primary underline">
+          Help &amp; contact
+        </Link>
+      </p>
     </main>
   );
 }

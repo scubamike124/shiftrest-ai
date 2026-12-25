@@ -14,6 +14,7 @@ import { requireSession } from "@/lib/require-session";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Loader2, Lock, Sparkles, ShieldCheck, Zap } from "lucide-react";
 import { toast } from "sonner";
+import { useIsNativeApp } from "@/lib/native-app";
 
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -73,6 +74,8 @@ const GROUP_ORDER: SkillDescriptor["group"][] = [
 ];
 
 function SkillsSettings() {
+  // The iPhone app carries no "beta" wording (App Review 2.2).
+  const inNativeApp = useIsNativeApp();
   const [flagOn, setFlagOnState] = useState(false);
   const [connections, setConnections] = useState<SkillConnection[]>([]);
   const [loading, setLoading] = useState(true);
@@ -180,11 +183,14 @@ function SkillsSettings() {
           <div className="flex-1">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary" aria-hidden />
-              <p className="text-sm font-semibold">Enable Skills (beta)</p>
+              <p className="text-sm font-semibold">
+                {inNativeApp ? "Enable Skills" : "Enable Skills (beta)"}
+              </p>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Master switch for RestPilot's new skill catalog. Off by default while we roll out each
-              skill. Stored on this device.
+              {inNativeApp
+                ? "Master switch for the skills below. Off by default. Stored on this device."
+                : "Master switch for RestPilot's new skill catalog. Off by default while we roll out each skill. Stored on this device."}
             </p>
           </div>
           <Switch

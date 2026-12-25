@@ -39,6 +39,10 @@ import {
 function RealismCard() {
   const { provider, setProvider } = useTtsProvider();
   const { voiceId, setVoiceId } = useElevenVoice();
+  // Not offered in the iPhone app (App Review 2.2: no beta features). Someone who
+  // already switched it on there still sees it, to switch it off.
+  const inNativeApp = useIsNativeApp();
+  if (inNativeApp && provider !== "elevenlabs") return null;
 
   return (
     <Card className="p-4">
@@ -327,11 +331,13 @@ function CompanionSettings() {
           <p className="mt-0.5 text-xs text-muted-foreground">
             Pick the face of your companion or upload your own portrait.
           </p>
-          <p className="mt-1 text-[11px] text-muted-foreground/80">
-            iOS asks for the microphone again whenever the site URL changes
-            (e.g. a new preview link). Granting once on the published site is
-            permanent for that tab.
-          </p>
+          {!inNativeApp && (
+            <p className="mt-1 text-[11px] text-muted-foreground/80">
+              iOS asks for the microphone again whenever the site URL changes
+              (e.g. a new preview link). Granting once on the published site is
+              permanent for that tab.
+            </p>
+          )}
         </div>
         <span className="text-xs font-medium text-primary transition-transform group-hover:translate-x-0.5">
           Choose →
