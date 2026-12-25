@@ -290,9 +290,9 @@ test('cancellation: the app sends Apple subscribers to Apple\'s own management (
 });
 
 // ---- the app paywall screen --------------------------------------------------
-test('app paywall: neutral notice unless key + plugin (client) and iapReady (server); App Store terms and legal links', () => {
+test('app paywall: a free app leads Home without key + plugin (client), neutral notice until iapReady (server); App Store terms and legal links', () => {
   const chooser = read('src/components/subscription/AppSubscriptionScreen.tsx');
-  assert.match(chooser, /if \(!iapAvailable\(\)\) return <NativeSubscriptionNotice \/>;/);
+  assert.match(chooser, /if \(!iapAvailable\(\)\) return null;/);
   const src = read('src/components/subscription/NativeSubscription.tsx');
   assert.match(src, /if \(status && "entitlement" in status && !status\.iapReady\) return <NativeSubscriptionNotice \/>;/);
   assert.match(src, /const canIap = iapAvailable\(\) && iapReady;/);

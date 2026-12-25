@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
-import { LEGAL_DOCS, LEGAL_EFFECTIVE } from "@/lib/legal/meta";
+import { LEGAL_EFFECTIVE, listedLegalDocs } from "@/lib/legal/meta";
+import { useIsNativeApp } from "@/lib/native-app";
 
 export const Route = createFileRoute("/legal/")({
   head: () => ({
@@ -32,6 +33,7 @@ const SECTIONS: Array<{ title: string; category: string }> = [
 ];
 
 function LegalIndex() {
+  const allDocs = listedLegalDocs(useIsNativeApp());
   return (
     <section className="mx-auto w-full max-w-5xl px-5 pb-24 pt-12 lg:px-10" aria-label="Legal documents">
       <header>
@@ -51,7 +53,7 @@ function LegalIndex() {
 
       <div className="mt-12 space-y-10">
         {SECTIONS.map((section) => {
-          const docs = LEGAL_DOCS.filter((d) => d.category === section.category);
+          const docs = allDocs.filter((d) => d.category === section.category);
           if (!docs.length) return null;
           return (
             <section key={section.category}>

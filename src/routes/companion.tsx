@@ -2547,7 +2547,7 @@ function VoiceTrialUsedUp() {
   if (useIsNativeApp()) {
     return (
       <span className="rounded-full border border-border bg-card px-3 py-1 text-[11px] font-medium text-muted-foreground">
-        Trial voice minutes used up
+        Voice minutes used up
       </span>
     );
   }

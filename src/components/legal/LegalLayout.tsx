@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { ReactNode } from "react";
 import { AlertTriangle, FileText, Printer } from "lucide-react";
-import { LEGAL_DOCS, type LegalDoc } from "@/lib/legal/meta";
+import { listedLegalDocs, type LegalDoc } from "@/lib/legal/meta";
+import { useIsNativeApp } from "@/lib/native-app";
 
 type Props = {
   doc: LegalDoc;
@@ -9,6 +10,7 @@ type Props = {
 };
 
 export function LegalLayout({ doc, children }: Props) {
+  const inNativeApp = useIsNativeApp();
   return (
     <section className="mx-auto w-full max-w-7xl px-5 pb-24 pt-10 lg:px-10" aria-labelledby="legal-doc-title">
       <div className="mb-6 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -25,7 +27,7 @@ export function LegalLayout({ doc, children }: Props) {
             All documents
           </p>
           <nav className="mt-4 flex flex-col gap-1">
-            {LEGAL_DOCS.map((d) => (
+            {listedLegalDocs(inNativeApp).map((d) => (
               <Link
                 key={d.slug}
                 to={d.path}

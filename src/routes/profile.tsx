@@ -128,6 +128,9 @@ function Profile() {
   const [portalLoading, setPortalLoading] = useState(false);
   // Inside the iPhone app: no upgrade card and no Stripe portal (Guideline 3.1.1).
   const inNativeApp = useIsNativeApp();
+  // The iPhone app without App Store purchases is a free app: no plan, price,
+  // billing or upgrade wording at all (Guideline 3.1.1).
+  const freeApp = inNativeApp && !iapAvailable();
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -378,7 +381,7 @@ function Profile() {
         </p>
       </header>
 
-      {subState?.isPremium ? (
+      {freeApp ? null : subState?.isPremium ? (
         <section className="rounded-2xl border border-primary/30 bg-primary/10 p-4">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/20 text-primary">
@@ -460,7 +463,7 @@ function Profile() {
             </button>
           )}
         </section>
-      ) : inNativeApp && !iapAvailable() ? null : (
+      ) : (
         <Link
           to="/paywall"
           className="group relative flex items-center justify-between overflow-hidden rounded-2xl border border-primary/30 bg-primary/10 p-4 transition hover:border-primary/60 hover:bg-primary/15 active:scale-[0.99]"
@@ -811,7 +814,9 @@ function Profile() {
           disabled={deleting}
           onClick={async () => {
             const ok = window.confirm(
-              "Delete your account?\n\nThis permanently removes your account and personal data. For tax and legal reasons we keep canceled subscription records and your legal acceptance log. This cannot be undone.\n\nSubscribed through the App Store? Deleting your account does not cancel it: cancel in iPhone Settings → your name → Subscriptions.",
+              freeApp
+                ? "Delete your account?\n\nThis permanently removes your account and personal data. For tax and legal reasons we keep past billing records, if you have any, and your legal acceptance log. This cannot be undone."
+                : "Delete your account?\n\nThis permanently removes your account and personal data. For tax and legal reasons we keep canceled subscription records and your legal acceptance log. This cannot be undone.\n\nSubscribed through the App Store? Deleting your account does not cancel it: cancel in iPhone Settings → your name → Subscriptions.",
             );
             if (!ok) return;
             const sure = window.confirm("Are you absolutely sure? This is final.");

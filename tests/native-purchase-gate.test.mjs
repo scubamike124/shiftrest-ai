@@ -55,7 +55,7 @@ test('the client tells the server it is the app only when it is (website headers
 // With Apple IAP (apple-iap-main.test.mjs) the app shows AppSubscriptionScreen:
 // the neutral notice unless the RevenueCat key, the native plugin AND the
 // server's IAP pipeline are all ready; never Stripe.
-test('/paywall: app screen (neutral notice or App Store paywall) in the app, and checkout cannot start even before it renders', () => {
+test('/paywall: app screen (Home for the free app, or the App Store paywall) in the app, and checkout cannot start even before it renders', () => {
   const src = read('src/routes/paywall.tsx');
   assert.match(src, /if \(inNativeApp\) return <AppSubscriptionScreen \/>;/);
   const start = src.indexOf('async function startCheckout');
@@ -63,7 +63,7 @@ test('/paywall: app screen (neutral notice or App Store paywall) in the app, and
   const resume = src.indexOf('restpilot_pending_checkout");', src.indexOf('useEffect'));
   assert.ok(src.indexOf('if (isNativeApp()) return;', resume) > 0, 'saved checkout intent is dropped in the app');
   assert.ok(src.indexOf('if (inNativeApp) return <AppSubscriptionScreen />;') < src.indexOf('if (clientSecret)'), 'app screen wins over an open checkout');
-  assert.match(read('src/components/subscription/AppSubscriptionScreen.tsx'), /if \(!iapAvailable\(\)\) return <NativeSubscriptionNotice \/>;/);
+  assert.match(read('src/components/subscription/AppSubscriptionScreen.tsx'), /if \(!iapAvailable\(\)\) return null;/);
 });
 
 test('/pricing: app screen in the app', () => {
@@ -120,7 +120,9 @@ test('AI-limit prompts: no Upgrade action in the app (companion, coach, pilot)',
 
 test('/profile: no Stripe portal button in the app; upgrade card only once App Store purchases are set up', () => {
   const src = read('src/routes/profile.tsx');
-  assert.match(src, /\) : inNativeApp && !iapAvailable\(\) \? null : \(\s*<Link\s+to="\/paywall"/);
+  assert.match(src, /const freeApp = inNativeApp && !iapAvailable\(\);/);
+  assert.match(src, /\{freeApp \? null : subState\?\.isPremium \? \(/, 'the free app shows no plan, billing or upgrade card');
+  assert.match(src, /freeApp\s*\? "Delete your account\?(?:(?!subscri|App Store)[^"])*"\s*:/i, 'nor subscription wording in the deletion prompt');
   assert.match(src, /subState\.source !== "apple" && subState\.tier !== "lifetime" && !inNativeApp && \(\s*<button/);
   assert.match(src, /Billing changes aren&apos;t available in the app\./);
 });
@@ -131,6 +133,8 @@ test('every link or redirect to /paywall or /pricing in the app UI is gated', ()
   const allowed = new Set(['src/routes/legal.subscription.tsx', 'src/routes/legal.terms.tsx', 'src/routes/auth.tsx', 'src/routes/__root.tsx', 'src/routes/sitemap[.]xml.ts', 'src/routes/pricing.tsx', 'src/routes/paywall.tsx',
     'src/routes/index.tsx', 'src/routes/companion.tsx', 'src/routes/coach.tsx', 'src/routes/pilot.tsx', 'src/routes/profile.tsx',
     'src/components/site/AppSidebar.tsx', 'src/components/site/SiteHeader.tsx', 'src/components/site/SiteFooter.tsx',
+    // The list of pages the free app never shows (they lead Home).
+    'src/lib/native-app.ts',
     // The shared AI-refusal toast: its Upgrade action is gated on isNativeApp() (asserted above).
     'src/lib/ai/refusal-client.ts',
     // The App Store paywall itself: its only reference is the sign-in return path back to /paywall.

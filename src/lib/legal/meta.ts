@@ -152,3 +152,9 @@ export const SAFETY_LINK = {
 export function findLegalDoc(slug: string): LegalDoc | undefined {
   return LEGAL_DOCS.find((d) => d.slug === slug);
 }
+
+/** Documents listed to the reader. The iPhone app sells nothing, so it does not
+ *  list the Subscription Terms, which describe the plans sold on the website. */
+export function listedLegalDocs(inNativeApp: boolean): LegalDoc[] {
+  return inNativeApp ? LEGAL_DOCS.filter((d) => d.slug !== "subscription") : LEGAL_DOCS;
+}

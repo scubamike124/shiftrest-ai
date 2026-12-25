@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LegalLayout } from "@/components/legal/LegalLayout";
+import { SubscriptionTermsLink } from "@/components/legal/SubscriptionTermsLink";
 import { findLegalDoc } from "@/lib/legal/meta";
 
 export const DOC = findLegalDoc("electronic-consent")!;
@@ -36,7 +37,7 @@ export const Route = createFileRoute("/legal/electronic-consent")({
           Conduct business with RestPilot AI electronically, including
           entering binding agreements such as our{" "}
           <Link to="/legal/terms">Terms of Service</Link>,{" "}
-          <Link to="/legal/subscription">Subscription Terms</Link>, and{" "}
+          <SubscriptionTermsLink />, and{" "}
           <Link to="/legal/privacy">Privacy Policy</Link>;
         </li>
         <li>

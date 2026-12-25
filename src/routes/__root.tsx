@@ -36,6 +36,7 @@ import { StoreEntitlementResync } from "@/components/subscription/StoreEntitleme
 import { NativeAppBridge } from "../components/native/NativeAppBridge";
 import { installAppUrlListener } from "@/lib/native/app-return";
 import { isWebsiteOnlyPath, useIsNativeApp } from "@/lib/native-app";
+import { iapAvailable } from "@/lib/entitlements/iap-bridge";
 import { supabase } from "@/integrations/supabase/client";
 import { installOfflineCacheGuard } from "@/lib/offline/cache-guard";
 import { getCachedUserIdSync } from "@/lib/offline/cache";
@@ -231,7 +232,9 @@ function RootComponent() {
 
   // The iPhone app has no marketing pages: it opens on Home, whose guard sends
   // signed-out people to the sign-in screen (App Review 4.2).
-  const websiteOnlyInApp = useIsNativeApp() && isWebsiteOnlyPath(pathname);
+  // Done here, not in the page: a page that sends itself away hangs when Home's
+  // guard redirects again.
+  const websiteOnlyInApp = useIsNativeApp() && isWebsiteOnlyPath(pathname, iapAvailable());
   useEffect(() => {
     if (websiteOnlyInApp) navigate({ to: "/dashboard", replace: true });
   }, [websiteOnlyInApp, navigate]);

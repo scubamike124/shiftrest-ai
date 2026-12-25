@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LegalLayout } from "@/components/legal/LegalLayout";
+import { SubscriptionTermsLink } from "@/components/legal/SubscriptionTermsLink";
 import { findLegalDoc } from "@/lib/legal/meta";
 import { useWebOnlyAfterMount } from "@/lib/native-app";
 
@@ -81,7 +82,7 @@ export const Route = createFileRoute("/legal/terms")({
       <p>
         Paid features are offered through monthly and annual plans
         as described <PricingMention />in our{" "}
-        <Link to="/legal/subscription">Subscription Terms</Link>, which are
+        <SubscriptionTermsLink />, which are
         incorporated by reference. Recurring subscriptions automatically renew
         at the listed price until cancelled.
       </p>
@@ -213,7 +214,7 @@ export const Route = createFileRoute("/legal/terms")({
         models, text-to-speech providers, hosting providers, wearable
         integrations, or other subprocessors; update pricing or subscription
         offerings (subject to our{" "}
-        <Link to="/legal/subscription">Subscription Terms</Link>); and
+        <SubscriptionTermsLink />); and
         retire legacy functionality. For material changes that
         disadvantage paying users we will provide reasonable advance notice
         and an opportunity to cancel before the change takes effect.

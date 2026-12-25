@@ -129,7 +129,7 @@ test('past_due portal: Profile shows "Manage billing" (portal) instead of "Upgra
   const issue = src.indexOf(') : subState?.billingIssue ? (');
   const upgrade = src.indexOf('Upgrade to Premium');
   assert.ok(issue > 0 && issue < upgrade, 'billing-issue branch comes before the Upgrade card');
-  const branch = src.slice(issue, src.indexOf(') : inNativeApp && !iapAvailable() ? null : (', issue));
+  const branch = src.slice(issue, src.indexOf(') : (', issue));
   assert.match(branch, /onClick=\{handleManageSubscription\}/);
   assert.match(branch, /"Manage billing"/);
   assert.match(branch, /\{!inNativeApp && \(/, 'no portal button inside the iPhone app (Guideline 3.1.1)');

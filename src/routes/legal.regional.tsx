@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LegalLayout } from "@/components/legal/LegalLayout";
+import { SubscriptionTermsLink } from "@/components/legal/SubscriptionTermsLink";
 import { findLegalDoc } from "@/lib/legal/meta";
 
 export const DOC = findLegalDoc("regional")!;
@@ -44,7 +45,7 @@ export const Route = createFileRoute("/legal/regional")({
         a 14-day right to withdraw from a paid subscription after purchase
         under the Consumer Rights Directive. By starting to use a paid
         feature within that window you may waive that right; see our{" "}
-        <Link to="/legal/subscription">Subscription Terms</Link>.
+        <SubscriptionTermsLink />.
       </p>
 
       <h2 id="california">California (CCPA / CPRA)</h2>
