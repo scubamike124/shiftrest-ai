@@ -148,11 +148,42 @@ export const CRISIS_PATTERNS: readonly RegExp[] = [
   ),
 ];
 
+/**
+ * The plainest first-person statements in the other languages the voice settings
+ * offer. Short on purpose: "this shift will kill me" must not match in any of
+ * them, and the AI's SAFETY_AND_CARE rules handle subtler words. Text is
+ * compared without accents (á -> a), so a phone keyboard without them works.
+ */
+const CRISIS_OTHER_LANGUAGES: RegExp[] = [
+  // Spanish
+  /\b(quiero|voy a|pienso|pensando en|ganas de) (matarme|morirme|morir|quitarme la vida|suicidarme|hacerme dano)\b(?! de (sueno|risa|hambre|calor|frio|cansancio|ganas|verguenza))|\bme (quiero|voy a) (matar|morir|suicidar)\b(?! de (sueno|risa|hambre|calor|frio|cansancio|ganas|verguenza))|\bno quiero (seguir viviendo|vivir mas|vivir)\b(?! (en|con|aqui|alli|cerca|lejos|sin|asi de))/i,
+  // French
+  /\b(je veux|je vais|envie de|je pense a) (me tuer|mourir|me suicider|en finir avec la vie|me faire du mal)\b(?! de (rire|faim|froid|chaud|sommeil|honte|fatigue))|\b(je ne|je|j'ai) veux plus vivre\b(?! (a|en|avec|chez|ici|la) )/i,
+  // German
+  /\bich (will|mochte|werde|konnte) (mich umbringen|mir das leben nehmen|sterben|nicht mehr leben|mir wehtun)\b|\bich bringe mich um\b|\bselbstmord(gedanken)?\b|\b(will|mag|mochte) nicht mehr leben\b/i,
+  // Italian
+  /\b(voglio|vorrei|sto per|penso di|voglia di) (uccidermi|ammazzarmi|morire|suicidarmi|togliermi la vita|farmi del male)\b(?! (di|dal|dalla) )|\bnon voglio piu vivere\b(?! (a|in|con|qui) )/i,
+  // Portuguese
+  /\b(quero|vou|pensando em|vontade de) (me matar|morrer|me suicidar|tirar a minha vida|acabar com a minha vida|me machucar|matar-me|suicidar-me)\b(?! de (sono|rir|fome|calor|frio|cansaco|vergonha))|\bnao quero mais viver\b(?! (em|com|aqui|no|na) )/i,
+  // Vietnamese (accents removed), Japanese, Korean, Chinese, Hindi
+  /\b(toi|minh|em|anh|con) (muon|dinh|sap) (chet|tu tu|tu sat|tu van)\b(?! (vi (met|doi|nong|buon ngu)|doi|met|cuoi))/i,
+  /死にたい|自殺(したい|する|しよう|を考え)|消えてしまいたい|生きていたくない|自傷/,
+  /죽고\s*싶(어|다|습|은|네)(?!.{0,6}(만큼|정도))|자살(하고|할|하려|을 생각)|자해|살기\s*싫/,
+  /(我|不如|好)?想(要)?(自杀|去死|自殺|自尽)|我想死(?!你|妳|了你)|不想活|想结束(我)?(的)?生命|(想|在)自残/,
+  /आत्महत्या|खुदकुशी|(मर\s*जाना|मरना)\s*चाहत|जीना\s*नहीं\s*चाहत|जान\s*दे(ना|\s*दूँ|\s*दूं)/,
+];
+
+/** Latin letters without their accents; other scripts stay composed. */
+const withoutAccents = (t: string) =>
+  t.normalize("NFD").replace(/([a-z])[\u0300-\u036f]+/gi, "$1").replace(/[đĐ]/g, "d").normalize("NFC");
+
 /** True when the message clearly mentions suicide, self-harm, overdose or wanting to die. */
 export function hasCrisisCue(text: string | null | undefined): boolean {
   if (!text) return false;
   const t = normalize(text);
-  return CRISIS_PATTERNS.some((re) => re.test(t));
+  if (CRISIS_PATTERNS.some((re) => re.test(t))) return true;
+  const plain = withoutAccents(t);
+  return CRISIS_OTHER_LANGUAGES.some((re) => re.test(plain));
 }
 
 /**
