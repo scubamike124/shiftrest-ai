@@ -208,57 +208,6 @@ export const Route = createFileRoute("/companion")({
   component: CompanionPage,
 });
 
-type TranscriptRequest = {
-  /** Size of the recording that was sent: the early one counts only for the identical recording. */
-  size: number;
-  response: Promise<Response>;
-  /** The answer was read (or the turn ended): stop the time limit. */
-  done: () => void;
-  abort: () => void;
-};
-
-/** The language to transcribe in: the one the user chose for the voice (ISO 639-1). */
-function sttLanguage(code: string | null | undefined): string {
-  return /^[a-z]{2}/i.exec(code ?? "")?.[0].toLowerCase() ?? "en";
-}
-
-/**
- * Sends one recording to speech to text. The time limit covers the whole wait, including the
- * session read, which can refresh the token over the network.
- */
-function requestTranscript(blob: Blob, language: string): TranscriptRequest {
-  const controller = new AbortController();
-  const deadline = startDeadline(sttTimeoutFor(blob.size), { controller });
-  const form = new FormData();
-  form.append("file", blob, "voice.wav");
-  form.append("language", language);
-  const send = async () => {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    return aiFetch("/api/stt", {
-      method: "POST",
-      body: form,
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      signal: deadline.signal,
-    });
-  };
-  const aborted = new Promise<never>((_, reject) => {
-    const stop = () => reject(new DOMException("transcription aborted", "AbortError"));
-    deadline.signal.addEventListener("abort", stop, { once: true });
-  });
-  const response = Promise.race([send(), aborted]);
-  response.catch(() => {}); // an early request that is thrown away has no reader
-  return {
-    size: blob.size,
-    response,
-    done: () => deadline.clear(),
-    abort: () => {
-      deadline.clear();
-      controller.abort();
-    },
-  };
-}
-
 type Msg = {
   role: "user" | "assistant";
   content: string;
@@ -371,29 +320,10 @@ function CompanionPage() {
     error: micError,
     release: micRelease,
   } = useCompanionMic(
-    useMicRecorder({
-      silenceMs: 2200,
-      maxMs: 15_000,
-      noSpeechMs: 10_000,
-      timing: true,
-      early: { start: startEarlyTranscript, drop: dropEarlyTranscript },
-    }),
+    useMicRecorder({ silenceMs: 2200, maxMs: 15_000, noSpeechMs: 10_000, timing: true }),
     () => getAIConsentState().status === "granted" && document.visibilityState === "visible",
   );
   const [transcribing, setTranscribing] = useState(false);
-  // The transcription that was started while the recorder still waited to be sure the user had
-  // finished (useMicRecorder `early`). Used only for the identical recording, else thrown away.
-  const earlyTranscriptRef = useRef<TranscriptRequest | null>(null);
-  const voiceLanguageRef = useRef("en");
-  function startEarlyTranscript(blob: Blob) {
-    dropEarlyTranscript();
-    if (getAIConsentState().status !== "granted" || sendingRef.current) return;
-    earlyTranscriptRef.current = requestTranscript(blob, voiceLanguageRef.current);
-  }
-  function dropEarlyTranscript() {
-    earlyTranscriptRef.current?.abort();
-    earlyTranscriptRef.current = null;
-  }
 
   // Voice engine — OpenAI Realtime over WebRTC. Replaces the legacy
   // STT → /api/ai → TTS loop for spoken turns. Text (typed) messages still
@@ -935,7 +865,6 @@ function CompanionPage() {
       release: micRelease,
     };
     handleCaptureRef.current = onCapture;
-    voiceLanguageRef.current = sttLanguage(prefs?.voiceLanguage);
   });
   useEffect(() => {
     const loop = loopRef.current;
@@ -1056,17 +985,23 @@ function CompanionPage() {
     // A transcription that never answers must not leave the page on "Transcribing…" (the mic
     // button is disabled meanwhile): after sttTimeoutFor() the request is aborted and the turn
     // ends like any other failed transcription.
-    let request: TranscriptRequest | null = null;
+    let sttDeadline: Deadline | null = null;
     try {
       let text: string | undefined = localText;
       if (localText === undefined) {
-        const early = earlyTranscriptRef.current;
-        earlyTranscriptRef.current = null;
-        const same = early?.size === (blob as Blob).size;
-        if (!same) early?.abort();
-        request =
-          early && same ? early : requestTranscript(blob as Blob, voiceLanguageRef.current);
-        const res = await request.response;
+        const form = new FormData();
+        form.append("file", blob as Blob, "voice.wav");
+        form.append("language", "en");
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (stale()) return;
+        sttDeadline = startDeadline(sttTimeoutFor((blob as Blob).size));
+        const res = await aiFetch("/api/stt", {
+          method: "POST",
+          body: form,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          signal: sttDeadline.signal,
+        });
         if (stale()) return;
         micDiag.update({ sttStatus: res.status }); // debug panel only (a number, no body)
         if (!res.ok) {
@@ -1117,7 +1052,7 @@ function CompanionPage() {
       toast.error("I couldn't understand that. You can type your message instead.", MIC_TOAST);
       failed();
     } finally {
-      request?.done();
+      sttDeadline?.clear();
       // Every exit without a reply (silence, refusal, error, stale) ends the cue's wait. A cue
       // already speaking is left to finish by itself.
       tapCueRef.current?.cancel();

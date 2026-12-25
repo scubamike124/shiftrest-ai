@@ -50,19 +50,7 @@ type Options = {
    * not appear in the Companion's numbers.
    */
   timing?: boolean;
-  /**
-   * Early transcription: the wait that decides whether the user has finished (1.5 s or more) and
-   * the transcription used to run one after the other. `start` gets the recording once
-   * EARLY_QUIET_MS of that wait has passed; it is byte for byte the recording that is delivered at
-   * the end if no more speech follows (the trimmed upload keeps only 0.5 s after the last word).
-   * `drop` says that speech went on (or the capture was thrown away): forget it. At most one per
-   * recording, so a speaker who pauses costs at most one extra transcription.
-   */
-  early?: { start: (blob: Blob) => void; drop: () => void };
 };
-
-/** Quiet time after the last word before the early transcription; more than the kept tail (0.5 s). */
-export const EARLY_QUIET_MS = 600;
 
 /**
  * Persistent Web Audio mic capture → WAV blob.
@@ -82,15 +70,6 @@ export function useMicRecorder(opts: Options = {}) {
   const { silenceMs = 1400, silenceThreshold = 0.012, noSpeechMs = 8_000, maxMs = 30_000 } = opts;
   const nowFn = opts.now ?? defaultNow;
   const timing = opts.timing === true;
-  const earlyRef = useRef(opts.early);
-  earlyRef.current = opts.early;
-  // "none" yet in this recording, "sent" (still the whole utterance), "spent" (speech went on).
-  const earlyStateRef = useRef<"none" | "sent" | "spent">("none");
-  const dropEarly = useCallback(() => {
-    if (earlyStateRef.current !== "sent") return;
-    earlyStateRef.current = "spent";
-    earlyRef.current?.drop();
-  }, []);
   const [state, setState] = useState<MicState>("idle");
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -149,7 +128,6 @@ export function useMicRecorder(opts: Options = {}) {
     // An in-flight start() will find its token stale and give up, so the state it
     // left behind must be reset here or every later start() returns early.
     if (stateRef.current === "requesting" || stateRef.current === "listening") {
-      dropEarly();
       onStopRef.current = null;
       chunksRef.current = [];
       voicedRef.current = [];
@@ -163,7 +141,7 @@ export function useMicRecorder(opts: Options = {}) {
     streamRef.current = null;
     ctxRef.current = null;
     setReserved(false);
-  }, [pauseGraph, setMicState, dropEarly]);
+  }, [pauseGraph, setMicState]);
 
   useEffect(() => () => release(), [release]);
 
@@ -222,7 +200,6 @@ export function useMicRecorder(opts: Options = {}) {
   const cancel = useCallback(() => {
     if (stateRef.current !== "listening" && stateRef.current !== "requesting") return;
     genRef.current += 1;
-    dropEarly();
     onStopRef.current = null;
     chunksRef.current = [];
     voicedRef.current = [];
@@ -230,7 +207,7 @@ export function useMicRecorder(opts: Options = {}) {
     pauseGraph();
     setMicState("idle");
     setLevel(0);
-  }, [pauseGraph, setMicState, dropEarly]);
+  }, [pauseGraph, setMicState]);
   cancelRef.current = cancel;
 
   /** Current state, readable straight after `await start()` (before React re-renders). */
@@ -416,8 +393,6 @@ export function useMicRecorder(opts: Options = {}) {
 
         chunksRef.current = [];
         voicedRef.current = [];
-        dropEarly(); // one that nobody used must not answer for this recording
-        earlyStateRef.current = "none";
         const ep = new Endpointer(
           {
             ...ENDPOINT_DEFAULTS,
@@ -476,12 +451,6 @@ export function useMicRecorder(opts: Options = {}) {
             const cb = onStopRef.current;
             onStopRef.current = null;
             if (cb) cb(blob, { heardVoice: hasVoiceRef.current, reason: r.end });
-          } else if (r.voiced) {
-            dropEarly();
-          } else if (earlyRef.current && earlyStateRef.current === "none" && ep.hasVoice && ep.quietMs >= EARLY_QUIET_MS) {
-            earlyStateRef.current = "sent";
-            const rate = ctx.sampleRate;
-            earlyRef.current.start(encodeWav(trimToSpeech(chunksRef.current, voicedRef.current, rate), rate, 16000));
           }
         };
 

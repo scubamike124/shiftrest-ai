@@ -331,59 +331,6 @@ describe("useMicRecorder auto stop (adaptive endpointing, issue #108)", () => {
     return { api, feed, voiceTiming, now: () => t, stall: (ms: number) => { t += ms; }, result: () => stopped };
   }
 
-  // Early transcription: started during the quiet wait, for the very recording delivered at the end.
-  function early() {
-    const sent: Blob[] = [];
-    let drops = 0;
-    return { sent, drops: () => drops, early: { start: (b: Blob) => void sent.push(b), drop: () => void drops++ } };
-  }
-  const bytes = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
-
-  test("early transcription: sent once about 0.6 s after the last word, identical to the final recording", async () => {
-    const e = early();
-    const s = await session({ ...COMPANION, early: e.early });
-    s.feed(0.002, 1000);
-    s.feed(0.12, 2000);
-    s.feed(0.002, 550);
-    expect(e.sent.length).toBe(0);
-    s.feed(0.002, 150);
-    expect(e.sent.length).toBe(1);
-    expect(s.result()).toBeNull(); // still listening: the user may go on
-    s.feed(0.002, 3000);
-    expect(s.result()!.meta.reason).toBe("silence");
-    expect(e.sent.length).toBe(1);
-    expect(e.drops()).toBe(0);
-    expect(await bytes(e.sent[0])).toEqual(await bytes(s.result()!.blob!));
-  });
-
-  test("early transcription: speech that goes on drops it, and there is no second one in that recording", async () => {
-    const e = early();
-    const s = await session({ ...COMPANION, early: e.early });
-    s.feed(0.12, 2000);
-    s.feed(0.002, 900);
-    expect(e.sent.length).toBe(1);
-    s.feed(0.12, 1000);
-    expect(e.drops()).toBe(1);
-    s.feed(0.002, 3000);
-    expect(e.sent.length).toBe(1);
-    expect(e.drops()).toBe(1);
-    expect(s.result()!.blob!.size).toBeGreaterThan(e.sent[0].size);
-  });
-
-  test("early transcription: cancelling drops it; without a voice nothing is sent early", async () => {
-    const e = early();
-    const s = await session({ ...COMPANION, early: e.early });
-    s.feed(0.12, 2000);
-    s.feed(0.002, 700);
-    s.api.cancel();
-    expect(e.drops()).toBe(1);
-    const quiet = early();
-    const q = await session({ ...COMPANION, early: quiet.early });
-    q.feed(0.002, 12_000);
-    expect(q.result()!.meta.reason).toBe("no_speech");
-    expect(quiet.sent.length).toBe(0);
-  });
-
   test("a stalled WebView callback is not silence and cannot cut off the next phrase", async () => {
     const s = await session();
     s.feed(0.12, 2100);

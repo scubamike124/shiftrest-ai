@@ -73,8 +73,7 @@ export class Endpointer {
   private readonly c: EndpointConfig;
   private readonly startedAt: number;
   private prevAt: number;
-  /** Quiet audio since the last voiced block (ms). */
-  quietMs = 0;
+  private quietMs = 0;
   private floor = -1;
   private seedMax = 0;
   private seedMin = Infinity;

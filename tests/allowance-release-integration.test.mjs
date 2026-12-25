@@ -44,7 +44,7 @@ test("both refusal paths hand next_free_at to the cool-down and stop with 'allow
 });
 
 test("every refusal goes through aiFetch, which tells the meter to re-read the server number", () => {
-  assert.match(page, /return aiFetch\("\/api\/stt"/);
+  assert.match(page, /await aiFetch\("\/api\/stt"/);
   assert.match(page, /await aiFetch\("\/api\/ai"/);
   const client = read("src/lib/ai/consent-client.ts");
   const i = client.indexOf("const res = await fetch(input, init);");
