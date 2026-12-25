@@ -140,6 +140,7 @@ export async function startCall({
   hold = false,
   engineName = "direct",
   refuse = null,
+  only = null,
   ...db
 }) {
   const engine = [];
@@ -212,7 +213,9 @@ export async function startCall({
       },
     },
   );
-  const res = await load("src/lib/live/start-call.server.ts").startLiveCall(
+  const mod = load("src/lib/live/start-call.server.ts");
+  if (only === "ready") return { ready: await mod.voiceReady(admin, USER) };
+  const res = await mod.startLiveCall(
     new Request("https://x.test/api/live", {
       method: "POST",
       body: JSON.stringify({ sdp: "v=0\r\n", messages }),

@@ -594,7 +594,7 @@ test("testers only: page, server function and both methods of the route ask the 
   assert.match(route, /if \(!\(await mayUseLiveVoice\(request\)\)\) return null;/);
   assert.match(
     read("src/lib/live/live-access.functions.ts"),
-    /requireSupabaseAuth[\s\S]*await mayUseLiveVoice\(request\)/,
+    /requireSupabaseAuth[\s\S]*await mayUseLiveVoice\(request\)[\s\S]*return voiceReady\(/,
   );
 });
 
@@ -605,10 +605,16 @@ test("for everybody else the Companion is the page of before: no role, no questi
     src.indexOf("function CompanionPage() {"),
   );
   assert.ok(
-    wrapper.indexOf("if (!user || !role || tester === user) return;") <
-      wrapper.indexOf("hasLiveVoice()"),
+    wrapper.indexOf("if (!role || asked.current) return;") < wrapper.indexOf("hasLiveVoice()"),
   );
-  assert.match(wrapper, /if \(!user \|\| tester !== user\) return <CompanionPage \/>;/);
+  assert.match(wrapper, /if \(!live\) return <CompanionPage \/>;/);
+  // Every hook here runs for every customer: useSession, for one, sends a request of its own.
+  assert.deepEqual([...new Set(wrapper.match(/\buse[A-Z]\w*/g))].sort(), [
+    "useEffect",
+    "useKnownRole",
+    "useRef",
+    "useState",
+  ]);
   assert.match(
     read("src/hooks/use-ai-allowance.ts"),
     /export const useKnownRole = \(\) =>\s*useSyncExternalStore\(\s*store\.subscribe,/,

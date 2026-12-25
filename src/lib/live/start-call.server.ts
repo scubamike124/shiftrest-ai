@@ -31,6 +31,7 @@ import {
 } from "./live-pricing";
 import { openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
 import { liveVoice } from "./live-voices";
+import { BUDGET_USD, spentUsd } from "./voice-money.server";
 
 const MAX_BODY = 64 * 1024;
 
@@ -45,7 +46,7 @@ const LIVE_RULES = `LIVE CALL
 /** Why a tester cannot talk now, in plain words. */
 const SAY = {
   minutes: "The 30 test minutes of the last 30 days are used up. You can keep typing.",
-  budget: "The $1.00 for voice tests is used up. No more test talks are possible.",
+  budget: "The $1.00 for voice tests is used up. You can keep typing.",
   busy: "You are already talking to your Companion somewhere else. End that talk first, or try again in a moment.",
 } as const;
 export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
@@ -53,6 +54,9 @@ const KEY_NAMES: Record<LiveEngine, string> = {
   direct: "OPENAI_API_KEY",
   gateway: "LOVABLE_API_KEY",
 };
+
+/** More than one answer costs that was begun and cut off before anything of it was reported. */
+const UNSEEN_ANSWER_USD = 0.05;
 
 /** The most the time up to `seconds` can cost, counted from what has been reported so far. */
 function bookedUsd(engine: LiveEngine, seconds: number, reported: number): number {
@@ -78,6 +82,20 @@ const json = (status: number, body: Record<string, unknown>) =>
     status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
+
+/**
+ * Can this tester start a call with at least one of the two voices? When not (money or minutes used up, or no
+ * key), the Companion of before comes back. Throws when it cannot be known.
+ */
+export async function voiceReady(admin: SupabaseClient, userId: string): Promise<boolean> {
+  const [spent, time] = await Promise.all([spentUsd(admin), voiceTimeLeft(admin, userId)]);
+  return (
+    time.seconds >= LIVE_LIMITS.SHORTEST_CALL_SECONDS &&
+    (["direct", "gateway"] as const).some(
+      (e) => engineKey(e) && spent + bookedUsd(e, LIVE_LIMITS.BLOCK_SECONDS, 0) <= BUDGET_USD,
+    )
+  );
+}
 
 export async function startLiveCall(
   request: Request,
@@ -111,7 +129,7 @@ export async function startLiveCall(
   const apiKey = engineKey(opts.engine);
   if (!apiKey)
     return json(503, {
-      error: `${VOICE_NAMES[opts.engine]} cannot start: the key ${KEY_NAMES[opts.engine]} is not set on the server.`,
+      error: `${VOICE_NAMES[opts.engine]} cannot start: the key ${KEY_NAMES[opts.engine]} is not set on the server. You can keep typing.`,
       code: "live_voice_off",
     });
 
@@ -239,17 +257,19 @@ export async function startLiveCall(
   let unreported = false;
   let answering = false;
   let heardUser = false;
+  /** The user has spoken since the last report: an answer may be on its way that nobody has seen yet. */
+  let asked = false;
   const reported = () => usage.reduce((n, u) => n + realtimeUsd(u), 0);
   let booked = bookedUsd(opts.engine, voiceCall.firstSeconds, 0);
   /** The real cost at the end; the booked amount where it is not known. */
   const finalUsd = (seconds: number) => {
     const accepted = (Date.now() - startedAt) / 1000;
-    // Billed by the second from the accepted start, at least 15.
-    if (!direct) return (Math.max(15, accepted + 2) * GPT_LIVE_USD_PER_MINUTE) / 60;
+    // Billed by the second from the accepted start until it is closed.
+    if (!direct) return bookedUsd("gateway", accepted, 0);
     const spoken = (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60;
     if (answering || unreported) return booked;
     if (!states.length) return heardUser ? booked : 0.03; // nobody said anything
-    return reported() + spoken;
+    return (asked ? Math.min(booked, reported() + UNSEEN_ANSWER_USD) : reported()) + spoken;
   };
   const call = runLiveCall({
     control,
@@ -257,7 +277,7 @@ export async function startLiveCall(
     emit: (e) => {
       if (e.t === "text") {
         if (e.who === "assistant") answering = true;
-        else heardUser = true;
+        else heardUser = asked = true;
       }
       return page.emit(e);
     },
@@ -288,7 +308,7 @@ export async function startLiveCall(
       if (!direct) return;
       if (x.status) {
         states.push(x.status);
-        answering = false;
+        answering = asked = false;
         if (!x.input_token_details || !x.output_token_details) unreported = true;
       }
       if (reported() >= Math.min(booked, LIVE_LIMITS.MAX_CALL_USD)) void control.close();

@@ -125,8 +125,8 @@ export const mintRealtimeSession = createServerFn({ method: "POST" })
       throw new Error("voice_disabled: Voice is temporarily unavailable.");
     }
 
-    // The old live voice is not offered to customers at all, whatever the setting says: testers and
-    // admins only, by the same rule as the new one (lib/live/live-access.server.ts).
+    // Testers and admins only, whatever the setting says. No page of the website asks for it: the
+    // Companion's call to it is compiled out (VITE_REALTIME_VOICE_ENABLED is not set).
     {
       const { requireLabAccess } = await import("@/lib/api/lab-gate.server");
       const request = getRequest();
