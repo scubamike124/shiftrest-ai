@@ -214,8 +214,8 @@ create table if not exists public.free_access_settings (
   ai_units integer not null default 30000 check (ai_units >= 0),
   -- How many windows may open in one day: from one network, and for everyone together. The second number times the cost
   -- of one free customer is the most the free access can cost in a day.
-  openings_per_network integer not null default 100 check (openings_per_network >= 0),
-  openings_per_day integer not null default 500 check (openings_per_day >= 0)
+  openings_per_network integer not null default 25 check (openings_per_network >= 0),
+  openings_per_day integer not null default 100 check (openings_per_day >= 0)
 );
 insert into public.free_access_settings (only_row) values (true) on conflict (only_row) do nothing;
 
@@ -390,6 +390,7 @@ begin
 
   -- Everyone who opens a window waits here for each other: the ceilings stay exact, and it takes milliseconds.
   perform pg_advisory_xact_lock(hashtextextended('free-access-openings', 0));
+  delete from public.free_access_openings o where o.day < current_date - 1;
   select * into numbers from public.free_access_settings;
   if coalesce(btrim(_network), '') <> '' then
     net := btrim(_network);
@@ -421,7 +422,6 @@ begin
   else
     insert into public.free_access_windows (user_id, started_at, ends_at)
     values (_user_id, now(), now() + interval '24 hours');
-    delete from public.free_access_openings o where o.day < current_date - 1;
     insert into public.free_access_openings as o (day, network, opened)
       select current_date, n.network, 1 from unnest(array['', net]) as n (network) where n.network is not null
       on conflict (day, network) do update set opened = o.opened + 1;

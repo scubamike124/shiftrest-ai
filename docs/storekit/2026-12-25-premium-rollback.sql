@@ -36,6 +36,8 @@ returns boolean language sql security definer set search_path = public as $$
     SELECT 1 FROM public.store_entitlements
     WHERE user_id = user_uuid
     AND environment = check_env
+    -- Only verified live App Store products affect production allowance.
+    -- A TestFlight sandbox snapshot must never raise the customer cap.
     AND check_env = 'live' AND store = 'app_store' AND product_id IS NOT NULL
     AND expires_at IS NOT NULL
     AND greatest(expires_at, coalesce(grace_expires_at, expires_at)) > now()

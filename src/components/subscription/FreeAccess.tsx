@@ -65,7 +65,7 @@ function Start({ onStarted, onLater }: { onStarted?: () => void; onLater: () => 
   return (
     <>
       <p className="mt-2 text-sm text-muted-foreground">{NOTE.nothingCharged}</p>
-      <p className="mt-2 text-sm text-muted-foreground">Afterwards: {NOTE.afterwards}</p>
+      <p className="mt-2 text-sm text-muted-foreground">{NOTE.afterwards}</p>
       {error && (
         <p role="alert" className="mt-3 text-sm">
           {error}

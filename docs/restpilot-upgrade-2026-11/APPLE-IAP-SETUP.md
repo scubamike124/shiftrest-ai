@@ -35,7 +35,7 @@ One row in the database; a change counts at once:
 
 ```sql
 select * from public.free_access_settings;
-update public.free_access_settings set ai_units = 30000, openings_per_network = 100, openings_per_day = 500;
+update public.free_access_settings set ai_units = 30000, openings_per_network = 25, openings_per_day = 100;
 ```
 
 The rule itself (who is premium, free or none) is one function, `public.app_access`.

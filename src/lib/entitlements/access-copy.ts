@@ -16,7 +16,7 @@ export const FREE_ACCESS_NOTE = {
   includes: `Try everything in Premium: ${FREE_ACCESS_INCLUDES}.`,
   nothingCharged:
     "No payment details, nothing to cancel, and nothing renews. You get it once, starting when you tap the button.",
-  afterwards: ALWAYS_FREE,
+  afterwards: `Afterwards, y${ALWAYS_FREE.slice(1)}`,
   start: "Start my 24 hours",
   later: "Not now",
 } as const;

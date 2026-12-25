@@ -133,7 +133,7 @@ describe("docs/storekit/2026-12-25-premium.sql", { skip: db.skip || false }, () 
     assert.equal(open(late, "2001:db8:1:3::1").state, "free");
     db.sql("update public.free_access_settings set openings_per_day = 0;");
     assert.equal(open(account(), null).reason, "paused");
-    db.sql("update public.free_access_settings set openings_per_network = 100, openings_per_day = 500;");
+    db.sql("update public.free_access_settings set openings_per_network = 25, openings_per_day = 100;");
     assert.equal(db.json("select count(*)::int as n from public.free_access_openings where network like '%db8%'")[0].n, 0, "no address is stored");
   });
 
