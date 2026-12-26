@@ -84,8 +84,13 @@ const reports = () => (kept ??= new LiveReports(localStorage, putReport));
 const SLOW_MS = 4000;
 /** What is prepared is used for ten minutes (live-client.ts). */
 const STAY_READY_MS = 9 * 60_000;
-/** The server is woken at most this often. */
-const WARM_MS = 60_000;
+/**
+ * On the live site a server that is not asked for more than about a minute is stopped, and the next start waits
+ * a second or more for a new one (measured 2026-12-26: still there after 30 s, gone after 90 s in two of three
+ * tries). So it is asked this often while the page is on the screen, and somebody has just used it.
+ */
+const WARM_MS = 45_000;
+const USED_MS = 5 * 60_000;
 
 export function useLiveVoice(handlers: LiveHandlers) {
   const h = useRef(handlers);
@@ -94,14 +99,15 @@ export function useLiveVoice(handlers: LiveHandlers) {
   const clientRef = useRef<LiveClient | null>(null);
   const nextRef = useRef<Talk | null>(null);
   const warmAt = useRef(0);
+  const usedAt = useRef(0);
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [mode, setMode] = useState<LiveMode>("tap");
   const [denied, setDenied] = useState(false);
   /** While connecting: what is said now is kept. */
   const [recording, setRecording] = useState(false);
   const [slow, setSlow] = useState(false);
-  /** The microphone is open, and no sound at all comes from it. */
-  const [silent, setSilent] = useState(false);
+  /** The microphone is open, and nothing shows that it works: not yet, or for long. */
+  const [silent, setSilent] = useState<false | "waiting" | "nothing">(false);
 
   /** One talk: its client, and what is measured of it. Made before the tap, so that the tap starts it at once. */
   const makeTalk = useCallback((): Talk | null => {
@@ -264,13 +270,23 @@ export function useLiveVoice(handlers: LiveHandlers) {
     nextRef.current?.client.dropSpare();
     nextRef.current = makeTalk();
     nextRef.current?.client.prepare();
+    usedAt.current = Date.now();
+    void (async () => {
+      if (await token.get()) void reports().flush(userId);
+    })().catch(() => undefined);
+    keepWarm.current();
+  };
+  /** One small request that only reads: it loads what a start needs, and books and costs nothing. */
+  const keepWarm = useRef(() => {});
+  keepWarm.current = () => {
+    const now = Date.now();
+    if (document.visibilityState !== "visible" || clientRef.current?.active) return;
+    if (getAIConsentState().status !== "granted") return;
+    if (now - warmAt.current < WARM_MS || now - usedAt.current > USED_MS) return;
+    warmAt.current = now;
     void (async () => {
       const t = await token.get();
-      if (!t) return;
-      void reports().flush(userId);
-      if (Date.now() - warmAt.current < WARM_MS) return;
-      warmAt.current = Date.now();
-      await fetch("/api/live", { headers: { Authorization: `Bearer ${t}` } });
+      if (t) await fetch("/api/live", { headers: { Authorization: `Bearer ${t}` } });
     })().catch(() => undefined); // the tap does without it
   };
 
@@ -306,8 +322,16 @@ export function useLiveVoice(handlers: LiveHandlers) {
     document.addEventListener("visibilitychange", again);
     window.addEventListener("online", again);
     const often = setInterval(again, STAY_READY_MS); // a page that stays open
+    const warm = setInterval(() => keepWarm.current(), WARM_MS + 500);
+    const used = () => {
+      usedAt.current = Date.now();
+      keepWarm.current();
+    };
+    document.addEventListener("pointerdown", used, { passive: true });
     return () => {
       clearInterval(often);
+      clearInterval(warm);
+      document.removeEventListener("pointerdown", used);
       data.subscription.unsubscribe();
       offConsent();
       document.removeEventListener("visibilitychange", again);

@@ -180,10 +180,15 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
-const NO_SOUND = "The microphone is starting. Speak now, or type your message.";
+/** The microphone is open, and nothing shows yet that it works: never "listening". */
+const NO_SOUND = {
+  waiting: "The microphone is starting. Speak now, or type your message.",
+  nothing:
+    "I haven't heard anything yet. Speak now, tap the mic to try again, or type your message.",
+};
 /** While the talk is being connected. "Listening" only when what is said is really kept. */
-function connectingLine(recording: boolean, slow: boolean, silent: boolean) {
-  if (silent) return NO_SOUND;
+function connectingLine(recording: boolean, slow: boolean, silent: false | "waiting" | "nothing") {
+  if (silent) return NO_SOUND[silent];
   if (recording)
     return slow
       ? "This is taking longer. Keep talking, I'll answer as soon as I'm connected."
@@ -487,11 +492,11 @@ export function LiveCompanion() {
     // A live call wins.
     if (live.status === "speaking") setOrbState("speaking");
     else if (live.status === "thinking" || live.status === "connecting") setOrbState("thinking");
-    else if (live.status === "listening") setOrbState("listening");
+    else if (micOn) setOrbState("listening");
     else if (voiceStatus === "speaking") setOrbState("speaking");
     else if (sending) setOrbState("thinking");
     else setOrbState("idle");
-  }, [sending, voiceStatus, live.status]);
+  }, [sending, voiceStatus, live.status, micOn]);
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
@@ -1766,7 +1771,7 @@ export function LiveCompanion() {
                   ? connectingLine(live.recording, live.slow, live.silent)
                   : live.status === "listening"
                     ? live.silent
-                      ? NO_SOUND
+                      ? NO_SOUND[live.silent]
                       : "Listening…"
                     : live.status === "thinking"
                       ? "Thinking…"
