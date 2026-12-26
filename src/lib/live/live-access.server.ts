@@ -10,14 +10,22 @@ export const LIVE_ENGINE: LiveEngine = "direct";
  */
 export const LIVE_VOICE_OPEN: boolean = true;
 
-/** The account a token names, not verified: good for reading ahead, never for an answer. */
-export function claimedUser(request: Request): string | null {
+/**
+ * The account a token names, not verified: good for reading ahead, never for an answer. `ahead`: it looks
+ * like a running token of our own sign-in; for any other nothing is read before the real check.
+ */
+export function claimedUser(request: Request): { userId: string; ahead: boolean } | null {
   try {
     const part = (request.headers.get("authorization") ?? "").split(".")[1];
-    const { sub } = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as {
+    const t = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as {
       sub?: unknown;
+      exp?: unknown;
+      iss?: unknown;
     };
-    return typeof sub === "string" && /^[0-9a-f-]{36}$/i.test(sub) ? sub : null;
+    if (typeof t.sub !== "string" || !/^[0-9a-f-]{36}$/i.test(t.sub)) return null;
+    const running = typeof t.exp === "number" && t.exp * 1000 > Date.now();
+    const ours = !!process.env.SUPABASE_URL && t.iss === `${process.env.SUPABASE_URL}/auth/v1`;
+    return { userId: t.sub, ahead: running && ours };
   } catch {
     return null;
   }

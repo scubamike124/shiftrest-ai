@@ -24,14 +24,15 @@ export const Route = createFileRoute("/api/live")({
       POST: async ({ request }) => {
         const { claimedUser, verifyUser, LIVE_ENGINE } =
           await import("@/lib/live/live-access.server");
-        const userId = claimedUser(request);
-        if (!userId) return Response.json({ error: "Unauthorized" }, { status: 401 });
+        const claimed = claimedUser(request);
+        if (!claimed) return Response.json({ error: "Unauthorized" }, { status: 401 });
+        const { userId, ahead } = claimed;
         const { startLiveCall } = await import("@/lib/live/start-call.server");
         const { keepAlive } = await import("@/lib/api/keep-alive.server");
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         // Checked while the call is being prepared; nothing is written or sent before it is known.
         const entered = verifyUser(request, userId, supabaseAdmin as never);
-        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE, entered });
+        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE, entered, ahead });
         // A page that goes away while the call is being connected must not leave it half begun.
         keepAlive(request, started);
         return started;

@@ -926,7 +926,7 @@ test("the live voice is on for everyone, and page and server ask the same rule",
   // The start is prepared while the rule is being asked; what is not allowed is refused in startLiveCall.
   assert.match(
     route,
-    /const entered = verifyUser\(request, userId,[^;]*;\s*const started = startLiveCall\(request, userId, \{ engine: LIVE_ENGINE, entered \}\);/,
+    /const entered = verifyUser\(request, userId,[^;]*;\s*const started = startLiveCall\(request, userId, \{ engine: LIVE_ENGINE, entered, ahead \}\);/,
   );
   const verify = (roles, real = USER) =>
     makeLoader(
@@ -951,12 +951,24 @@ test("the live voice is on for everyone, and page and server ask the same rule",
     401,
     "the token of this account",
   );
-  const { claimedUser } = makeLoader({}, { atob })("src/lib/live/live-access.server.ts");
+  const { claimedUser } = makeLoader(
+    {},
+    { atob, process: { env: { SUPABASE_URL: "https://x.test" } } },
+  )("src/lib/live/live-access.server.ts");
   const bearer = (t) => ({
     headers: new Headers(t === null ? {} : { authorization: `Bearer ${t}` }),
   });
   const token = (o) => `x.${Buffer.from(JSON.stringify(o)).toString("base64url")}.y`;
-  assert.equal(claimedUser(bearer(token({ sub: USER }))), USER);
+  const good = { sub: USER, exp: 9e9, iss: "https://x.test/auth/v1" };
+  const ahead = (o) => {
+    const c = claimedUser(bearer(token({ ...good, ...o })));
+    return c.userId === USER && c.ahead;
+  };
+  assert.deepEqual(
+    [ahead({}), ahead({ exp: 1 }), ahead({ exp: undefined }), ahead({ iss: "https://y.test" })],
+    [true, false, false, false],
+    "nothing is read ahead for an old token or somebody else's",
+  );
   for (const bad of [null, "x", "x.y.z", token({ sub: "a" }), token({})])
     assert.equal(claimedUser(bearer(bad)), null);
   assert.match(
@@ -1066,6 +1078,44 @@ test("words said while it connects are sent first, then the microphone itself", 
   h2.done();
   await t.flush();
   assert.deepEqual([t.pcs[0].sending, h2.released], [t.silent, 1]);
+});
+
+test("tap to talk: a short word is answered while the question is still being sent: the question arrives", async () => {
+  const h = holding();
+  h.spoken = true;
+  const r = rig({ more: { hold: h.hold } });
+  await r.open("tap");
+  await r.server({ t: "text", who: "user", d: "Hi." });
+  await r.server({ t: "text", who: "assistant", d: "Hello, how can I help?" });
+  assert.equal(r.client.status, "speaking");
+  assert.deepEqual([r.mics[0].live, r.pcs[0].sending, h.released], [false, "kept words", 0]);
+  await r.pass(3000);
+  h.done();
+  await r.flush();
+  assert.deepEqual([r.pcs[0].sending, h.released], [r.silent, 1]);
+  await r.server({ t: "text", who: "user", d: "How long should I nap?" });
+  await r.reply("Twenty minutes is enough.");
+  assert.deepEqual(
+    r.out.text.map(([who]) => who),
+    ["user", "assistant", "user", "assistant"],
+  );
+  assert.deepEqual(r.out.turns, ["Hi.", "How long should I nap?"]);
+  assert.equal(r.audio.muted, false, "the second answer is heard");
+  assert.ok(r.out.answers.at(-1).heardMs >= 1500);
+  assert.equal(r.client.status, "waiting");
+  await r.pass(13_000);
+  closedAll(r);
+});
+
+test("tap to talk: only a cough was kept: the microphone closes as when nobody has spoken", async () => {
+  const h = holding();
+  h.spoken = true;
+  const r = rig({ more: { hold: h.hold } });
+  await r.open("tap");
+  h.done();
+  await r.pass(10_100);
+  assert.equal(r.out.ends[0][0], "no_speech");
+  closedAll(r);
 });
 
 test("a connection that fails is made once more, with the same microphone and the same words", async () => {

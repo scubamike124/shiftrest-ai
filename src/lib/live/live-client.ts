@@ -600,7 +600,11 @@ export class LiveClient {
     this.set("listening");
     if (this.held?.spoke()) {
       this.d.onHeld?.(this.held.lagMs());
-      this.held.open(() => this.sendMic());
+      this.held.open(() => {
+        this.sendMic();
+        // A cough was kept, and no word: as when nobody has said anything.
+        if (this.status === "listening" && this.micOpen && !this.userText) this.waitForSpeech();
+      });
     } else {
       this.sendMic();
       this.waitForSpeech();
@@ -640,7 +644,8 @@ export class LiveClient {
     this.lastSoundAt = Date.now();
     this.oldIsOver();
     this.userTurn();
-    if (this.mode === "tap") this.closeMic();
+    // Words that are still being sent may be the question itself, after a "Hi" that is being answered.
+    if (this.mode === "tap") this.closeMic(true);
     this.clear("noSpeech");
     this.clear("keepOpen");
     this.set("speaking");

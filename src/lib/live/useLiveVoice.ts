@@ -227,6 +227,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
         headphones = watchHeadphones(navigator.mediaDevices, () => client.end("sound"));
         slowTimer = setTimeout(() => setSlow(true), SLOW_MS);
         void client.start(m, () => ({
+          after: callId || undefined, // the connection that has failed, if it is not the first one
           call: (callId = crypto.randomUUID()),
           messages,
           localTime: new Date().toISOString(),

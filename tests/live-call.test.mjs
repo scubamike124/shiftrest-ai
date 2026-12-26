@@ -748,7 +748,7 @@ test("the start does not queue: three answers of a slow database one after the o
 test("prepared at the same time, but nothing is written or sent for an account that is not let in", async () => {
   for (const [name, setup, status] of [
     ["the token is not real, or no tester's", { entered: Promise.resolve(false) }, 401],
-    ["the check fails", { entered: { catch: async (f) => f() } }, 503],
+    ["the check fails", { entered: { then: async (_ok, no) => no() } }, 503],
     ["no AI permission", { entered: Promise.resolve(true), consent: {} }, 403],
   ]) {
     const s = await startCall({ call: A, slow: 5, ...setup });
@@ -767,6 +767,54 @@ test("ended while the voice service was still answering: the call does not go on
   if (s.res.ok) assert.match(await s.res.text(), /"t":"end","reason":"elsewhere"/);
   assert.deepEqual([...admin.provider.values()], ["ended"]);
   assert.equal(admin.rows.filter((r) => r.status === "open").length, 0);
+});
+
+test("too many starts in a minute: refused, the running talk goes on, and the voice service is not asked", async () => {
+  let n = 1;
+  const admin = fakeDb({ slow: 5, hits: () => n });
+  const one = await startCall({ admin, call: A, hold: true });
+  assert.equal(one.res.status, 200);
+  n = 99;
+  const two = await startCall({ admin, call: B, hold: true });
+  assert.deepEqual([two.res.status, two.engine.length], [429, 0]);
+  assert.deepEqual([...admin.provider.values()], ["running"]);
+  assert.equal(admin.rows.find((r) => r.id === A).status, "open");
+  await one.res.body.cancel();
+  const alone = await startCall({ call: B, slow: 5, hits: () => 99 });
+  assert.deepEqual([alone.res.status, alone.engine.length], [429, 0]);
+  assert.equal(alone.admin.rows.filter((r) => r.status === "open").length, 0, "no row stays open");
+});
+
+test("the second connection of a talk wins, however late the first one books", async () => {
+  const admin = fakeDb({});
+  const second = await startCall({ admin, call: B, after: A, hold: true });
+  assert.equal(second.res.status, 200);
+  const late = await startCall({ admin, call: A, hold: true });
+  assert.deepEqual([late.res.status, late.engine.length], [409, 0]);
+  assert.equal(admin.rows.find((r) => r.id === B).status, "open");
+  await second.res.body.cancel();
+
+  // And when the first one has just booked: the second one ends it, although it is the newer row.
+  const both = fakeDb({ rows: [] });
+  const one = await startCall({ admin: both, call: A, hold: true });
+  both.rows[0].created_at = new Date(Date.now() + 5000).toISOString();
+  const two = await startCall({ admin: both, call: B, after: A, hold: true });
+  assert.deepEqual([one.res.status, two.res.status], [200, 200]);
+  assert.deepEqual([...both.provider.values()], ["ended", "running"]);
+  await two.res.body.cancel();
+});
+
+test("a token that does not look like ours: nothing is read before the real check", async () => {
+  let reads = 0;
+  const db = fakeDb({});
+  const admin = {
+    ...db,
+    from: (t) => (reads++, db.from(t)),
+    rpc: (...a) => (reads++, db.rpc(...a)),
+  };
+  const s = await startCall({ admin, call: A, ahead: false, entered: Promise.resolve(false) });
+  assert.equal(s.res.ok, false);
+  assert.equal(reads, 0);
 });
 
 test("a report that comes twice is kept once", async () => {
@@ -857,6 +905,15 @@ test("the page has its answer before the control connection is open; without con
   const bad = service(async () => ({ status: 500 }));
   assert.deepEqual(await events(await bad.start()), [], "it ends, and was never ready");
   assert.deepEqual(bad.asked, ["call", "control", "hangup"]);
+
+  const broken = service(async (ws) => {
+    ws.send = () => {
+      throw new Error("closed");
+    };
+    return { status: 101, webSocket: ws };
+  });
+  assert.deepEqual(await events(await broken.start()), []);
+  assert.deepEqual(broken.asked, ["call", "control", "hangup"]);
 
   const early = service(
     (ws) => new Promise((r) => (ready = () => r({ status: 101, webSocket: ws }))),
