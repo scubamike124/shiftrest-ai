@@ -3,9 +3,9 @@
 // audio element and clock are stand-ins, so this proves the logic, not an iPhone.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeLoader, read } from "./_ai-route-harness.mjs";
+import { makeLoader, read, USER } from "./_ai-route-harness.mjs";
 
-function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
+function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {} } = {}) {
   let now = 0;
   let id = 0;
   const jobs = new Map();
@@ -45,6 +45,9 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
     const t = {
       muted: false,
       live: true,
+      get readyState() {
+        return t.live ? "live" : "ended";
+      },
       stop: () => (t.live = false),
       addEventListener: (n, f) => (h[n] = f),
       fire: (n) => h[n]?.(),
@@ -104,6 +107,9 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
         closed: false,
         addEventListener: (n, f) => (h[n] = f),
         addTrack: (t) => ((pc.sending = t), { replaceTrack: async (x) => void (pc.sending = x) }),
+        addTransceiver: () => ({
+          sender: { replaceTrack: async (x) => void (pc.sending = x) },
+        }),
         createDataChannel: () => ({
           readyState: "open",
           send: (d) => {
@@ -151,6 +157,7 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
     onAnswer: (a) => out.answers.push({ ...a }),
     onCrisis: () => out.crisis++,
     onEnd: (end, line) => out.ends.push([end, line]),
+    ...more,
   });
   return {
     client,
@@ -784,20 +791,20 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
   );
   assert.match(hook, /onEnd:[\s\S]{0,200}silence\?\.release\(\);\s*microphoneReleased\(\);/);
   const body = hook.slice(
-    hook.indexOf("const body = JSON.stringify({"),
-    hook.indexOf("});", hook.indexOf("const body = JSON.stringify({")),
+    hook.indexOf("reports().add(user, {"),
+    hook.indexOf("});", hook.indexOf("reports().add(user, {")),
   );
   assert.deepEqual(
     [...body.matchAll(/^\s+(\w+)[,:]/gm)].map((m) => m[1]),
-    ["call", "page", "engine", "mode", "end", "idle", "connectMs", "turns"],
+    [
+      ...["call", "page", "engine", "mode", "end", "idle", "tries"],
+      ...["connectMs", "steps", "server", "heldMs", "turns"],
+    ],
   );
   // Its end is told in the same moment, however the call ended, and the server's answer is not needed for it.
-  assert.match(hook, /const callId = crypto\.randomUUID\(\);/);
+  assert.match(hook, /call: \(callId = crypto\.randomUUID\(\)\),/);
   assert.match(hook, /microphoneReleased\(\);\s*report\(end, idle\);/);
-  assert.match(
-    hook,
-    /const send = \(\) =>\s*fetch\("\/api\/live", \{\s*method: "PUT",\s*keepalive: true,/,
-  );
+  assert.match(hook, /await fetch\("\/api\/live", \{\s*method: "PUT",\s*keepalive: true,/);
   assert.match(
     read("src/routes/api/live.ts"),
     /await endReportedCall\([\s\S]*return saveCheckResult\(/,
@@ -810,7 +817,7 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
     page,
     /if \(!localPrefs\.actionSuggestionsEnabled \|\| hasCrisisCue\(said\)\) return;/,
   );
-  assert.match(page, /<audio ref=\{live\.audioRef\} playsInline/);
+  assert.match(page, /<audio ref=\{live\.audioElement\} playsInline/);
   // One voice, chosen by the owner; a remembered choice on the phone does not matter.
   for (const src of [page, hook, read("src/routes/api/live.ts")])
     assert.doesNotMatch(src, /Voice [AB]\b|testVoice|x-live-engine|"gateway"/);
@@ -819,7 +826,7 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
   assert.match(page, /if \(!crisis && live\.say\(text\)\) return;\s*live\.end\(\);/);
 });
 
-test("testers only: page, server function and both methods of the route ask the same server rule", async () => {
+test("testers only: page, server function and every method of the route ask the same server rule", async () => {
   const access = (role) =>
     makeLoader({
       "@/lib/api/lab-gate.server": { requireLabAccess: async () => (role ? null : {}) },
@@ -833,9 +840,47 @@ test("testers only: page, server function and both methods of the route ask the 
         /const userId = await tester\(request\);\s*if \(!userId\) return notFound\(\);/g,
       ) ?? []
     ).length,
-    2,
+    1,
   );
-  assert.match(route, /if \(!\(await mayUseLiveVoice\(request\)\)\) return null;/);
+  assert.match(
+    route,
+    /tester\(request\),\s*import\([^)]*\),\s*\]\);\s*if \(!userId\) return notFound\(\);/,
+  );
+  assert.match(route, /\(await verifyTester\(request, userId, [^)]*\)\) \? userId : null/);
+  // The start is prepared while the rule is being asked; what is not allowed is refused in startLiveCall.
+  assert.match(
+    route,
+    /const entered = verifyTester\(request, userId,[^;]*;\s*const started = startLiveCall\(request, userId, \{ engine: LIVE_ENGINE, entered \}\);/,
+  );
+  const verify = (roles, real = USER) =>
+    makeLoader({
+      "@/lib/api/auth.server": {
+        requireUser: async () => (real ? { userId: real } : { response: {} }),
+      },
+    })("src/lib/live/live-access.server.ts").verifyTester({}, USER, {
+      rpc: async (_n, { _role, _user_id }) => ({
+        data: _user_id === USER && roles.includes(_role),
+      }),
+    });
+  assert.deepEqual(
+    [
+      await verify(["tester"]),
+      await verify(["admin"]),
+      await verify([]),
+      await verify(["tester"], null),
+      await verify(["tester"], "somebody else"),
+    ],
+    [true, true, false, false, false],
+    "a token that names a tester is not enough: it has to be real, and of this account",
+  );
+  const { claimedUser } = makeLoader({}, { atob })("src/lib/live/live-access.server.ts");
+  const bearer = (t) => ({
+    headers: new Headers(t === null ? {} : { authorization: `Bearer ${t}` }),
+  });
+  const token = (o) => `x.${Buffer.from(JSON.stringify(o)).toString("base64url")}.y`;
+  assert.equal(claimedUser(bearer(token({ sub: USER }))), USER);
+  for (const bad of [null, "x", "x.y.z", token({ sub: "a" }), token({})])
+    assert.equal(claimedUser(bearer(bad)), null);
   assert.match(
     read("src/lib/live/live-access.functions.ts"),
     /requireSupabaseAuth[\s\S]*await mayUseLiveVoice\(request\)[\s\S]*return voiceReady\(/,
@@ -870,4 +915,212 @@ test("for everybody else the Companion is the page of before: no role, no questi
     "src/lib/voice/useCompanionMic.ts",
   ])
     assert.doesNotMatch(read(f), /audio-session/, f);
+});
+
+// ── a fast start ────────────────────────────────────────────────────────────
+
+/** Words kept on the device, as held-speech.ts does it with a real microphone. */
+const holding = () => {
+  const h = { made: 0, spoken: false, released: 0, opened: 0 };
+  h.hold = (_mic, onRecording) => {
+    h.made++;
+    onRecording();
+    return {
+      track: "kept words",
+      spoke: () => h.spoken,
+      lagMs: () => 900,
+      quietMs: () => 600,
+      open: (done) => (h.opened++, (h.done = done)),
+      release: () => h.released++,
+    };
+  };
+  return h;
+};
+
+test("prepared before the tap: no microphone, no server; then the tap asks the server at once", async () => {
+  const r = rig({ micAfter: 800, more: { micKnown: () => true } });
+  r.client.prepare();
+  await r.flush();
+  assert.deepEqual([r.log, r.pcs.length, r.client.active], [[], 1, false]);
+  void r.client.start("handsfree", {});
+  await r.flush();
+  assert.deepEqual(r.log, ["mic asked", "asked server"], "it does not wait for the microphone");
+  assert.equal(r.pcs.length, 1, "the prepared half is used");
+  await r.server({ t: "answer", sdp: "v=0" });
+  await r.server({ t: "ready" });
+  r.pcs[0].state("connected");
+  await r.flush();
+  assert.equal(r.client.status, "connecting", "never listening without a microphone");
+  await r.pass(800);
+  assert.equal(r.client.status, "listening");
+  assert.equal(r.pcs[0].sending, r.mics[0]);
+});
+
+test("an iPhone that has never been asked for the microphone: the server is asked only after the answer", async () => {
+  const r = rig({ micAfter: 3000, more: { micKnown: () => false } });
+  r.client.prepare();
+  void r.client.start("tap", {});
+  await r.pass(2900);
+  assert.deepEqual(r.log, ["mic asked"]);
+  await r.pass(200);
+  assert.deepEqual(r.log, ["mic asked", "asked server"]);
+});
+
+test("words said while it connects are sent first, then the microphone itself", async () => {
+  const h = holding();
+  const steps = [];
+  const r = rig({ more: { hold: h.hold, onStep: (s) => steps.push(s) } });
+  h.spoken = true;
+  await r.open("handsfree");
+  assert.deepEqual([r.pcs[0].sending, h.opened], ["kept words", 1]);
+  h.done();
+  await r.flush();
+  assert.deepEqual([r.pcs[0].sending, h.released], [r.mics[0], 1]);
+  assert.deepEqual(steps, ["mic", "recording", "sent", "head", "answer", "ready", "media", "live"]);
+
+  // "I have finished" while they are still being sent: they are sent to the end.
+  const h2 = holding();
+  h2.spoken = true;
+  const t = rig({ more: { hold: h2.hold } });
+  await t.open("tap");
+  await t.pass(1100);
+  await t.client.tap();
+  assert.deepEqual([t.mics[0].live, t.pcs[0].sending, h2.released], [false, "kept words", 0]);
+  h2.done();
+  await t.flush();
+  assert.deepEqual([t.pcs[0].sending, h2.released], [t.silent, 1]);
+});
+
+test("a connection that fails is made once more, with the same microphone and the same words", async () => {
+  for (const fail of [
+    (r) => r.pcs[0].state("failed"),
+    (r) => r.server({ t: "end", reason: "provider" }),
+    (r) => r.pass(15_100), // the server does not answer
+  ]) {
+    const h = holding();
+    h.spoken = true;
+    const again = [];
+    let id = 0;
+    const r = rig({ more: { hold: h.hold, retries: 1, onRetry: (e) => again.push(e) } });
+    void r.client.start("handsfree", () => ({ call: ++id }));
+    await r.flush();
+    await fail(r);
+    await r.flush();
+    assert.deepEqual([again.length, r.pcs.length, r.out.ends.length], [1, 2, 0]);
+    assert.deepEqual([r.mics.length, h.made, h.released, id], [1, 1, 0, 2]);
+    assert.equal(r.pcs[0].closed, true);
+    assert.equal(r.client.status, "connecting");
+    await r.server({ t: "answer", sdp: "v=0" });
+    await r.server({ t: "ready" });
+    r.pcs[1].state("connected");
+    await r.flush();
+    assert.deepEqual([r.client.status, r.pcs[1].sending], ["listening", "kept words"]);
+    r.client.end();
+    closedAll(r);
+  }
+});
+
+test("a second failure ends it: it says plainly that the words were not heard", async () => {
+  const h = holding();
+  h.spoken = true;
+  const r = rig({ more: { hold: h.hold, retries: 1 } });
+  void r.client.start("handsfree", {});
+  await r.flush();
+  await r.pass(30_000);
+  assert.equal(r.pcs.length, 2, "once more, not for ever");
+  assert.equal(r.out.ends[0][0], "connect");
+  assert.match(r.out.ends[0][1], /didn't hear you.*type your message/);
+  closedAll(r);
+  // What the server has decided is not asked again.
+  const no = rig({
+    answer: { status: 429, body: { code: "live_voice_minutes", error: "Used up." } },
+    more: { retries: 1 },
+  });
+  await no.client.start("handsfree", {});
+  assert.deepEqual([no.pcs.length, no.out.ends], [1, [["refused", "Used up."]]]);
+});
+
+test("connected sound that never comes is noticed within five seconds, not at the end of all patience", async () => {
+  const r = rig({ more: { retries: 1 } });
+  void r.client.start("handsfree", {});
+  await r.flush();
+  await r.server({ t: "answer", sdp: "v=0" });
+  await r.server({ t: "ready" });
+  await r.pass(5100);
+  assert.equal(r.pcs.length, 2);
+});
+
+test("impatient taps neither end nor restart the start; Cancel does, at once", async () => {
+  const r = rig({ more: { retries: 1 } });
+  void r.client.start("handsfree", {});
+  await r.flush();
+  for (let i = 0; i < 5; i++) {
+    await r.client.tap();
+    await r.pass(200);
+  }
+  assert.deepEqual([r.client.status, r.pcs.length, r.out.ends.length], ["connecting", 1, 0]);
+  await r.server({ t: "answer", sdp: "v=0" });
+  await r.server({ t: "ready" });
+  r.pcs[0].state("connected");
+  await r.flush();
+  await r.client.tap(); // meant for the wait that has just ended
+  assert.equal(r.client.status, "listening");
+  await r.pass(1100);
+  await r.client.tap();
+  assert.deepEqual(r.out.ends, [["user", null]]);
+
+  const c = rig({ more: { retries: 1 } });
+  void c.client.start("handsfree", {});
+  await c.flush();
+  c.client.end();
+  assert.deepEqual([c.out.ends, c.out.aborted, c.pcs.length], [[["user", null]], true, 1]);
+  closedAll(c);
+});
+
+test("twenty talks one after the other, each prepared: nothing is left over", async () => {
+  const h = holding();
+  const r = rig({ more: { hold: h.hold, retries: 1, micKnown: () => true } });
+  for (let i = 0; i < 20; i++) {
+    r.client.prepare();
+    await r.flush();
+    void r.client.start("handsfree", {});
+    await r.flush();
+    await r.server({ t: "answer", sdp: "v=0" });
+    await r.server({ t: "ready" });
+    r.pcs.at(-1).state("connected");
+    await r.flush();
+    assert.equal(r.client.status, "listening", `talk ${i + 1}`);
+    await r.server({ t: "text", who: "user", d: "Can I nap?" });
+    await r.reply();
+    await r.client.tap();
+    assert.equal(r.client.active, false);
+  }
+  assert.deepEqual([r.pcs.length, r.mics.length, h.released], [20, 20, 20]);
+  closedAll(r);
+});
+
+test("the microphone is on the screen in every moment, red only when it is on, with its own Cancel", () => {
+  const src = read("src/components/companion/LiveCompanion.tsx");
+  const button = src.slice(
+    src.indexOf("{localPrefs.voiceInputEnabled && (\n            <Button"),
+    src.indexOf("<Input\n            value={input}"),
+  );
+  assert.match(button, /onClick=\{\(\) => void handleMicTap\(\)\}\s*>/);
+  assert.match(button, />\s*(\{\/\*[^*]*\*\/\}\s*)?<Mic className="[^"]*" \/>\s*<\/Button>/);
+  assert.doesNotMatch(button, /Loader2|animate-spin/);
+  assert.match(button, /micOn &&\s*"bg-rose-500/);
+  assert.match(
+    src,
+    /const micOn = live\.status === "listening" \|\| \(connecting && live\.recording\);/,
+  );
+  assert.doesNotMatch(src, /Connecting…/);
+  const words = src.slice(
+    src.indexOf("function connectingLine"),
+    src.indexOf("/**\n * The Companion with a live"),
+  );
+  assert.match(words, /if \(recording\)\s*return slow[\s\S]*: "Listening, go ahead";/);
+  assert.match(
+    src,
+    /\{connecting && \(\s*<button[^>]*?onClick=\{\(\) => live\.end\(\)\}[\s\S]*?Cancel/,
+  );
 });

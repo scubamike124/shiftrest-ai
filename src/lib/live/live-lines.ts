@@ -19,7 +19,9 @@ export type LiveEnd =
   | "elsewhere"
   | "hidden";
 
-export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
+export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> = {
+  connect_unheard:
+    "I couldn't connect, so I didn't hear you. Tap the mic to say it again, or type your message.",
   no_speech: "I didn't hear anything. Tap the mic and try again.",
   minutes: "Your voice minutes are used up. You can keep typing.",
   budget: "The $1.00 for voice tests is used up. You can keep typing.",
