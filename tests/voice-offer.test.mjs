@@ -127,6 +127,15 @@ test("the Companion always shows the way to crisis help, whoever is signed in an
   assert.match(read("src/routes/safety.tsx"), /id="emergency"[\s\S]{0,900}988/);
 });
 
+test("a crisis only the server has recognised: the page stays at the help card, too", () => {
+  for (const f of ["src/routes/companion.tsx", "src/components/companion/LiveCompanion.tsx"])
+    assert.match(
+      read(f),
+      /get\("x-crisis-support"\) === "1"\) \{\s*followRef\.current = false;[^\n]*\s*setCrisisCard\(true\);\s*\}/,
+      f,
+    );
+});
+
 test("documents whose meaning changed carry one publishing date, set in one line, and are accepted in that version", () => {
   const { LEGAL_DOCS, LEGAL_REVISED, LEGAL_EFFECTIVE } = makeLoader()("src/lib/legal/meta.ts");
   const revised = LEGAL_DOCS.filter((d) => d.effective === LEGAL_REVISED).map((d) => d.slug);
