@@ -42,9 +42,9 @@ const ACTIVE: Row[] = [
   {
     name: "Lovable AI Gateway (Google Gemini)",
     purpose:
-      "AI text generation for the coach, briefings, plans, insights and shift-swap advice. Only after you allow AI features.",
+      "AI text generation for the coach, briefings, plans, insights and shift-swap advice; speech-to-text and text-to-speech. Only after you allow AI features.",
     shared:
-      "Your coach messages and the context added to them: shifts and schedule, sleep and fatigue estimates, preferences, preferred name, AI memories (if on), wearable summaries (if connected)",
+      "Your coach messages and the context added to them: shifts and schedule, sleep and fatigue estimates, preferences, preferred name, AI memories (if on), wearable summaries (if connected); for speech your voice recordings, the text read aloud to you and your voice settings",
     policy: "https://lovable.dev/privacy",
   },
   {
@@ -52,7 +52,7 @@ const ACTIVE: Row[] = [
     purpose:
       "Speech-to-text, text-to-speech, live voice conversations, and AI text generation when Google Gemini is not available. Only after you allow AI features.",
     shared:
-      "Your voice recordings, the text read aloud to you, your preferred name, your voice settings; in a live voice conversation, and when Google Gemini is not available, also your messages and the context added to them (as for Google Gemini)",
+      "Your voice recordings, the text read aloud to you, your preferred name, your voice settings; in a live voice conversation, and when Google Gemini is not available, also the same data as listed for Google Gemini",
     policy: "https://openai.com/policies/privacy-policy",
   },
   {

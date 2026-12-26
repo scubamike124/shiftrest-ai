@@ -4,7 +4,13 @@
  * happen in exactly one place (Bundle 1 — Smart AI Foundation).
  */
 
-import { DIRECT_CHAT_MODEL, DIRECT_USD, gatewayOrDirect } from "./direct.server";
+import {
+  askOpenAI,
+  DIRECT_CHAT_MODEL,
+  DIRECT_CHAT_TOKENS,
+  DIRECT_USD,
+  gatewayOrDirect,
+} from "./direct.server";
 import { PROVIDER_BUSY_MESSAGE, PROVIDER_UNAVAILABLE_MESSAGE } from "./refusal";
 
 const GATEWAY_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
@@ -74,14 +80,24 @@ async function gatewayFetch(body: Record<string, unknown>, userId?: string): Pro
       });
     if (userId) {
       // The same messages, so also the same safety rules, go to OpenAI when the gateway is down.
-      const { reasoning_effort: _hint, ...same } = body;
+      // It is told not to think first, and its limit has another name; the temperature stays out,
+      // because OpenAI refuses it for some models that can think.
+      const { reasoning_effort: _hint, max_tokens, temperature: _t, ...same } = body;
+      const limit = typeof max_tokens === "number" ? max_tokens : DIRECT_CHAT_TOKENS;
       const answer = await gatewayOrDirect(ask, {
         userId,
         service: "ai",
         model: DIRECT_CHAT_MODEL,
-        usd: DIRECT_USD.chat(JSON.stringify(body.messages).length, !!body.max_tokens),
-        path: "/chat/completions",
-        body: JSON.stringify({ ...same, model: DIRECT_CHAT_MODEL }),
+        usd: DIRECT_USD.chat(JSON.stringify(body.messages).length, limit),
+        direct: askOpenAI(
+          "/chat/completions",
+          JSON.stringify({
+            ...same,
+            model: DIRECT_CHAT_MODEL,
+            max_completion_tokens: limit,
+            reasoning_effort: "none",
+          }),
+        ),
         // A stream begins at once; a whole answer may take its time.
         gatewayMs: body.stream ? 12_000 : 45_000,
       });

@@ -61,12 +61,13 @@ export const Route = createFileRoute("/api/stt")({
         }
         const language = inbound.get("language");
 
-        const upstreamForm = new FormData();
-        upstreamForm.append("model", "openai/gpt-4o-mini-transcribe");
-        upstreamForm.append("file", file, "recording.wav");
-        if (typeof language === "string" && language) {
-          upstreamForm.append("language", language);
-        }
+        const formFor = (model: string) => {
+          const form = new FormData();
+          form.append("model", model);
+          form.append("file", file, "recording.wav");
+          if (typeof language === "string" && language) form.append("language", language);
+          return form;
+        };
 
         const { requireAIBudget, recordAIUsage, estimateSttTokens } =
           await import("@/lib/ai/log.server");
@@ -77,31 +78,52 @@ export const Route = createFileRoute("/api/stt")({
 
           const prepared = Date.now();
           let upstream: Response;
+          let model: string;
           try {
-            // OpenAI directly when the gateway is down (direct.server.ts).
-            const { gatewayOrDirect, DIRECT_USD } = await import("@/lib/ai/direct.server");
-            const form = new FormData();
-            for (const [k, v] of upstreamForm)
-              form.append(k, k === "model" ? "gpt-4o-mini-transcribe" : v);
-            const answer = await gatewayOrDirect(
-              (signal) =>
-                fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
+            const { refused, withSpeechModel } = await import("@/lib/ai/speech-models.server");
+            const {
+              askOpenAI,
+              audioBytesPerSecond,
+              DIRECT_STT_MODEL,
+              DIRECT_USD,
+              gatewayOrDirect,
+            } = await import("@/lib/ai/direct.server");
+            let asked = "";
+            let next = false;
+            const direct = new FormData();
+            direct.append("model", DIRECT_STT_MODEL);
+            direct.append("file", file, "recording.wav");
+            if (typeof language === "string" && language) direct.append("languages[]", language);
+            // The check page asks for the model that takes over, and for nothing in its place.
+            const onlyNext = inbound.get("next") === "1";
+            const askGateway = async (signal?: AbortSignal) => {
+              const r = await withSpeechModel("listen", onlyNext, async (m, isNext) => ({
+                next: isNext,
+                res: await fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
                   method: "POST",
                   headers: { Authorization: `Bearer ${apiKey}` },
-                  body: upstreamForm,
+                  body: formFor(m),
                   signal,
                 }),
-              {
-                userId: authed.userId,
-                service: "stt",
-                model: "gpt-4o-mini-transcribe",
-                usd: DIRECT_USD.transcription(file.size),
-                path: "/audio/transcriptions",
-                body: form,
-                gatewayMs: 12_000,
-              },
-            );
+              }));
+              asked = r.model;
+              next = r.next;
+              return r.res;
+            };
+            // OpenAI directly when the gateway is down (direct.server.ts).
+            const answer = onlyNext
+              ? { res: await askGateway(), direct: false }
+              : await gatewayOrDirect(askGateway, {
+                  userId: authed.userId,
+                  service: "stt",
+                  model: DIRECT_STT_MODEL,
+                  usd: DIRECT_USD.transcription(file.size, await audioBytesPerSecond(file)),
+                  direct: askOpenAI("/audio/transcriptions", direct),
+                  alsoDown: (status) => next && refused(status),
+                  gatewayMs: 12_000,
+                });
             upstream = answer.res;
+            model = answer.direct ? `openai/${DIRECT_STT_MODEL}` : asked;
           } catch (e) {
             // The provider could not be reached: a retryable 503 with a provider
             // code instead of an unhandled error. Nothing is debited.
@@ -185,7 +207,7 @@ export const Route = createFileRoute("/api/stt")({
                 authed.userId,
                 {
                   intent: "stt",
-                  model: "openai/gpt-4o-mini-transcribe",
+                  model,
                   promptTokens: Math.max(inTok, hold.units - outTok),
                   completionTokens: outTok,
                   startedAt: started,

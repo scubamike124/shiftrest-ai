@@ -263,19 +263,20 @@ export const Route = createFileRoute("/legal/privacy")({
           shifts and schedule, sleep and fatigue estimates, preferences,
           preferred name, AI memories (only if you turned AI memory on), and
           summaries from a wearable you connected earlier (Fitbit or Oura). Used to write
-          coach replies, briefings, plans, insights and shift-swap advice.
+          coach replies, briefings, plans, insights and shift-swap advice. For
+          speech-to-text and spoken replies and briefings it also receives your
+          voice recordings, the text read aloud to you and your voice settings.
         </li>
         <li>
           <strong>OpenAI</strong> (directly, and through the Lovable AI
           Gateway): your voice recordings, the text read aloud to you, your
           preferred name and your voice settings. In a live voice conversation
-          your voice goes from your device directly to OpenAI, and OpenAI also
-          receives your latest messages and the context named above for Google
-          Gemini. RestPilot does not keep a recording. When Google Gemini is
-          not available, OpenAI receives your coach messages and that context
-          and writes the reply instead. Used for speech-to-text, spoken replies
-          and briefings, live voice conversations, and as a stand-in for Google
-          Gemini.
+          your voice goes from your device directly to OpenAI; RestPilot does
+          not keep a recording. In such a conversation, and when Google Gemini
+          is not available, OpenAI also receives the same data as listed above
+          for Google Gemini. Used for speech-to-text,
+          spoken replies and briefings, live voice conversations, and as a
+          stand-in for Google Gemini.
         </li>
         <li>
           <strong>ElevenLabs:</strong> the text of companion replies being read
@@ -288,8 +289,8 @@ export const Route = createFileRoute("/legal/privacy")({
         an overdose, RestPilot shows crisis support on your device and does not
         send that message to an AI provider, whether or not you have allowed AI
         features. Voice is different: when you use speech-to-text or a live
-        voice conversation, your audio is sent to the voice provider (OpenAI)
-        when you speak or record, before any check of the words can run.
+        voice conversation, your audio is sent to the voice provider (OpenAI or
+        Google) when you speak or record, before any check of the words can run.
       </p>
       <p>
         We ask for this permission once, before your first use of an AI

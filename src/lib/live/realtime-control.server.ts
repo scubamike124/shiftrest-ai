@@ -9,6 +9,12 @@ import type { LiveControl } from "./live-call.server";
 export const REALTIME_MODEL = "gpt-realtime-2.1-mini";
 /** The same words as in the chat (reply-guard.ts). */
 const CUT_LINE = "I had to stop there. Ask me to go on.";
+/**
+ * OpenAI switches gpt-4o-mini-transcribe off on 26 February 2027; its successor in a session that
+ * finds the pauses itself is gpt-transcribe (gpt-live-transcribe cannot do that).
+ */
+const TRANSCRIBE = { now: "gpt-4o-mini-transcribe", next: "gpt-transcribe" };
+const transcriber = () => (Date.now() < Date.UTC(2027, 1, 25) ? TRANSCRIBE.now : TRANSCRIBE.next);
 const API = `${process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}/realtime`;
 
 export class RealtimeStartError extends Error {
@@ -29,7 +35,7 @@ type Socket = {
 };
 
 /** On Cloudflare a WebSocket is opened with fetch; elsewhere (preview, tests) with `ws`. */
-async function openSocket(url: string, headers: Record<string, string>): Promise<Socket> {
+export async function openSocket(url: string, headers: Record<string, string>): Promise<Socket> {
   if ("WebSocketPair" in globalThis) {
     const res = (await fetch(url, {
       headers: { ...headers, Upgrade: "websocket" },
@@ -150,7 +156,7 @@ export async function connectRealtime(opts: {
     audio: {
       input: {
         noise_reduction: { type: "near_field" },
-        transcription: { model: "gpt-4o-mini-transcribe" },
+        transcription: { model: transcriber() },
         turn_detection: {
           type: "semantic_vad",
           // Answers after at most 2 s of silence ("auto" waits up to 4).
