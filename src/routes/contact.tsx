@@ -8,7 +8,7 @@ export const Route = createFileRoute("/contact")({
       {
         name: "description",
         content:
-          "Get in touch with the RestPilot AI team. We usually respond within one business day.",
+          "Get in touch with the RestPilot AI team. We answer by email.",
       },
       { property: "og:title", content: "Contact — RestPilot AI" },
       { property: "og:type", content: "website" },
@@ -58,8 +58,7 @@ function ContactPage() {
     <main className="mx-auto max-w-xl px-6 py-16 text-foreground">
       <h1 className="text-3xl font-semibold tracking-tight">Contact us</h1>
       <p className="mt-3 text-muted-foreground">
-        Questions, feedback, or billing help? Send us a note — we usually reply within one
-        business day.
+        Questions, feedback, or billing help? Send us a note — we answer by email.
       </p>
 
       {state === "sent" ? (

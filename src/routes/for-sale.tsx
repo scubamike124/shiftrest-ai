@@ -94,7 +94,7 @@ const stack = [
   { icon: Globe, label: "Lovable hosting" },
   { icon: Shield, label: "Supabase (auth + database)" },
   { icon: Sparkles, label: "AI gateway + OpenAI" },
-  { icon: Volume2, label: "TTS (ElevenLabs)" },
+  { icon: Volume2, label: "Text to speech (AI gateway, ElevenLabs optional)" },
   { icon: CreditCard, label: "Stripe (buyer-owned account)" },
 ];
 
