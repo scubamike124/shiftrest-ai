@@ -1184,7 +1184,9 @@ export function LiveCompanion() {
   useEffect(() => {
     if (resend === null) return;
     setResend(null);
+    const draft = input;
     void handleSend(undefined, resend);
+    setInput(draft); // sending empties the message box; the next message may be half written
   }, [resend]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Render ─────────────────────────────────────────────────────
