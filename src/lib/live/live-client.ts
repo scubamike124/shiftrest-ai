@@ -86,6 +86,8 @@ const AGAIN_TIMEOUT_MS = 12_000;
 const MEDIA_TIMEOUT_MS = 5000;
 /** A connection that was prepared before the tap is used for this long. */
 const SPARE_MS = 10 * 60_000;
+/** Somebody who is still speaking when an answer begins is listened to for this long. */
+const REST_MS = 10_000;
 /** A second tap this soon after the beginning is an accident. */
 const ACCIDENT_MS = 1000;
 /** Tap mode: nothing was said for this long after the call was ready. */
@@ -411,7 +413,7 @@ export class LiveClient {
     if (this.status === "connecting") return;
     if (this.status === "listening" && Date.now() - this.liveAt < ACCIDENT_MS) return;
     if (this.mode === "handsfree") return this.finish("user");
-    if (this.micOpen) {
+    if (this.micOpen && this.status !== "speaking") {
       // "I have finished": the silence that follows lets the model answer. What is still kept is sent first.
       this.closeMic(true);
       if (this.status === "listening") this.set("thinking");
@@ -420,6 +422,7 @@ export class LiveClient {
     if (this.closing) return;
     // Talk again, or talk over the answer: it falls silent at once. Only the old answer: the
     // sound is back before the next one, so that its first words are heard.
+    this.closeMic();
     const epoch = this.epoch;
     this.clear("keepOpen");
     this.oldTextUntil = Date.now() + OLD_TEXT_MS;
@@ -644,8 +647,7 @@ export class LiveClient {
     this.lastSoundAt = Date.now();
     this.oldIsOver();
     this.userTurn();
-    // Words that are still being sent may be the question itself, after a "Hi" that is being answered.
-    if (this.mode === "tap") this.closeMic(true);
+    if (this.mode === "tap") this.closeMicAfterWords();
     this.clear("noSpeech");
     this.clear("keepOpen");
     this.set("speaking");
@@ -790,6 +792,23 @@ export class LiveClient {
       ?.replaceTrack(this.outgoing())
       .catch(() => undefined)
       .then(() => held?.release());
+  }
+
+  /**
+   * Tap to talk, and an answer has begun. What is still being sent may be the question itself, after a "Hi"
+   * that is being answered now: then the microphone closes when the user has finished.
+   */
+  private closeMicAfterWords() {
+    const { mic, held } = this;
+    if (!mic || !held || held.lagMs() === 0) return this.closeMic();
+    held.open(() => {
+      this.sendMic();
+      this.closeMic();
+      if (this.status === "listening") this.set("thinking");
+    });
+    this.after(REST_MS, () => {
+      if (this.mic === mic && this.held === held) this.closeMic(true); // a noise that does not end
+    });
   }
 
   /** Stops the microphone itself (the recording indicator goes off) and sends silence instead. */
