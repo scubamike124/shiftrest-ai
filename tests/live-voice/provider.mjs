@@ -62,6 +62,7 @@ const page = () => {
       ctx.createMediaStreamSource(new MediaStream([e.track])).connect(an);
       const d = new Float32Array(an.fftSize);
       let voiced = 0,
+        words = 0, // all that was said in this call, in ms
         quietAt = 0,
         busy = false;
       const t = setInterval(() => {
@@ -72,6 +73,7 @@ const page = () => {
         const now = performance.now();
         if (Math.sqrt(s / d.length) > 0.01) {
           voiced += 20;
+          words += 20;
           quietAt = now;
         } else if (voiced > 300 && !busy && !playing && now - quietAt > 500) {
           voiced = 0;
@@ -79,7 +81,7 @@ const page = () => {
           setTimeout(
             async () => {
               const o = window.behave ?? opts;
-              window.event(id, "heard");
+              window.event(id, "heard", { words });
               if (o.mute) return void (busy = false);
               tell("response.created");
               speak(o, "answer");
@@ -92,11 +94,8 @@ const page = () => {
     };
     await pc.setRemoteDescription({ type: "offer", sdp });
     await pc.setLocalDescription(await pc.createAnswer());
-    await new Promise((r) =>
-      pc.iceGatheringState === "complete"
-        ? r()
-        : (pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r()),
-    );
+    // Its own addresses are there at once; "complete" can take seconds when nobody connects any more.
+    await new Promise((r) => setTimeout(r, 50));
     return pc.localDescription.sdp;
   };
   window.hang = (id) => {
@@ -119,11 +118,16 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
     reply: "Try a short nap now, then dim the lights.",
     typedReply: "Two hours before bed is early enough for it.",
     opts: { thinkMs, answerMs },
+    /** How long the service takes to accept a call, and to open its control connection. */
+    callMs: 0,
+    socketMs: 0,
+    /** The next calls are accepted, and their sound is never connected. */
+    dead: 0,
   };
   const send = (id, e) =>
     socks.get(id)?.ws.send(JSON.stringify({ event_id: `e${log.length}${Math.random()}`, ...e }));
   await p.exposeFunction("event", async (id, what, item) => {
-    log.push({ id, what, at: Date.now() });
+    log.push({ id, what, at: Date.now(), ...(what === "heard" && item) });
     if (what === "typed") {
       log.push({ what: "text", text: item.content[0].text });
       send(id, { type: "conversation.item.added", item });
@@ -194,16 +198,21 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
           /name="sdp"\r\n\r\n([\s\S]*?)\r\n--/.exec(Buffer.concat(parts).toString())[1].trimEnd() +
           "\r\n";
         const id = `rtc_${++n}`;
-        const answer = await p.evaluate(
-          ([i, s, o]) => window.answer(i, s, o),
-          [id, sdp, state.opts],
-        );
+        await new Promise((ok) => setTimeout(ok, state.callMs));
+        const answer = await p
+          .evaluate(([i, s, o]) => window.answer(i, s, o), [id, sdp, state.opts])
+          .catch(() => null); // the test has closed the browser
+        if (answer === null) return void r.destroy();
         return void r
           .writeHead(201, {
             location: `/v1/realtime/calls/${id}`,
             "content-type": "application/sdp",
           })
-          .end(answer);
+          .end(
+            state.dead > 0 && state.dead--
+              ? answer.replace(/^a=candidate.*\r\n/gm, "").replace(/ice-pwd:./, "ice-pwd:x")
+              : answer,
+          );
       }
       const hang = /\/v1\/realtime\/calls\/(rtc_\d+)\/hangup/.exec(u.pathname);
       if (hang) {
@@ -224,7 +233,8 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
         `HTTP/1.1 ${state.refuse.gateway} No\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"error":{"code":"model_not_enabled","message":"Live is not enabled for this workspace."}}`,
       );
     }
-    wss.handleUpgrade(q, s, h, (ws) => {
+    setTimeout(() => wss.handleUpgrade(q, s, h, connected), state.socketMs);
+    const connected = (ws) => {
       if (u.pathname === "/v1/realtime")
         return void socks.set(u.searchParams.get("call_id"), { ws, kind: "realtime" });
       const id = `live_${++n}`;
@@ -250,7 +260,7 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
           ws.close();
         }
       });
-    });
+    };
   });
   await new Promise((r) => server.listen(port, "127.0.0.1", r));
   return {
