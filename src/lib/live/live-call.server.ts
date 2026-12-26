@@ -20,7 +20,8 @@ export type LiveTurn = { role: "user" | "assistant"; content: string };
 export type LiveControl = {
   created: { session: { id: string }; transport: { sdp: string } };
   send(event: Record<string, unknown>): Promise<void>;
-  close(): Promise<void>;
+  /** False when it is not certain that the call is over (the direct engine knows it). */
+  close(): Promise<boolean | void>;
 } & AsyncIterable<unknown>;
 
 export type LiveEndReason =
@@ -116,7 +117,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
 
   const elapsed = () => (startedAt === null ? 0 : (now() - startedAt) / 1000);
   /** The call at the provider is ended in any case, also when only its control connection has. */
-  let closed: Promise<void> | null = null;
+  let closed: Promise<unknown> | null = null;
   const close = () => (closed ??= control.close().catch(() => undefined));
   const end = (why: LiveEndReason) => {
     if (reason !== null) return;

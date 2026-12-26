@@ -204,17 +204,17 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
     await c.close();
   });
   await scene("no sound", async () => {
-    const { p, c } = await open({ handsFree: true });
+    const { p, c } = await open();
     await slow(100);
     await watch(p, 250);
     await p.waitForTimeout(1500);
     await p.evaluate(() => (window.probe.dead = true));
     await mic(p, "Start voice conversation");
-    await p.getByText("No sound from the microphone yet").waitFor({ timeout: 4000 });
+    await p.getByText("The microphone is starting").waitFor({ timeout: 4000 });
     const early = await p.evaluate(() => window.probe.recordingAt);
-    await p.getByText("No sound is coming from your microphone").waitFor({ timeout: 12_000 });
+    await p.getByText("I didn't hear anything").waitFor({ timeout: 14_000 });
     expect(
-      "a microphone that gives only zeros: never red, opened once more, then said plainly",
+      "a microphone that gives only zeros: never red, opened once more, not called broken, closed after ten seconds",
       early === null &&
         (await p.evaluate(
           () =>
@@ -225,6 +225,7 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
       `${await p.evaluate(() => Math.round(performance.now() - window.probe.tapAt))} ms`,
     );
     await p.evaluate(() => (window.probe.dead = false));
+    await p.locator("#hands-free-toggle").tap();
     expect("and the next talk works", (await series(p, 1, 200)).length === 1, "");
     await c.close();
   });

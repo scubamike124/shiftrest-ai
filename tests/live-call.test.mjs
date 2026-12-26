@@ -398,7 +398,7 @@ test("a server that still runs notices that its call was ended, and does not wri
   assert.equal((await c.result).reason, "elsewhere", "Voice B cannot be ended from outside");
 });
 
-test("stopped while it was still connecting, or ended by the page before that: no minute and no money is lost", async () => {
+test("stopped while it was still connecting, or ended by the page before that: no minute is lost, a small sum is counted", async () => {
   const left = (over) => ({
     ...block(0, 60, 0.12),
     id: A,
@@ -413,7 +413,7 @@ test("stopped while it was still connecting, or ended by the page before that: n
   });
   const s = await startCall({ rows: [left()], call: B, hold: true });
   assert.equal(s.res.status, 200);
-  assert.deepEqual([s.admin.rows[0].latency_ms, facts(s.admin.rows[0]).usd], [0, 0]);
+  assert.deepEqual([s.admin.rows[0].latency_ms, facts(s.admin.rows[0]).usd], [0, 0.03]);
   await s.res.body.cancel();
 
   const admin = fakeDb({});
@@ -425,7 +425,7 @@ test("stopped while it was still connecting, or ended by the page before that: n
   const other = { ...left({ until: Date.now() - 1 }), user_id: "somebody else" };
   const full = [check(0.8), other];
   assert.equal((await startCall({ rows: full, only: "ready" })).ready, true);
-  assert.equal(facts(other).usd, 0, "what a lost call had booked is free again");
+  assert.equal(facts(other).usd, 0.03, "what a lost call had booked is free again");
 });
 
 test("a call left open by the version before: its minutes come back, its booked cost stays counted", async () => {
@@ -521,52 +521,60 @@ test("a started call carries the present safety rules and context, and no earlie
 });
 
 test("the start does not queue: five steps one after the other, not a dozen", async () => {
-  const slow = 200;
-  for (const [name, setup, most] of [
-    ["as usual", {}, 5.9],
-    [
-      "a talk before it was never closed",
-      {
-        rows: [
-          {
-            ...block(0, 60, 0.12),
-            id: A,
-            status: "open",
-            error: JSON.stringify({
-              v: 2,
-              engine: "direct",
-              usd: 0.12,
-              until: Date.now() + 100_000,
-            }),
-          },
-        ],
-      },
-      8.9,
-    ],
-  ]) {
-    const began = Date.now();
-    const s = await startCall({
-      slow,
-      engineMs: slow,
+  // No clock: everything that has been asked is answered together, and the rounds are counted.
+  const count = async (setup) => {
+    let asked = [];
+    let rounds = 0;
+    const gate = () => new Promise((r) => asked.push(r));
+    const admin = fakeDb({ gate, ...setup });
+    let done = null;
+    void startCall({
+      admin,
       call: B,
       hold: true,
-      entered: new Promise((r) => setTimeout(() => r(true), slow)),
-      ...setup,
-    });
-    const steps = (Date.now() - began) / slow;
-    assert.equal(s.res.status, 200, name);
-    assert.ok(steps < most, `${name}: ${steps.toFixed(1)} answers of ${slow} ms`);
-    const line = JSON.parse(new TextDecoder().decode((await s.res.body.getReader().read()).value));
-    assert.equal(line.t, "answer");
-    assert.deepEqual(Object.keys(line.ms).sort(), [
-      "answer",
-      "booked",
-      "consent",
-      "prompt",
-      "user",
-      "voice",
-    ]);
-  }
+      entered: gate().then(() => true),
+    }).then((s) => (done = s));
+    while (!done) {
+      // Until nothing new is asked: a sum that is being worked out may take a moment.
+      for (let seen = -1; !done && (seen !== asked.length || !seen); ) {
+        seen = asked.length;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (done) break;
+      rounds++;
+      const all = asked;
+      asked = [];
+      for (const answer of all) answer();
+    }
+    // What goes on in the background is let go too.
+    const rest = setInterval(() => asked.splice(0).forEach((r) => r()), 1);
+    const end = async (body) => {
+      await body.cancel();
+      await new Promise((r) => setTimeout(r, 100)); // its last answers
+      clearInterval(rest);
+    };
+    return { s: done, rounds, end };
+  };
+  // Who it is (and everything that is only read), the booking, a look at it, the voice service, its name saved.
+  const usual = await count({});
+  assert.deepEqual([usual.s.res.status, usual.rounds], [200, 5]);
+  const reader = usual.s.res.body.getReader();
+  const first = JSON.parse(new TextDecoder().decode((await reader.read()).value));
+  assert.equal(first.t, "answer");
+  assert.deepEqual(Object.keys(first.ms).sort(), [
+    ...["answer", "booked", "consent", "prompt", "user", "voice"],
+  ]);
+  await usual.end(reader);
+  const open = {
+    ...block(0, 60, 0.12),
+    id: A,
+    status: "open",
+    error: JSON.stringify({ v: 2, engine: "direct", usd: 0.12, until: Date.now() + 100_000 }),
+  };
+  const before = await count({ rows: [open] });
+  assert.equal(before.s.res.status, 200);
+  assert.ok(before.rounds <= 8, `${before.rounds}, with a talk that was never closed`);
+  await before.end(before.s.res.body);
 });
 
 test("prepared at the same time, but nothing is written or sent for an account that is not let in", async () => {
@@ -668,7 +676,15 @@ test("a report that comes twice is kept once", async () => {
 });
 
 test("the page has its answer before the control connection is open; without control the call is hung up", async () => {
-  const service = (open, { hangups = [], make = async () => {} } = {}) => {
+  const service = (
+    open,
+    {
+      hangups = [],
+      make = async () => {},
+      body = async () => "v=0 answer",
+      location = "/v1/realtime/calls/rtc_1",
+    } = {},
+  ) => {
     const asked = [];
     const on = {};
     const ws = {
@@ -703,8 +719,8 @@ test("the page has its answer before the control connection is open; without con
           return {
             ok: true,
             status: 201,
-            text: async () => "v=0 answer",
-            headers: new Headers({ location: "/v1/realtime/calls/rtc_1" }),
+            text: body,
+            headers: new Headers(location ? { location } : {}),
           };
         },
       },
@@ -805,6 +821,35 @@ test("the page has its answer before the control connection is open; without con
   await assert.rejects(waiting, (e) => e.code === "cancelled");
   await assert.rejects(never.start(gone.signal), (e) => e.code === "cancelled");
   assert.deepEqual(never.asked, ["call"], "nothing is asked after the cancel");
+
+  // The service has made the call and named it, and its answer is lost on the way.
+  const lostBody = async () => {
+    throw new Error("terminated");
+  };
+  const failure = async (o, signal) => {
+    const x = service(at, o);
+    const e = await x.start(signal).then(
+      () => assert.fail(),
+      (e) => e,
+    );
+    return [e.code, e.ran, x.asked];
+  };
+  const hung = ["call", "hangup"];
+  assert.deepEqual(await failure({ body: lostBody }), ["answer_lost", "ended", hung]);
+  assert.deepEqual(await failure({ body: async () => "" }), ["answer_lost", "ended", hung]);
+  const before = new AbortController();
+  assert.deepEqual(
+    await failure({ make: async () => before.abort(), body: lostBody }, before.signal),
+    ["cancelled", "ended", hung],
+  );
+  assert.deepEqual(await failure({ body: lostBody, hangups: [0, 0, 0] }), [
+    ...["answer_lost", "unknown"],
+    [...hung, "hangup", "hangup"],
+  ]);
+  // It names no call, or nothing comes back: nobody knows what there is.
+  assert.deepEqual(await failure({ location: null }), ["no_call_id", "unknown", ["call"]]);
+  assert.deepEqual(await failure({ location: "/calls/x" }), ["no_call_id", "unknown", ["call"]]);
+  assert.deepEqual(await failure({ make: lostBody }), ["network_error", "unknown", ["call"]]);
 });
 
 const MEMORIES = [
@@ -867,6 +912,44 @@ test("the page has no answer before the row knows the call: when that cannot be 
   assert.doesNotMatch(await s.res.text(), /v=0/);
   assert.deepEqual([...admin.provider.values()], ["ended"]);
   assert.equal(admin.rows.filter((r) => r.status === "open").length, 0);
+});
+
+test("nothing is counted only when the service has certainly made no call", async () => {
+  const fail = (code, ran, httpStatus = null) =>
+    Object.assign(new Error(), { code, ran, httpStatus });
+  for (const [name, refuse, usd] of [
+    ["refused", fail("insufficient_quota", "no", 429), 0],
+    ["made and hung up", fail("answer_lost", "ended"), 0.03],
+    ["cancelled, made and hung up", fail("cancelled", "ended"), 0.03],
+    ["cancelled, and nobody knows", fail("cancelled", "unknown"), 0.12],
+    ["no answer", fail("network_error", "unknown"), 0.12],
+    ["a call without a name", fail("no_call_id", "unknown", 201), 0.12],
+  ]) {
+    const s = await startCall({ call: A, refuse });
+    assert.equal(s.res.status, 502, name);
+    assert.equal(facts(s.admin.rows[0]).usd, usd, name);
+    assert.deepEqual([s.admin.rows[0].status, s.admin.rows[0].latency_ms], ["ok", 0], name);
+  }
+  // The page has closed the row in the meantime, with a guess: it is corrected when it was too low.
+  const admin = fakeDb({ slow: 5 });
+  let go;
+  const starting = startCall({
+    admin,
+    call: A,
+    until: new Promise((r) => (go = r)),
+    refuse: fail("network_error", "unknown"),
+  });
+  while (!admin.provider?.asked) await new Promise((r) => setTimeout(r, 1));
+  await startCall({ admin, report: { call: A, engine: "direct", idle: true } });
+  assert.equal(facts(admin.rows[0]).usd, 0.03);
+  go();
+  await starting;
+  assert.equal(facts(admin.rows[0]).usd, 0.12);
+  // Its name could not be saved: hung up, and counted.
+  const unsaved = fakeDb({ saves: (c) => !/"pid"/.test(c.error ?? "") });
+  await startCall({ admin: unsaved, call: A, hold: true });
+  while (unsaved.rows[0].status === "open") await new Promise((r) => setTimeout(r, 5));
+  assert.ok(facts(unsaved.rows[0]).usd > 0);
 });
 
 test("the page goes away before the voice service is asked, or while it answers: no call stays", async () => {

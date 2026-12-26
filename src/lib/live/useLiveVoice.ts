@@ -161,6 +161,16 @@ export function useLiveVoice(handlers: LiveHandlers) {
           return null;
         }
       },
+      listens: () => getSharedAudioContext()?.state === "running",
+      wake: async () => {
+        const ctx = getSharedAudioContext();
+        if (!ctx) return false;
+        await Promise.race([
+          ctx.resume().catch(() => undefined),
+          new Promise((ok) => setTimeout(ok, 700)),
+        ]);
+        return ctx.state === "running";
+      },
       onRecording: () => setRecording(true),
       onSilent: setSilent,
       quiet: () => h.current.quiet(),
