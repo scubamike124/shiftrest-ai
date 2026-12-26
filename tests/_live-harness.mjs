@@ -11,6 +11,7 @@ export function makeStandIn({
   consent = true,
   saves = () => true,
   expensive,
+  /** "budget" or "off" when there is no money for the next minute. */
   money = () => false,
   limit = "minutes",
   alive,
@@ -50,7 +51,8 @@ export function makeStandIn({
     book: async (total, over) => {
       if (!saves(total, over)) throw new Error("not saved");
       reserved = total;
-      if (!over && money()) return "budget";
+      const none = !over && money();
+      if (none) return none;
       c.booked.push([Math.round(total), over]);
       return "saved";
     },

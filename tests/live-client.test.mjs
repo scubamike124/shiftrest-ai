@@ -943,12 +943,13 @@ test("no live talk is possible any more: the usual voice goes on with the same c
     assert.match(VOICE_LINES[end], /Tap the mic and we go on with the usual voice\./, end);
   }
   const page = read("src/components/companion/LiveCompanion.tsx");
-  assert.match(
-    page,
-    /if \(USUAL_VOICE_AFTER\.has\(end\)\) onUsualVoice\(messagesSnapshotRef\.current, line\);/,
-  );
+  assert.match(page, /if \(!USUAL_VOICE_AFTER\.has\(end\)\) return;/);
+  // Nothing that was typed is lost: neither the half-written message nor one that nobody has answered.
+  assert.match(page, /onUsualVoice\(\{ messages, line, draft: input, send \}\);/);
   const old = read("src/routes/companion.tsx");
   assert.match(old, /if \(usual \|\| !live\) return <CompanionPage key=/);
   assert.match(old, /useState<Msg\[\]>\(from\?\.messages \?\? \[\]\)/);
   assert.match(old, /handover \? \(\s*handover/);
+  assert.match(old, /useState\(from\?\.draft \?\? ""\)/);
+  assert.match(old, /useRef\(from\?\.send \?\? null\)[\s\S]{0,300}handleSend\(undefined, text\)/);
 });

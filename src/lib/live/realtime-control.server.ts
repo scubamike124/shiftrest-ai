@@ -241,17 +241,21 @@ export async function connectRealtime(opts: {
     // The answer has reached its limit in the middle of a sentence: never without a word about it.
     // Without the conversation as input this costs next to nothing.
     push([{ type: "session.output_transcript.delta", delta: "… " }]);
-    socket.send(
-      JSON.stringify({
-        type: "response.create",
-        response: {
-          instructions: `Say exactly this and nothing else: "${CUT_LINE}"`,
-          input: [],
-          max_output_tokens: 300,
-          metadata: { line: "cut" },
-        },
-      }),
-    );
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "response.create",
+          response: {
+            instructions: `Say exactly this and nothing else: "${CUT_LINE}"`,
+            input: [],
+            max_output_tokens: 300,
+            metadata: { line: "cut" },
+          },
+        }),
+      );
+    } catch {
+      /* the call has just ended */
+    }
   });
   socket.listen("close", finish);
   socket.listen("error", finish);

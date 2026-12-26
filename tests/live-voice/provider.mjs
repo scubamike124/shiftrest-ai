@@ -257,6 +257,8 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
     state,
     log,
     send,
+    /** The service breaks off every talk. */
+    drop: () => socks.forEach(({ ws }) => ws.close()),
     setOptions: (o) => {
       Object.assign(state.opts, o);
       return p.evaluate((x) => (window.behave = x), state.opts);

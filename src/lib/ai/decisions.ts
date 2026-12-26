@@ -58,6 +58,8 @@ const INTENT_LABELS: Record<string, string> = {
   recovery: "Recovery recalculated",
   sync: "Sleep data synchronized",
   sleep_plan: "Sleep window refined",
+  voice_call: "Talk with your Companion",
+  live_voice: "Talk with your Companion",
 };
 
 export function intentLabel(intent: string): string {
@@ -173,6 +175,7 @@ async function loadTodayActivity(): Promise<ActivityEvent[]> {
       .eq("user_id", uid)
       .not("intent", "like", "voice_check%") // a test, not something the AI did for this person
       .not("intent", "like", "ai_fallback%") // what our way around the gateway costs
+      .or("intent.not.in.(voice_call,live_voice),latency_ms.gt.0") // not a talk that never began
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(60),

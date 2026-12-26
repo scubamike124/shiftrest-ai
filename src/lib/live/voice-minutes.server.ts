@@ -20,7 +20,9 @@ import {
 } from "./live-pricing";
 import {
   BUDGET_USD,
+  CUSTOMER_DAILY_USD,
   CUSTOMER_VOICE_INTENT,
+  customersSpentUsd,
   LIVE_VOICE_INTENT,
   spentUsd,
 } from "./voice-money.server";
@@ -118,7 +120,7 @@ export type VoiceCall = {
   alive(used: number): Promise<boolean>;
   /**
    * The whole call so far: seconds and dollars, always ahead of what is really used; `over` closes it with
-   * the real figures and the measured numbers. "budget": the money limit does not allow it, and nothing is
+   * the real figures and the measured numbers. "budget" (tests), "off" (customers): the money limit does not allow it, and nothing is
    * changed. "ended": the call has been closed by its page or by the account's next call. Throws when it
    * cannot be saved.
    */
@@ -127,7 +129,7 @@ export type VoiceCall = {
     usd: number,
     over: boolean,
     facts?: Record<string, unknown>,
-  ): Promise<"saved" | "budget" | "ended">;
+  ): Promise<"saved" | "budget" | "off" | "ended">;
 };
 
 const note = (r: Pick<OpenRow, "error">): Partial<OpenNote> => {
@@ -156,12 +158,17 @@ async function change(
   throw new Error("voice_call_not_saved");
 }
 
-/** The running calls of one account, or of all tests. */
-async function openRows(admin: SupabaseClient, userId?: string): Promise<OpenRow[]> {
+type Whose = { userId: string } | "tests" | "customers";
+/** The running calls of one account, of all tests, or of all customers. */
+async function openRows(admin: SupabaseClient, whose: Whose): Promise<OpenRow[]> {
+  const userId = typeof whose === "object" ? whose.userId : undefined;
   let q = admin
     .from("ai_log")
     .select("id,user_id,created_at,latency_ms,error")
-    .in("intent", userId ? INTENTS : [LIVE_VOICE_INTENT])
+    .in(
+      "intent",
+      userId ? INTENTS : [whose === "tests" ? LIVE_VOICE_INTENT : CUSTOMER_VOICE_INTENT],
+    )
     .eq("status", "open");
   if (userId) q = q.eq("user_id", userId);
   const { data, error } = await q.limit(1000);
@@ -207,11 +214,28 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
 
 /**
  * Calls nobody has heard of for two minutes: what was booked for them and not used comes back. Those of
- * the account, or of all testers, who share one sum of money.
+ * the account, or of all tests or all customers, who share a sum of money.
  */
-export async function endLostCalls(admin: SupabaseClient, userId?: string): Promise<void> {
-  for (const r of await openRows(admin, userId))
+export async function endLostCalls(admin: SupabaseClient, whose: Whose): Promise<void> {
+  for (const r of await openRows(admin, whose))
     if (!((note(r).until ?? 0) > Date.now())) await endRow(admin, r, "lost");
+}
+
+/** Is there money for `more` dollars? Of all tests, or of all customers today. Throws when it is not known. */
+export async function affordable(admin: SupabaseClient, test: boolean, more = 0): Promise<boolean> {
+  if (test) return (await spentUsd(admin)) + more <= BUDGET_USD;
+  const fits = async () => (await customersSpentUsd(admin)) + more <= CUSTOMER_DAILY_USD;
+  if (await fits()) return true;
+  await endLostCalls(admin, "customers"); // what lost calls had booked comes back
+  if (await fits()) return true;
+  const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
+  notifyOwnerAsync({
+    severity: "critical",
+    service: "live-voice",
+    message: "customers_daily_limit_reached",
+    meta: { usd: CUSTOMER_DAILY_USD },
+  });
+  return false;
 }
 
 export const isCallId = (x: unknown): x is string =>
@@ -229,7 +253,7 @@ export async function endReportedCall(
   const id = report.call;
   if (!isCallId(id)) return;
   const end = async () => {
-    const r = (await openRows(admin, userId)).find((x) => x.id === id);
+    const r = (await openRows(admin, { userId })).find((x) => x.id === id);
     if (r) await endRow(admin, r, "page", report.idle === true);
     return !!r;
   };
@@ -264,13 +288,14 @@ export async function openVoiceCall(
   model: string,
   firstUsd: number,
   id: string = crypto.randomUUID(),
-): Promise<VoiceCall | "replaced" | "budget" | { none: VoiceTime }> {
-  for (const r of await openRows(admin, userId)) await endRow(admin, r, "next_call");
+): Promise<VoiceCall | "replaced" | "budget" | "off" | { none: VoiceTime }> {
+  for (const r of await openRows(admin, { userId })) await endRow(admin, r, "next_call");
   const time = await voiceTimeLeft(admin, userId);
   if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return { none: time };
   const test = time.plan === "test";
-  if (test) await endLostCalls(admin);
-  const affordable = async () => !test || (await spentUsd(admin)) <= BUDGET_USD;
+  if (test) await endLostCalls(admin, "tests");
+  /** Customers are not told of money: the live voice makes way for the usual one. */
+  const noMoney = test ? "budget" : "off";
   const firstSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, time.seconds);
   const now: OpenNote = {
     v: 2,
@@ -323,13 +348,13 @@ export async function openVoiceCall(
       const before = { seconds, usd: now.usd };
       seconds = total;
       if (!(await save({ usd: Number(usd.toFixed(6)) }))) return "ended";
-      if (await affordable()) return "saved";
+      if (await affordable(admin, test)) return "saved";
       seconds = before.seconds;
-      return (await save({ usd: before.usd })) ? "budget" : "ended";
+      return (await save({ usd: before.usd })) ? noMoney : "ended";
     });
   };
   try {
-    const all = await openRows(admin, userId);
+    const all = await openRows(admin, { userId });
     const mine = all.find((r) => r.id === id);
     const order = (r: OpenRow) => `${new Date(r.created_at).toISOString()} ${r.id}`;
     if (!mine || all.some((r) => order(r) > order(mine))) {
@@ -337,9 +362,9 @@ export async function openVoiceCall(
       return "replaced";
     }
     for (const r of all) if (r.id !== id) await endRow(admin, r, "next_call");
-    if (!(await affordable())) {
+    if (!(await affordable(admin, test))) {
       await book(0, 0, true, { refused: "budget" });
-      return "budget";
+      return noMoney;
     }
   } catch (e) {
     await book(0, 0, true, { refused: "unknown" }).catch(() => undefined);

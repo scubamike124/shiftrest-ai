@@ -190,7 +190,13 @@ function timeGreeting(name: string): { hi: string; sub: string } {
 export function LiveCompanion({
   onUsualVoice,
 }: {
-  onUsualVoice: (messages: Msg[], line: string | null) => void;
+  /** `draft`: what is in the message box; `send`: a typed message that nobody has answered. */
+  onUsualVoice: (from: {
+    messages: Msg[];
+    line: string | null;
+    draft: string;
+    send: string | null;
+  }) => void;
 }) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
@@ -265,6 +271,7 @@ export function LiveCompanion({
     },
     onUserTurn: (said) => offerActionFor(said),
     onUnanswered: (text) => {
+      unansweredRef.current = text;
       setMessages((cur) =>
         cur[cur.length - 1]?.role === "user" && cur[cur.length - 1].content === text
           ? cur.slice(0, -1)
@@ -290,13 +297,22 @@ export function LiveCompanion({
       // Why the talk is over is said where the microphone is, and stays there until the next tap. Never
       // in a message over the page.
       if (end !== "mic_denied") setPaused(line);
-      if (USUAL_VOICE_AFTER.has(end)) onUsualVoice(messagesSnapshotRef.current, line);
+      const send = unansweredRef.current;
+      unansweredRef.current = null;
+      if (!USUAL_VOICE_AFTER.has(end)) return;
+      const all = messagesSnapshotRef.current;
+      const last = all[all.length - 1];
+      const messages =
+        send !== null && last?.role === "user" && last.content === send ? all.slice(0, -1) : all;
+      onUsualVoice({ messages, line, draft: input, send });
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
   const [paused, setPaused] = useState<string | null>(null);
   const access = useMyAccess();
+  /** The same, for the page that takes over in this very moment. */
+  const unansweredRef = useRef<string | null>(null);
   /** A typed message that a talk could not take; it is answered as text. */
   const [resend, setResend] = useState<string | null>(null);
 

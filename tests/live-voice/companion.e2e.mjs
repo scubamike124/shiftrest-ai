@@ -632,6 +632,31 @@ await access({ state: "premium" });
   await c.close();
 }
 {
+  // The service breaks off when a typed message is on its way and the next one is half written.
+  const { opts } = prov.state;
+  prov.state.opts = { ...opts, deaf: true };
+  const { p, c, asked } = await open({ handsFree: true });
+  await mic(p, "Start voice conversation");
+  await heardWhole(p);
+  const box = p.getByPlaceholder("Type a message");
+  await box.fill("Hello?");
+  await p.getByRole("button", { name: "Send", exact: true }).tap();
+  await box.fill("And one more th");
+  prov.drop();
+  await p.locator("[data-companion-composer]").waitFor({ state: "detached", timeout: 15_000 });
+  await p.getByText("Written answer.").first().waitFor({ timeout: 15_000 });
+  check(
+    "the service breaks off: the typed message is answered once, the half-written one is still there",
+    (await p.getByText("Hello?", { exact: true }).count()) === 1 &&
+      (await p
+        .locator("textarea, input[type=text], input:not([type])")
+        .evaluateAll((all) => all.some((x) => x.value === "And one more th"))) &&
+      asked.filter((a) => a === "text answer").length === 1,
+  );
+  prov.state.opts = opts;
+  await c.close();
+}
+{
   const { p, c } = await open({ handsFree: true, headphones: true });
   await mic(p, "Start voice conversation");
   await says(p, "Listening…");

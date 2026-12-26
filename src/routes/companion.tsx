@@ -243,6 +243,8 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
+/** What the live page leaves to the usual one: the talk so far, why, the message box, what nobody answered. */
+type Handover = { messages: Msg[]; line: string | null; draft: string; send: string | null };
 const LIVE_BEFORE = "restpilot.liveVoice";
 
 /**
@@ -255,7 +257,7 @@ function Companion() {
   const [live, setLive] = useState(false);
   // Set once no live talk is possible any more: the usual voice goes on with the same conversation, and
   // `line` says why. The next visit asks the server again.
-  const [usual, setUsual] = useState<{ messages: Msg[]; line: string | null } | null>(null);
+  const [usual, setUsual] = useState<Handover | null>(null);
   useEffect(() => {
     if (!user) return;
     let touched = false;
@@ -279,15 +281,18 @@ function Companion() {
   return (
     <Suspense fallback={null}>
       <LiveCompanion
-        onUsualVoice={(messages, line) =>
-          setUsual({ messages: messages.map(({ role, content }) => ({ role, content })), line })
+        onUsualVoice={(from) =>
+          setUsual({
+            ...from,
+            messages: from.messages.map(({ role, content }) => ({ role, content })),
+          })
         }
       />
     </Suspense>
   );
 }
 
-function CompanionPage({ from }: { from: { messages: Msg[]; line: string | null } | null }) {
+function CompanionPage({ from }: { from: Handover | null }) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
   // sessionEmail removed: Preferred Name is the sole source for personalization.
@@ -343,7 +348,7 @@ function CompanionPage({ from }: { from: { messages: Msg[]; line: string | null 
   const [messages, setMessages] = useState<Msg[]>(from?.messages ?? []);
   /** Why the live voice has made way for this one; until the next tap. */
   const [handover, setHandover] = useState(from?.line ?? null);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(from?.draft ?? "");
   const [sending, setSending] = useState(false);
   const [crisisCard, setCrisisCard] = useState(false);
   const [orbState, setOrbState] = useState<OrbState>("idle");
@@ -1405,6 +1410,16 @@ function CompanionPage({ from }: { from: { messages: Msg[]; line: string | null 
         return;
     }
   }
+
+  const unansweredRef = useRef(from?.send ?? null);
+  useEffect(() => {
+    const text = unansweredRef.current;
+    if (!text || !signedIn) return;
+    unansweredRef.current = null;
+    const draft = input;
+    void handleSend(undefined, text);
+    setInput(draft); // sending empties the message box
+  }, [signedIn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleSend(e?: React.FormEvent, override?: string, microphone = false) {
     const fromForm = !!e;

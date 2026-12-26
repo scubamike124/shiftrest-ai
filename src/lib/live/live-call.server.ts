@@ -27,6 +27,7 @@ export type LiveEndReason =
   | "user" // the page closed the call or went away
   | "minutes" // the plan's voice minutes are used up
   | "budget" // the money for all tests is used up
+  | "off" // the money for all customers' talks of the day is used up
   | "access" // the free 24 hours (or Premium) ended during the call
   | "idle"
   | "time_limit"
@@ -62,7 +63,7 @@ export type LiveCallDeps = {
     seconds: number,
     over: boolean,
     reason?: LiveEndReason,
-  ): Promise<"saved" | "budget" | "ended">;
+  ): Promise<"saved" | "budget" | "off" | "ended">;
   /** A sign of life for the books; false when the call has been ended there from outside. */
   alive?(): Promise<boolean>;
   /** The call has reached its limit in money. */
@@ -110,7 +111,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   let blockStart = 0; // seconds into the call
   let blockSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, deps.firstSeconds);
   let next: number | null = null; // seconds granted for the next block
-  let limit: "minutes" | "budget" | "access" = "minutes"; // what ends the call when none are
+  let limit: "minutes" | "budget" | "off" | "access" = "minutes"; // what ends the call when none are
   let settled: { seconds: number; saved: Promise<void> } | null = null;
   let work: Promise<void> = Promise.resolve();
 
@@ -178,9 +179,9 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
         try {
           const answer = await deps.book(blockEnd + next, false);
           if (answer === "ended") return end("elsewhere");
-          if (answer === "budget") {
+          if (answer === "budget" || answer === "off") {
             next = 0;
-            limit = "budget";
+            limit = answer;
           }
         } catch {
           console.error("[live] the next block could not be saved; the call ends");

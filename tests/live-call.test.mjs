@@ -2,6 +2,7 @@
 // The real runLiveCall and startLiveCall with stand-ins for the voice service and the database.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { read } from "./_ai-route-harness.mjs";
 import { fakeDb, makeLoader, makeStandIn, startCall, USER } from "./_live-harness.mjs";
 
 const said = (d) => ({ type: "session.input_transcript.delta", delta: d });
@@ -56,7 +57,8 @@ test("the minutes or the money end in the middle of an answer: it may finish, th
   for (const [limit, setup] of [
     ["minutes", { seconds: 40 }],
     ["access", { seconds: 40, limit: "access" }],
-    ["budget", { seconds: 600, money: () => true }],
+    ["budget", { seconds: 600, money: () => "budget" }],
+    ["off", { seconds: 600, money: () => "off" }], // the day's money of all customers
   ]) {
     const c = makeStandIn(setup);
     c.say({ type: "session.started" });
@@ -633,4 +635,57 @@ test("a started call carries the present safety rules and context, and no earlie
   assert.doesNotMatch(JSON.stringify(o.input), /kill myself/);
   assert.match(JSON.stringify(o.input), /How long should I nap/);
   assert.notEqual(o.safetyId, USER, "the account id does not leave the server");
+});
+
+test("the talks of all customers together have a limit for the day; then everybody has the usual voice", async () => {
+  const { CUSTOMER_DAILY_USD } = makeLoader()("src/lib/live/voice-money.server.ts");
+  const access = { state: "premium" };
+  const talk = (usd, more = {}) => ({
+    ...block(1, 60, usd),
+    id: crypto.randomUUID(),
+    user_id: "somebody else",
+    intent: "voice_call",
+    status: "ok",
+    ...more,
+  });
+  const start = (rows, more) => startCall({ access, rows, ...more });
+  const ready = async (rows) => (await start(rows, { only: "ready" })).ready;
+  // A minute is booked at 0.12 before it begins.
+  assert.equal(await ready([talk(CUSTOMER_DAILY_USD - 0.13)]), true);
+  assert.equal(await ready([talk(CUSTOMER_DAILY_USD - 0.11)]), false);
+  const no = await start([talk(CUSTOMER_DAILY_USD - 0.11)]);
+  assert.deepEqual([no.res.status, no.engine.length], [429, 0]);
+  const said = await no.res.json();
+  assert.equal(said.code, "live_voice_off");
+  assert.match(
+    said.error,
+    /isn't available right now\. Tap the mic and we go on with the usual voice/,
+  );
+  assert.equal(facts(no.admin.rows.at(-1)).usd, 0, "nothing stays booked");
+  // Yesterday's money, and what the tests cost, do not count; what cannot be read starts nothing.
+  const old = { created_at: new Date(Date.now() - 25 * 3_600_000).toISOString() };
+  assert.equal(await ready([talk(CUSTOMER_DAILY_USD, old), check(0.99)]), true);
+  assert.equal((await start([talk(0, { error: '{"usd":"free"}' })])).res.status, 503);
+  // A call that nobody has heard of any more gives back what it had booked.
+  const lost = talk(0, {
+    status: "open",
+    error: JSON.stringify({
+      v: 2,
+      engine: "direct",
+      usd: CUSTOMER_DAILY_USD,
+      until: Date.now() - 1,
+    }),
+  });
+  assert.equal(await ready([lost]), true);
+  // Two at the same moment for the last place: not both.
+  const admin = fakeDb({ access, rows: [talk(CUSTOMER_DAILY_USD - 0.13)], slow: 2 });
+  const both = await Promise.all([startCall({ admin }), startCall({ admin })]);
+  assert.ok(both.filter((s) => s.res.status === 200).length <= 1);
+  for (const s of both) await s.res.body?.cancel().catch(() => undefined);
+});
+
+test("a talk is named in the list of what the AI did, one that never began is not in it", () => {
+  const src = read("src/lib/ai/decisions.ts");
+  assert.match(src, /voice_call: "Talk with your Companion"/);
+  assert.match(src, /\.or\("intent\.not\.in\.\(voice_call,live_voice\),latency_ms\.gt\.0"\)/);
 });

@@ -30,12 +30,17 @@ import {
   type LiveEngine,
   type RealtimeUsage,
 } from "./live-pricing";
-import { endLostCalls, isCallId, openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
+import {
+  affordable,
+  endLostCalls,
+  isCallId,
+  openVoiceCall,
+  voiceTimeLeft,
+} from "./voice-minutes.server";
 import { VOICE_LINES } from "./live-lines";
 import { liveVoice } from "./live-voices";
 import { accessEndedBody } from "@/lib/entitlements/access-copy";
 import { LIVE_ENGINE } from "./live-access.server";
-import { BUDGET_USD, spentUsd } from "./voice-money.server";
 
 const MAX_BODY = 64 * 1024;
 
@@ -99,14 +104,13 @@ const json = (status: number, body: Record<string, unknown>) =>
  */
 export async function voiceReady(admin: SupabaseClient, userId: string): Promise<boolean> {
   if (!engineKey(LIVE_ENGINE)) return false;
-  await endLostCalls(admin, userId); // what they had booked is free again
+  await endLostCalls(admin, { userId }); // what they had booked is free again
   const time = await voiceTimeLeft(admin, userId);
   if (time.plan === "none") return true;
   if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return false;
-  if (time.plan !== "test") return true;
-  await endLostCalls(admin);
-  const first = bookedUsd(LIVE_ENGINE, LIVE_LIMITS.BLOCK_SECONDS, 0);
-  return (await spentUsd(admin)) + first <= BUDGET_USD;
+  const test = time.plan === "test";
+  if (test) await endLostCalls(admin, "tests");
+  return affordable(admin, test, bookedUsd(LIVE_ENGINE, LIVE_LIMITS.BLOCK_SECONDS, 0));
 }
 
 export async function startLiveCall(
