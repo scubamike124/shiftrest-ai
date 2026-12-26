@@ -172,6 +172,7 @@ async function loadTodayActivity(): Promise<ActivityEvent[]> {
       .select("id, intent, status, created_at")
       .eq("user_id", uid)
       .not("intent", "like", "voice_check%") // a test, not something the AI did for this person
+      .not("intent", "like", "ai_fallback%") // what our way around the gateway costs
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(60),

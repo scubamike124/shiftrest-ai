@@ -6,7 +6,7 @@ import { fakeDb, GRANTED, makeLoader, read, ROOT, USER } from "./_ai-route-harne
 
 const { LIVE_VOICE_OPEN } = makeLoader()("src/lib/live/live-access.server.ts");
 const copy = makeLoader()("src/lib/entitlements/access-copy.ts");
-// These say where a voice goes. They name the live conversation exactly while customers have it.
+// These say where a voice goes. They name the live conversation before customers have it.
 const DISCLOSURES = [
   "src/routes/legal.privacy.tsx",
   "src/routes/legal.third-parties.tsx",
@@ -57,8 +57,8 @@ test("no other text for customers says live voice", () => {
   assert.deepEqual(found, []);
 });
 
-test("permission screen, privacy policy and processors name the live conversation only while customers have it", () => {
-  for (const f of DISCLOSURES) assert.equal(/live\s+voice/i.test(text(f)), LIVE_VOICE_OPEN, f);
+test("permission screen, privacy policy and processors name the live conversation: testers have it already, and people are asked once", () => {
+  for (const f of DISCLOSURES) assert.match(text(f), /live\s+voice/i, f);
 });
 
 test("on the app's plan screen the cookie button does not cover Manage subscription", () => {

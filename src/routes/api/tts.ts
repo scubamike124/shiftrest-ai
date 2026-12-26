@@ -175,6 +175,8 @@ export const Route = createFileRoute("/api/tts")({
             mode?: SpeakMode;
             /** "pcm": the page can play raw PCM while it streams in. Only an offer: the answer says what it is. */
             format?: string;
+            /** The check page: the voice that takes over (speech-models.server.ts). */
+            next?: boolean;
           };
           const text = body.text;
           if (typeof text !== "string" || !text.trim()) {
@@ -226,57 +228,90 @@ export const Route = createFileRoute("/api/tts")({
           const ctrl = new AbortController();
           if (request.signal?.aborted) ctrl.abort();
           request.signal?.addEventListener("abort", () => ctrl.abort(), { once: true });
-          const timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
+          let timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
           let upstream: Response;
           let audio: ReadableStream<Uint8Array> | null = null;
           // Held in an object: it is set from the first-chunk callback below.
           const answer: { format: TtsFormat } = { format: { kind: "mp3" } };
           const upstreamStartedAt = Date.now();
           const preparedMs = upstreamStartedAt - startedAt;
+          let model: string;
           try {
-            const { gatewayOrDirect, DIRECT_USD } = await import("@/lib/ai/direct.server");
-            const callGateway = async (format: "pcm" | "mp3") => {
-              const say = (model: string) =>
-                JSON.stringify({
-                  model,
-                  input,
-                  voice: merged.voiceId,
-                  response_format: format,
-                  speed: merged.speed,
-                  instructions,
-                });
-              // OpenAI directly when the gateway is down: the same model and the same voice.
-              const answer = await gatewayOrDirect(
-                (signal) =>
-                  fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
-                    method: "POST",
-                    headers: {
-                      Authorization: `Bearer ${apiKey}`,
-                      "Content-Type": "application/json",
-                    },
-                    body: say("openai/gpt-4o-mini-tts"),
-                    signal,
-                  }),
-                {
-                  userId: auth.userId,
-                  service: "tts",
-                  model: "gpt-4o-mini-tts",
-                  usd: DIRECT_USD.speech(input.length),
-                  path: "/audio/speech",
-                  body: say("gpt-4o-mini-tts"),
-                  signal: ctrl.signal,
-                  gatewayMs: 6000,
-                },
-              );
-              return answer.res;
+            const { geminiSpeechBody, nextInUse, refused, wavOf, withSpeechModel } =
+              await import("@/lib/ai/speech-models.server");
+            const { DIRECT_USD, gatewayOrDirect } = await import("@/lib/ai/direct.server");
+            const { REALTIME_MODEL } = await import("@/lib/live/realtime-control.server");
+            const onlyNext = body.next === true;
+            const wait = (ms: number) => {
+              clearTimeout(timer);
+              timer = setTimeout(() => ctrl.abort(), ms);
             };
-            // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
-            // right here (nothing was generated or billed), and remembered for a while.
-            const result = await callTtsUpstream({
-              wantPcm: body.format === "pcm",
-              call: callGateway,
-            });
-            upstream = result.upstream;
+            // Google's model may send nothing before the whole clip is ready.
+            const wholeClipMs = UPSTREAM_START_TIMEOUT_MS + input.length * 15;
+            const askGateway = async (signal: AbortSignal | undefined) => {
+              const send = (speech: string) =>
+                fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
+                  method: "POST",
+                  headers: {
+                    Authorization: `Bearer ${apiKey}`,
+                    "Content-Type": "application/json",
+                  },
+                  body: speech,
+                  signal,
+                });
+              const r = await withSpeechModel("read", onlyNext, async (m, next) => {
+                if (next) {
+                  wait(wholeClipMs);
+                  const speech = { model: m, input, voice: merged.voiceId, instructions };
+                  const res = await send(geminiSpeechBody({ ...speech, speed: merged.speed }));
+                  return { res, requested: "pcm" as const, next };
+                }
+                // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
+                // right here (nothing was generated or billed), and remembered for a while.
+                const { upstream: res, requested } = await callTtsUpstream({
+                  wantPcm: body.format === "pcm",
+                  call: (format) =>
+                    send(
+                      JSON.stringify({
+                        model: m,
+                        input,
+                        voice: merged.voiceId,
+                        response_format: format,
+                        speed: merged.speed,
+                        instructions,
+                      }),
+                    ),
+                });
+                return { res, requested, next };
+              });
+              result = r;
+              return r.res;
+            };
+            let result = { model: "", requested: "mp3" as "pcm" | "mp3", next: false };
+            // OpenAI directly when the gateway is down, with the same voice (read-aloud.server.ts).
+            const way = {
+              userId: auth.userId,
+              service: "tts",
+              model: REALTIME_MODEL,
+              usd: DIRECT_USD.speech(input.length),
+              direct: async (key: string, signal: AbortSignal | undefined) => {
+                wait(UPSTREAM_START_TIMEOUT_MS);
+                const { readAloud } = await import("@/lib/ai/read-aloud.server");
+                const speech = { input, voice: merged.voiceId, speed: merged.speed, instructions };
+                return readAloud(key, speech, signal);
+              },
+              alsoDown: (status: number) => result.next && refused(status),
+              signal: ctrl.signal,
+              gatewayMs: nextInUse("read") ? wholeClipMs : 6000,
+            };
+            // The check page wants to know whether the new voice works, not hear another one.
+            const { res, direct } = onlyNext
+              ? { res: await askGateway(ctrl.signal), direct: false }
+              : await gatewayOrDirect(askGateway, way);
+            if (direct)
+              result = { model: `openai/${REALTIME_MODEL}`, requested: "pcm", next: true };
+            upstream = res;
+            model = result.model;
             if (upstream.ok) {
               audio = await openAudioStream(upstream, (first) => {
                 answer.format = classifyUpstreamAudio({
@@ -286,9 +321,14 @@ export const Route = createFileRoute("/api/tts")({
                 });
               });
               // Asked for PCM but got something else (mp3 with a PCM request, ...): do not ask again soon.
-              if (result.requested === "pcm") {
+              if (result.requested === "pcm" && !result.next) {
                 if (answer.format.kind === "pcm") pcmGate.notePcm();
                 else pcmGate.noteNotPcm();
+              }
+              // Raw samples for a page that has not asked for them: a file it can play.
+              if (audio && answer.format.kind === "pcm" && body.format !== "pcm") {
+                audio = (await wavOf(audio, answer.format.rate)).stream();
+                answer.format = { kind: "wav" };
               }
             }
           } finally {
@@ -380,7 +420,7 @@ export const Route = createFileRoute("/api/tts")({
                 {
                   intent: "tts",
                   startedAt,
-                  model: "openai/gpt-4o-mini-tts",
+                  model,
                   promptTokens: hold.units,
                 },
                 undefined,

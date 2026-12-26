@@ -250,6 +250,7 @@ export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env 
     URLSearchParams,
     FormData,
     Blob,
+    atob,
     TextEncoder,
     TextDecoder,
     ReadableStream,

@@ -437,6 +437,7 @@ export const Route = createFileRoute("/api/ai")({
               ? "\nFor spoken delivery, when safe, start with a useful complete sentence of 5 to 10 words. Skip filler."
               : "";
             const upstream = await chatStream({
+              userId,
               model,
               messages: [{ role: "system", content: systemWithTime + spokenLead }, ...trimmed],
               // The prompt keeps a spoken answer short. This is only the emergency stop: hidden
@@ -619,6 +620,7 @@ export const Route = createFileRoute("/api/ai")({
                 timezone: body.timezone,
               }).directive;
             const result = await chatJSON({
+              userId,
               messages: [
                 { role: "system", content: briefSystem },
                 { role: "user", content: body.plan },
@@ -769,6 +771,7 @@ export const Route = createFileRoute("/api/ai")({
             }
 
             const result = await chatJSON({
+              userId,
               messages: [
                 {
                   role: "system",

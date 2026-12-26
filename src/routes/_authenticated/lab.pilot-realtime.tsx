@@ -79,6 +79,37 @@ const STOPPED: Record<string, string> = {
   error: "Stopped by an error. Tap Continue to try again.",
 };
 
+/**
+ * The reading voice and the speech recognition that take over in January and February
+ * (speech-models.server.ts): one sentence is read aloud and written down again.
+ */
+async function trySuccessors(play: (sound: Blob) => void): Promise<string> {
+  const { data } = await supabase.auth.getSession();
+  const headers = { Authorization: `Bearer ${data.session?.access_token ?? ""}` };
+  const begun = performance.now();
+  const spoken = await fetch("/api/tts", {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: SENTENCE, next: true }),
+  });
+  if (!spoken.ok) return `The new reading voice does not work (${spoken.status}).`;
+  const sound = await spoken.blob();
+  const read = ((performance.now() - begun) / 1000).toFixed(1);
+  play(sound);
+  const form = new FormData();
+  form.append("file", sound, "recording.wav");
+  form.append("language", "en");
+  form.append("next", "1");
+  const sent = performance.now();
+  const heard = await fetch("/api/stt", { method: "POST", headers, body: form });
+  const { text } = (await heard.json().catch(() => ({}))) as { text?: string };
+  const wrote = ((performance.now() - sent) / 1000).toFixed(1);
+  return heard.ok && text
+    ? `New reading voice: ${read} s, ${sound.type}. New recognition: ${wrote} s, "${text}"`
+    : `New reading voice: ${read} s, ${sound.type}. The new recognition does not work (${heard.status}).`;
+}
+const SENTENCE = "Good evening. A nap of twenty minutes before the night shift is enough.";
+
 function VoiceCheck() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [line, setLine] = useState("Ready. It takes about nine minutes. Keep this page open.");
@@ -250,6 +281,22 @@ function VoiceCheck() {
           onClick={() => void go()}
         >
           {started ? "Continue" : finished ? "Run it again" : "Start the check"}
+        </button>
+      )}
+      {!running && (
+        <button
+          className="mt-4 block text-sm underline"
+          onClick={() => {
+            const player = new Audio();
+            void player.play().catch(() => undefined); // inside the tap
+            setLine("One moment.");
+            void trySuccessors((sound) => {
+              player.src = URL.createObjectURL(sound);
+              void player.play().catch(() => undefined);
+            }).then(setLine, () => setLine("No connection."));
+          }}
+        >
+          Try the reading voice of January
         </button>
       )}
       <audio ref={audioRef} playsInline className="hidden" />
