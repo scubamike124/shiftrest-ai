@@ -50,8 +50,12 @@ export type LiveClientDeps = {
   micKnown?(): boolean;
   /** Keeps what is said until the talk is connected (held-speech.ts). */
   hold?(mic: MediaStream, onRecording: () => void): HeldSpeech | null;
-  /** What is said now is kept or heard: only now may the page say so. */
+  /** Tells when the first real sound comes out of the microphone (held-speech.ts); returns how to stop. */
+  hears?(mic: MediaStream, onSound: () => void): (() => void) | null;
+  /** Sound comes from the microphone, and it is kept or sent: only now may the page say so. */
   onRecording?(): void;
+  /** The microphone is open and gives no sound at all, or gives some again. */
+  onSilent?(silent: boolean): void;
   /** How often a connection that fails before the talk has begun is made again, with the same words. */
   retries?: number;
   /** That connection is given up; the next one follows at once. */
@@ -88,6 +92,10 @@ const MEDIA_TIMEOUT_MS = 5000;
 const SPARE_MS = 10 * 60_000;
 /** Somebody who is still speaking when an answer begins is listened to for this long. */
 const REST_MS = 10_000;
+/** An open microphone gives nothing but zeros: this is said after the first, and it is opened again after the second. */
+const SILENT_MS = [1500, 3000];
+/** Then it is given up after this long. */
+const STILL_SILENT_MS = 5000;
 /** A second tap this soon after the beginning is an accident. */
 const ACCIDENT_MS = 1000;
 /** Tap mode: nothing was said for this long after the call was ready. */
@@ -176,6 +184,12 @@ export class LiveClient {
   private liveAt = 0;
   /** The phone has been asked for the microphone and has not answered. */
   private micPending = false;
+  /** Real sound has come out of the open microphone. */
+  private hearing = false;
+  /** The track that `outgoing` names is on the connection. */
+  private sending = false;
+  private micTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopHearing: (() => void) | null = null;
   private ready = false;
   /** The server will end the call for this reason as soon as the current answer is finished. */
   private closing: LiveEnd | null = null;
@@ -260,6 +274,7 @@ export class LiveClient {
     this.mode = mode;
     this.body = typeof body === "function" ? body : () => body;
     this.attempt = 0;
+    this.liveAt = 0;
     this.closing = null;
     this.userText = "";
     this.replyStarted = false;
@@ -287,25 +302,116 @@ export class LiveClient {
     }
     if (!mine()) return stopAll(mic);
     this.micPending = false;
-    this.takeMic(mic);
     this.d.onStep?.("mic");
-    this.held =
-      this.d.hold?.(mic, () => {
-        if (!mine() || this.mic !== mic) return;
-        this.d.onStep?.("recording");
-        this.d.onRecording?.();
-      }) ?? null;
+    this.openMic(mic, true);
     if (!early) return this.connect();
-    void this.sender?.replaceTrack(this.outgoing()).catch(() => undefined);
-    this.maybeReady();
+    await this.attach();
+  }
+
+  /** `keep`: what is said is kept until the talk is connected. */
+  private openMic(mic: MediaStream, keep: boolean, again = false) {
+    this.takeMic(mic);
+    this.hearing = false;
+    const heard = () => {
+      if (this.mic !== mic || this.hearing) return;
+      this.stopWaiting();
+      this.hearing = true;
+      this.d.onStep?.("recording");
+      this.d.onSilent?.(false);
+      this.d.onRecording?.();
+      this.maybeReady();
+    };
+    this.held = (keep && this.d.hold?.(mic, heard)) || null;
+    if (!this.held && this.d.hears) this.stopHearing = this.d.hears(mic, heard);
+    if (!this.held && !this.stopHearing) {
+      // This browser cannot listen into the sound; it says at least whether there is one.
+      const [track] = mic.getAudioTracks();
+      if (!track?.muted) return heard();
+      track.addEventListener("unmute", heard);
+    }
+    const wait = (ms: number, fn: () => void) => {
+      this.micTimer = setTimeout(() => {
+        if (this.mic === mic && !this.hearing) fn();
+      }, ms);
+    };
+    if (again) return wait(STILL_SILENT_MS, () => this.noSound());
+    wait(SILENT_MS[0], () => {
+      this.d.onSilent?.(true);
+      wait(SILENT_MS[1] - SILENT_MS[0], () => void this.reopen(keep));
+    });
+  }
+
+  private stopWaiting() {
+    if (this.micTimer !== null) clearTimeout(this.micTimer);
+    this.micTimer = null;
+    this.stopHearing?.();
+    this.stopHearing = null;
+  }
+
+  /** Nothing but zeros: the microphone is opened once more. Nothing has been said into it. */
+  private async reopen(keep: boolean) {
+    const { epoch } = this;
+    const old = this.mic;
+    this.mic = null;
+    this.stopWaiting();
+    this.held?.release();
+    this.held = null;
+    if (old) stopAll(old);
+    this.micPending = true;
+    this.micTimer = setTimeout(() => this.noSound(), STILL_SILENT_MS);
+    let mic: MediaStream;
+    try {
+      mic = await this.d.getUserMedia(MIC);
+    } catch {
+      if (epoch === this.epoch) this.finish("mic_failed");
+      return;
+    }
+    if (epoch !== this.epoch) return stopAll(mic);
+    this.micPending = false;
+    this.stopWaiting();
+    this.openMic(mic, keep, true);
+    await this.attach();
+  }
+
+  private noSound() {
+    this.finish("mic_failed", VOICE_LINES.mic_silent);
+  }
+
+  /** Puts a track on the connection; a second time if it fails. */
+  private async swap(track: MediaStreamTrack | null): Promise<boolean> {
+    const { sender } = this;
+    if (!sender) return false;
+    for (let i = 0; i < 2; i++)
+      try {
+        await sender.replaceTrack(track);
+        return true;
+      } catch {
+        /* once more */
+      }
+    return false;
+  }
+
+  /** The user's sound goes out on this connection. When that is not possible another one is made, once. */
+  private async attach() {
+    const { pc, sender } = this;
+    if (!sender) return;
+    this.sending = false;
+    const track = this.outgoing();
+    const done = await this.swap(track);
+    if (this.pc !== pc || track !== this.outgoing()) return; // there is something newer
+    if (done) {
+      this.sending = true;
+      return this.maybeReady();
+    }
+    if (!this.connectAgain("connect")) this.finish("mic_failed");
   }
 
   /** The user's sound as it is sent: what was kept first, or the microphone, or silence. */
   private outgoing(): MediaStreamTrack | null {
-    const { held, silent, status } = this;
+    const { held, silent } = this;
     if (held) return held.track;
     // Nothing is said into a talk nobody watches over yet.
-    if (this.d.hold && status === "connecting" && silent) return silent;
+    if (this.d.hold && !this.ready && silent) return silent;
     return this.mic?.getAudioTracks()[0] ?? silent;
   }
 
@@ -344,7 +450,7 @@ export class LiveClient {
     const n = ++this.attempt;
     const { epoch } = this;
     const mine = () => epoch === this.epoch && n === this.attempt;
-    this.ready = false;
+    this.ready = this.sending = false;
     this.answering = this.sounding = false;
     // Counted from here: the iPhone may have asked for the microphone first, and answering takes time.
     this.after(n > 1 ? AGAIN_TIMEOUT_MS : CONNECT_TIMEOUT_MS, () => {
@@ -362,8 +468,9 @@ export class LiveClient {
       if (spare) {
         await spare.gathered;
         if (!mine()) return;
-        void sender?.replaceTrack(this.outgoing()).catch(() => undefined);
+        void this.attach();
       } else {
+        this.sending = this.mic !== null;
         await pc.setLocalDescription(await pc.createOffer());
         await gathered(pc);
       }
@@ -393,7 +500,8 @@ export class LiveClient {
 
   /** The talk has not begun: another connection, with the same microphone and the words kept so far. */
   private connectAgain(end: LiveEnd): boolean {
-    if (this.status !== "connecting" || this.attempt > (this.d.retries ?? 0)) return false;
+    if (this.status !== "connecting" || this.liveAt || this.attempt > (this.d.retries ?? 0))
+      return false;
     if (this.mic ? this.mic.getTracks().some((t) => t.readyState === "ended") : !this.micPending)
       return false;
     this.clearTimers();
@@ -438,15 +546,10 @@ export class LiveClient {
       return;
     }
     if (epoch !== this.epoch || !this.sender) return stopAll(mic);
-    this.takeMic(mic);
-    try {
-      await this.sender.replaceTrack(mic.getAudioTracks()[0]);
-    } catch {
-      return this.finish("mic_failed");
-    }
-    if (epoch !== this.epoch) return;
-    this.set("listening");
-    this.waitForSpeech();
+    // As at the beginning: "listening" only when sound comes from the microphone and goes out.
+    this.set("connecting");
+    this.openMic(mic, false);
+    await this.attach();
   }
 
   /**
@@ -524,6 +627,7 @@ export class LiveClient {
     } else if (e.t === "ready") {
       this.d.onStep?.("ready");
       this.ready = true;
+      if (this.d.hold && this.mic && !this.held) void this.attach(); // silence until now
       this.maybeReady();
       if (this.d.retries && this.status === "connecting")
         this.after(MEDIA_TIMEOUT_MS, () => {
@@ -583,31 +687,33 @@ export class LiveClient {
     }
   }
 
-  /** Connected, and the phone is still asking whether the microphone may be used. */
+  /** Connected, and there is no sound from the microphone yet; that has its own limits. */
   private onlyMicMissing() {
-    return this.micPending && this.ready && this.pc?.connectionState === "connected";
+    return (
+      (this.micPending || !this.hearing) && this.ready && this.pc?.connectionState === "connected"
+    );
   }
 
   private maybeReady() {
     if (!this.ready || this.pc?.connectionState !== "connected" || this.status !== "connecting")
       return;
-    if (!this.mic) return;
-    this.clearTimers();
+    if (!this.mic || !this.hearing || !this.sending) return;
+    if (!this.liveAt) this.clearTimers();
     this.liveAt = Date.now();
     this.d.onStep?.("live");
     this.set("listening");
     if (this.held?.spoke()) {
       this.d.onHeld?.(this.held.lagMs());
       this.held.open(() => {
-        this.sendMic();
+        void this.sendMic();
         // A cough was kept, and no word: as when nobody has said anything.
         if (this.status === "listening" && this.micOpen && !this.userText) this.waitForSpeech();
       });
     } else {
-      this.sendMic();
+      void this.sendMic();
       this.waitForSpeech();
     }
-    this.poll = setInterval(() => void this.measure(), POLL_MS);
+    this.poll ??= setInterval(() => void this.measure(), POLL_MS);
   }
 
   private text(who: "user" | "assistant", d: string) {
@@ -764,25 +870,33 @@ export class LiveClient {
       };
       t.addEventListener("ended", lost);
       // iOS mutes the track for a phone call or Siri. A short mute at the start is normal.
-      t.addEventListener("mute", () =>
+      t.addEventListener("mute", () => {
+        if (this.mic === mic) this.d.onSilent?.(true);
         this.after(2500, () => {
           if (t.muted) lost();
-        }),
-      );
+        });
+      });
+      t.addEventListener("unmute", () => this.mic === mic && this.d.onSilent?.(false));
     }
   }
 
-  /** Nothing is kept any more: the microphone itself is sent from here on. */
-  private sendMic() {
+  /** The last word was said longer ago than it was sent: the wait for the answer counts from there. */
+  private noteLastWord() {
+    if (this.held?.spoke()) this.ownAt = Date.now() - this.held.quietMs();
+  }
+
+  /**
+   * Nothing is kept any more: the microphone itself is sent from here on. When that cannot be done, its sound
+   * goes on the way it has come so far.
+   */
+  private async sendMic() {
     const { held } = this;
-    if (!held && !this.d.hold) return; // it is sent already
-    // The last word was said longer ago than it was sent: the wait for the answer counts from there.
-    if (held?.spoke()) this.ownAt = Date.now() - held.quietMs();
+    if (!held) return; // it is sent already
+    this.noteLastWord();
+    const done = await this.swap(this.mic?.getAudioTracks()[0] ?? this.silent);
+    if (this.held !== held || (!done && this.mic)) return;
     this.held = null;
-    void this.sender
-      ?.replaceTrack(this.outgoing())
-      .catch(() => undefined)
-      .then(() => held?.release());
+    held.release();
   }
 
   /**
@@ -793,7 +907,7 @@ export class LiveClient {
     const { mic, held } = this;
     if (!mic || !held || held.lagMs() === 0) return this.closeMic();
     held.open(() => {
-      this.sendMic();
+      this.noteLastWord();
       this.closeMic();
       if (this.status === "listening") this.set("thinking");
     });
@@ -807,8 +921,9 @@ export class LiveClient {
     const mic = this.mic;
     if (!mic) return;
     this.mic = null;
+    this.stopWaiting();
     if (finishFirst && this.held && this.held.lagMs() > 0) {
-      this.held.open(() => this.sendMic()); // then silence
+      this.held.open(() => void this.sendMic()); // then silence
       return stopAll(mic);
     }
     this.held?.release();
@@ -842,6 +957,8 @@ export class LiveClient {
       line = VOICE_LINES.connect_unheard ?? line;
     const mic = this.mic;
     this.mic = null;
+    this.micPending = false;
+    this.stopWaiting();
     this.held?.release();
     this.held = null;
     if (mic) stopAll(mic);

@@ -8,8 +8,6 @@
  * talk that was connected before anybody spoke. Nothing is stored, and `release` forgets everything.
  */
 const BLOCK = 2048;
-/** About half a second. */
-const QUIET_BLOCKS = 12;
 /** Kept from before the first loud block, so that the beginning of a word is not cut. */
 const BEFORE_MS = 300;
 /** A pause up to this length belongs to the speech. */
@@ -71,6 +69,31 @@ export class SpeechLine {
   }
 }
 
+/**
+ * A real microphone always has some noise, however quiet the room is. Nothing but exact zeros is one that is
+ * still being switched on, or that does not work.
+ */
+const isSound = (block: Float32Array) => block.some((v) => v !== 0);
+
+/** Tells once when the first real sound comes out of a microphone. The answer stops looking for it. */
+export function hearsSound(ctx: AudioContext, mic: MediaStream, onSound: () => void): () => void {
+  const source = ctx.createMediaStreamSource(mic);
+  const look = ctx.createAnalyser();
+  source.connect(look);
+  const block = new Float32Array(look.fftSize);
+  const stop = () => {
+    clearInterval(timer);
+    source.disconnect();
+  };
+  const timer = setInterval(() => {
+    look.getFloatTimeDomainData(block);
+    if (!isSound(block)) return;
+    stop();
+    onSound();
+  }, 40);
+  return stop;
+}
+
 /** `onRecording`: the first sound has arrived, so from now on nothing is lost. Null when not possible. */
 export function holdSpeech(
   ctx: AudioContext,
@@ -86,14 +109,12 @@ export function holdSpeech(
     const mute = ctx.createGain();
     mute.gain.value = 0;
     let started = false;
-    let blocks = 0;
     let onEmpty: (() => void) | null = null;
     node.onaudioprocess = (e) => {
       const block = new Float32Array(e.inputBuffer.getChannelData(0));
       const send = line.next(block);
       if (send) e.outputBuffer.getChannelData(0).set(send);
-      // A microphone that is still being switched on gives zeros; a very quiet one may do so for longer.
-      if (!started && (block.some((v) => v !== 0) || ++blocks > QUIET_BLOCKS)) {
+      if (!started && isSound(block)) {
         started = true;
         onRecording();
       }

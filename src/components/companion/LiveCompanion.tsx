@@ -180,8 +180,10 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
+const NO_SOUND = "No sound from the microphone yet. Say something…";
 /** While the talk is being connected. "Listening" only when what is said is really kept. */
-function connectingLine(recording: boolean, slow: boolean) {
+function connectingLine(recording: boolean, slow: boolean, silent: boolean) {
+  if (silent) return NO_SOUND;
   if (recording)
     return slow
       ? "This is taking longer. Keep talking, I'll answer as soon as I'm connected."
@@ -295,7 +297,7 @@ export function LiveCompanion() {
   });
   const connecting = live.status === "connecting";
   // What is said now is heard, or kept until the talk is connected. Never on before that.
-  const micOn = live.status === "listening" || (connecting && live.recording);
+  const micOn = !live.silent && (live.status === "listening" || (connecting && live.recording));
   const [paused, setPaused] = useState<string | null>(null);
   /** A typed message that a talk could not take; it is answered as text. */
   const [resend, setResend] = useState<string | null>(null);
@@ -1758,9 +1760,11 @@ export function LiveCompanion() {
                   <Volume2 className="h-3 w-3 text-primary" />
                 )}
                 {connecting
-                  ? connectingLine(live.recording, live.slow)
+                  ? connectingLine(live.recording, live.slow, live.silent)
                   : live.status === "listening"
-                    ? "Listening…"
+                    ? live.silent
+                      ? NO_SOUND
+                      : "Listening…"
                     : live.status === "thinking"
                       ? "Thinking…"
                       : live.status === "speaking"
