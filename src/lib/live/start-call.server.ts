@@ -139,7 +139,7 @@ async function loadContext(
   return { profile, system, voiceId: (prefs.data as { voice_id?: string } | null)?.voice_id };
 }
 
-/** Loads what a start needs, so that a server that has just been started does it before the tap. */
+/** Loads what a start needs (a test compares the two), so that a server that has just been started does it before the tap. */
 export async function warmUp(): Promise<void> {
   await Promise.all([
     import("@/lib/ai/consent.server"),
@@ -368,6 +368,8 @@ export async function startLiveCall(
         ? `${VOICE_NAMES[opts.engine]} could not start: the voice service refused (${[err.status, err.code].filter(Boolean).join(" ")}).`
         : SAY.off,
       code: "live_voice_refused",
+      // After an unknown result the page does not try again by itself: each try may have made a call.
+      retryable: err.ran !== "unknown",
     });
   } finally {
     clearTimeout(late);
@@ -388,7 +390,7 @@ export async function startLiveCall(
       ),
     );
     return known === null
-      ? json(503, NOT_NOW)
+      ? json(503, { ...NOT_NOW, retryable: false })
       : json(409, { error: SAY.replaced, code: "live_voice_replaced" });
   }
   done("answer");

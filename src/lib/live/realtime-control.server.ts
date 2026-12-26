@@ -23,10 +23,12 @@ export class RealtimeStartError extends Error {
     readonly httpStatus: number | null,
     readonly remoteMessage?: string,
     /**
-     * Has the service made a call? "no": it has refused, or was never asked. "ended": it had, and has
+     * Has the service made a call? "no": it has refused (4xx), or was never asked. "ended": it had, and has
      * confirmed that it is hung up. "unknown": it may have made one that nobody can name.
      */
-    readonly ran: "no" | "ended" | "unknown" = httpStatus !== null && httpStatus >= 400
+    readonly ran: "no" | "ended" | "unknown" = httpStatus !== null &&
+    httpStatus >= 400 &&
+    httpStatus < 500
       ? "no"
       : "unknown",
   ) {

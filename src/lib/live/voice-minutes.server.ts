@@ -378,6 +378,8 @@ export async function openVoiceCall(
   // One after the other, and nothing after the end.
   let last: Promise<unknown> = Promise.resolve();
   let closed = false;
+  /** The provider's name of the call is really in the books. */
+  let named = false;
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
     const p = last.catch(() => undefined).then(work);
     last = p;
@@ -397,8 +399,7 @@ export async function openVoiceCall(
         const row = { latency_ms: Math.round(total * 1000), status: "ok", error };
         if (await change(admin, id, row)) return "saved";
         // Closed from outside before the provider's name of it was known: what was counted then was a guess.
-        if (!now.pid && usd > UNHEARD_USD)
-          await admin.from("ai_log").update({ error }).eq("id", id);
+        if (!named && usd > UNHEARD_USD) await admin.from("ai_log").update({ error }).eq("id", id);
         return "ended";
       }
       const before = { seconds, usd: now.usd };
@@ -435,7 +436,7 @@ export async function openVoiceCall(
     test,
     firstSeconds,
     book,
-    began: (pid) => inTurn(() => save({ pid, began: Date.now() })),
+    began: (pid) => inTurn(async () => (named = await save({ pid, began: Date.now() }))),
     alive: (used) => (closed ? Promise.resolve(true) : inTurn(() => save({ used }))),
   };
 }

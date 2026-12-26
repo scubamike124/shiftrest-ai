@@ -315,7 +315,7 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
   const fails = [
     [
       "the voice service refuses once",
-      () => (prov.state.refuse = { direct: 503 }),
+      () => (prov.state.refuse = { direct: 429 }),
       () => (prov.state.refuse = {}),
       900,
     ],

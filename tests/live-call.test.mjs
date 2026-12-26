@@ -859,6 +859,7 @@ test("the page has its answer before the control connection is open; without con
       make = async () => {},
       body = async () => "v=0 answer",
       location = "/v1/realtime/calls/rtc_1",
+      status = 201,
     } = {},
   ) => {
     const asked = [];
@@ -893,8 +894,8 @@ test("the page has its answer before the control connection is open; without con
           }
           await make(init.signal);
           return {
-            ok: true,
-            status: 201,
+            ok: status < 300,
+            status,
             text: body,
             headers: new Headers(location ? { location } : {}),
           };
@@ -1026,6 +1027,15 @@ test("the page has its answer before the control connection is open; without con
   assert.deepEqual(await failure({ location: null }), ["no_call_id", "unknown", ["call"]]);
   assert.deepEqual(await failure({ location: "/calls/x" }), ["no_call_id", "unknown", ["call"]]);
   assert.deepEqual(await failure({ make: lostBody }), ["network_error", "unknown", ["call"]]);
+  for (const [status, ran] of [
+    [401, "no"],
+    [429, "no"],
+    [500, "unknown"],
+    [502, "unknown"],
+    [503, "unknown"],
+    [504, "unknown"],
+  ])
+    assert.equal((await failure({ status }))[1], ran, `${status}`);
 });
 
 const MEMORIES = [
@@ -1103,6 +1113,7 @@ test("nothing is counted only when the service has certainly made no call", asyn
   ]) {
     const s = await startCall({ call: A, refuse });
     assert.equal(s.res.status, 502, name);
+    assert.equal((await s.res.json()).retryable, usd < 0.12, name);
     assert.equal(facts(s.admin.rows[0]).usd, usd, name);
     assert.deepEqual([s.admin.rows[0].status, s.admin.rows[0].latency_ms], ["ok", 0], name);
   }
@@ -1121,6 +1132,23 @@ test("nothing is counted only when the service has certainly made no call", asyn
   go();
   await starting;
   assert.equal(facts(admin.rows[0]).usd, 0.12);
+  // Accepted, and the page had closed the row before: when the hang-up is not certain, the same.
+  const gone = fakeDb({ slow: 5 });
+  let accept;
+  const asked = startCall({
+    admin: gone,
+    call: A,
+    hold: true,
+    sure: false,
+    until: new Promise((r) => (accept = r)),
+  });
+  while (!gone.provider?.asked) await new Promise((r) => setTimeout(r, 1));
+  await startCall({ admin: gone, report: { call: A, engine: "direct", idle: true } });
+  accept();
+  assert.equal((await asked).res.status, 409);
+  for (let i = 0; i < 200 && facts(gone.rows[0]).usd !== 0.12; i++)
+    await new Promise((r) => setTimeout(r, 5));
+  assert.equal(facts(gone.rows[0]).usd, 0.12);
   // Its name could not be saved: hung up, and counted.
   const unsaved = fakeDb({ saves: (c) => !/"pid"/.test(c.error ?? "") });
   await startCall({ admin: unsaved, call: A, hold: true });
