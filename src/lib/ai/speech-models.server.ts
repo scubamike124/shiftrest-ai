@@ -48,9 +48,19 @@ export async function withSpeechModel<T extends { res: Response }>(
     return { ...(await ask(m.next, true)), model: m.next };
   const first = await ask(m.now, false);
   if (!refused(first.res.status)) return { ...first, model: m.now };
+  const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
+  const replaced = () => {
+    refusedUntil[role] = Date.now() + REFUSED_MS;
+    notifyOwnerAsync({
+      severity: "warning",
+      service: role === "read" ? "tts" : "stt",
+      message: "speech_model_replaced",
+      meta: { status: first.res.status, model: m.next },
+    });
+  };
   // "There is no such model": remembered whatever becomes of the next one, so that nobody waits twice.
   const gone = first.res.status === 404 || first.res.status === 410;
-  if (gone) refusedUntil[role] = Date.now() + REFUSED_MS;
+  if (gone) replaced();
   const second = await ask(m.next, true);
   // Both refuse: it is the request, not the model.
   if (refused(second.res.status)) {
@@ -58,15 +68,7 @@ export async function withSpeechModel<T extends { res: Response }>(
     return { ...first, model: m.now };
   }
   void first.res.body?.cancel().catch(() => undefined);
-  if (!second.res.ok) return { ...second, model: m.next };
-  refusedUntil[role] = now + REFUSED_MS;
-  const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
-  notifyOwnerAsync({
-    severity: "warning",
-    service: role === "read" ? "tts" : "stt",
-    message: "speech_model_replaced",
-    meta: { status: first.res.status, model: m.next },
-  });
+  if (second.res.ok && !gone) replaced();
   return { ...second, model: m.next };
 }
 
