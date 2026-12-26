@@ -20,6 +20,11 @@ service that is down.
 With `LONG=1` it also plays three answers of 30 s in a row, each with a pause of 2.5 s in the middle, with
 both voices, by tap and hands-free.
 
+With `START=1` it measures the start instead (`start.mjs`): from the tap to the talk with all its steps, and
+apart from it the time to the answer, for 20 talks one after the other, with a slow database and a slow voice
+service, after failures, after leaving the page, and without a network. `START=old` measures a version without
+the fast start. The stand-in for the database has to know `/__delay?ms=` for this.
+
 It proves the page, the client, the money limit and the measuring. It does not prove the real
 services, an iPhone, its microphone, loudspeaker or network.
 

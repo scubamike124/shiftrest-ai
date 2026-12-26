@@ -82,15 +82,18 @@ async function open({ handsFree = false, mic = "ok", wait, headphones = false } 
       const probe = (window.probe = { mics: [], handsFree, loudAt: null, quietAt: null });
       navigator.mediaDevices.getUserMedia = async () => {
         if (mic !== "ok") throw new DOMException("no", mic);
+        if (probe.micMs) await new Promise((r) => setTimeout(r, probe.micMs));
         const ctx = (probe.ctx ??= new AudioContext());
         await ctx.resume();
         const out = ctx.createMediaStreamDestination();
         const zeros = ctx.createConstantSource();
-        zeros.offset.value = 0;
+        zeros.offset.value = 1e-5; // a real microphone is never quite silent
         zeros.connect(out);
         zeros.start();
         probe.out = out;
         probe.mics.push(out.stream.getAudioTracks()[0]);
+        // Somebody who starts to talk without looking at the screen.
+        if (probe.atOnce) setTimeout(() => void probe.ask(), probe.atOnce);
         return out.stream;
       };
       if (headphones) {
@@ -163,6 +166,15 @@ const says = (p, t) => p.getByText(t, { exact: true }).first().waitFor({ timeout
 const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const starts = () => prov.log.filter((l) => l.what === "start").length;
 const closes = () => prov.log.filter((l) => /hangup|session.close/.test(l.what)).length;
+
+if (process.env.START) {
+  const { startScenes } = await import("./start.mjs");
+  await startScenes({ open, prov, sb, check, median, mic, says, starts, closes, count: +count });
+  await prov.close();
+  await br.close();
+  console.log(failed ? `${failed} FAILED` : "ALL PASSED");
+  process.exit(failed ? 1 : 0);
+}
 
 for (const handsFree of +count ? [false, true] : []) {
   const name = handsFree ? "hands-free" : "tap to talk";
@@ -441,7 +453,7 @@ prov.state.refuse = {};
       `${round}. type while it connects: answered in writing; then a talk starts`,
       async () => {
         await mic(p, "Start voice conversation");
-        await says(p, "Connecting…");
+        await p.getByRole("button", { name: "Cancel" }).waitFor({ timeout: 5000 });
         await type("Are you there?");
         await shows("Written answer.", ++written);
         await mic(p, "Start voice conversation"); // also while the written answer is being read out
@@ -517,7 +529,7 @@ prov.state.refuse = {};
   for (const ms of [50, 400, 900, 1500]) {
     await mic(p, "Start voice conversation");
     await p.waitForTimeout(ms);
-    await mic(p, "End voice conversation");
+    await mic(p, /^(Cancel|End voice conversation)$/);
     await p.waitForTimeout(300);
   }
   await mic(p, "Start voice conversation");
