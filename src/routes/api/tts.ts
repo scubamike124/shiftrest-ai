@@ -294,6 +294,7 @@ export const Route = createFileRoute("/api/tts")({
                 if (answer.format.kind === "pcm") pcmGate.notePcm();
                 else pcmGate.noteNotPcm();
               }
+              clearTimeout(timer); // it was for the beginning; collecting a long text takes longer
               // Raw samples for a page that has not asked for them: a file it can play.
               if (audio && answer.format.kind === "pcm" && body.format !== "pcm") {
                 audio = (await wavOf(audio, answer.format.rate)).stream();

@@ -48,6 +48,9 @@ export async function withSpeechModel<T extends { res: Response }>(
     return { ...(await ask(m.next, true)), model: m.next };
   const first = await ask(m.now, false);
   if (!refused(first.res.status)) return { ...first, model: m.now };
+  // "There is no such model": remembered whatever becomes of the next one, so that nobody waits twice.
+  const gone = first.res.status === 404 || first.res.status === 410;
+  if (gone) refusedUntil[role] = Date.now() + REFUSED_MS;
   const second = await ask(m.next, true);
   // Both refuse: it is the request, not the model.
   if (refused(second.res.status)) {
