@@ -814,14 +814,15 @@ test("live voice: only the voice check and the testers' Companion start a call, 
   const refuse = src.indexOf("if (spent > BUDGET_USD)");
   assert.ok(refuse > 0 && refuse < src.indexOf("connectEngine(engine"));
   const call = stripComments(read("src/lib/live/start-call.server.ts"));
-  // Consent first. The booking and the voice service run side by side, but a money or time limit that is
-  // known to be reached stops it, and the page gets no answer before the call is booked.
+  // Consent first, then the booking and the limit per minute; only then the voice service. The page gets no
+  // answer before the row knows the call at the provider.
   const at = [
     "const refused = await consentP",
     "openVoiceCall(",
-    'if (short && typeof (await bookP) === "string")',
-    "connectEngine(opts.engine",
+    "if (limited ||",
     'if (typeof opened === "string")',
+    "connectEngine(opts.engine",
+    "await voiceCall.began(",
     "pageStream(request)",
   ].map((m) => call.indexOf(m, call.indexOf("export async function startLiveCall")));
   assert.ok(at.every((i, n) => i > (at[n - 1] ?? 0)), `permission and the books first: ${at}`);

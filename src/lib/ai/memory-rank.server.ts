@@ -45,12 +45,9 @@ function halfLifeDecay(iso: string | null, halfLifeDays: number): number {
 
 export function scoreMemory(row: Row, intent: string): number {
   const now = Date.now();
-  const expired =
-    row.expires_at && new Date(row.expires_at).getTime() < now ? 1 : 0;
+  const expired = row.expires_at && new Date(row.expires_at).getTime() < now ? 1 : 0;
   const superseded = row.superseded_by ? 1 : 0;
-  const categoryBoost = (INTENT_RELEVANCE[intent] ?? new Set()).has(row.category)
-    ? 1
-    : 0;
+  const categoryBoost = (INTENT_RELEVANCE[intent] ?? new Set()).has(row.category) ? 1 : 0;
 
   return (
     1.6 * (row.pinned ? 1 : 0) +
@@ -69,6 +66,8 @@ export type FetchOpts = {
   intent?: string;
   limit?: number;
   poolSize?: number;
+  /** For a caller that may only read now: the usage bump is handed over instead of being written. */
+  later?: (write: () => Promise<void>) => void;
 };
 
 export async function fetchRankedMemories(
@@ -98,16 +97,13 @@ export async function fetchRankedMemories(
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
 
-  // Fire-and-forget usage bump for the chosen rows.
+  // Fire-and-forget usage bump for the chosen rows (or the caller's, once it may write).
   if (ranked.length > 0) {
     const ids = ranked.map((r) => r.id);
     const nowIso = new Date().toISOString();
-    void (async () => {
+    const bump = async () => {
       try {
-        await admin
-          .from("ai_memory")
-          .update({ last_referenced_at: nowIso })
-          .in("id", ids);
+        await admin.from("ai_memory").update({ last_referenced_at: nowIso }).in("id", ids);
         for (const r of ranked) {
           await admin
             .from("ai_memory")
@@ -117,7 +113,9 @@ export async function fetchRankedMemories(
       } catch {
         // best-effort; never fail the prompt build over a usage bump
       }
-    })();
+    };
+    if (opts.later) opts.later(bump);
+    else void bump();
   }
 
   return ranked;
