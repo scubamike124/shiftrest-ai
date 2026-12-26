@@ -41,6 +41,7 @@ installed globally (for example `PLAYWRIGHT_MODULE=$(npm root -g)/playwright/ind
 |------|----------------|
 | `conversation` | One session: two tap turns, an interruption, a failed transcription and the retry, a typed message, three hands-free turns and Stop; no sentence spoken twice, no two replies at once |
 | `latency-tap`, `latency-handsfree` | Per-stage time from the user's last word to the first reply sound (median, p90) |
+| `whole-answers` | Answers of 30 s in a row, by tap and hands-free, with slow and stalling delivery: each is heard to its end |
 | `trace` | One turn with every page mark and every stand-in request on one clock |
 | `denied` | Microphone refused, then allowed: "Tap to talk" works again |
 | `silence` | A tap with no words ends by itself, says so, and the mic is ready again |

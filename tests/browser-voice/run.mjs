@@ -262,6 +262,44 @@ const scenarios = {
       await s.end();
     }
   },
+  /**
+   * Answers of about 30 s, several in a row, by tap and hands-free, with a voice that arrives slower
+   * than it plays or stops for 3 s in the middle of a clip. Every answer must be heard to its end.
+   */
+  async "whole-answers"() {
+    const LONG =
+      "A ninety minute nap at three works best before a night shift. Keep the room dark and cool, and set your phone aside. " +
+      "Have your last coffee before noon, because it stays in your body for hours. Eat something light when you wake up, and drink a glass of water. " +
+      "Then get ten minutes of bright light before you leave. During the shift, take a short walk every two hours. " +
+      "Wear sunglasses on the way home, and go to bed as soon as you can.";
+    const out = [];
+    for (const [name, handsFree, delays, pauseMs] of [
+      ["tap, quick", false, {}, 0],
+      ["tap, slow", false, { ttsBodyRate: 0.8 }, 0],
+      ["tap, 3 s stop in every clip", false, {}, 3000],
+      ["hands-free, slow", true, { ttsBodyRate: 0.8 }, 0],
+      ["hands-free, 3 s stop in every clip", true, {}, 3000],
+    ]) {
+      const s = await session({ wav: "short-loop.wav", reply: LONG, delays, localPrefs: { handsFreeEnabled: handsFree } });
+      s.srv.state.pauseMs = pauseMs;
+      let sent = 0;
+      try {
+        for (let i = 0; i < turnsWanted; i++) {
+          await s.page.evaluate(() => (window.__heardMs = 0));
+          if (!handsFree || i === 0) await micButton(s.page).tap();
+          await waitFor(s.page, (x) => x.speakingButton, { what: `${name} ${i + 1}: sound`, timeout: 40000 });
+          await waitFor(s.page, (x) => !x.speakingButton && !x.sendingStop, { what: `${name} ${i + 1}: end`, timeout: 150000 });
+          const heard = (await s.page.evaluate(() => window.__heardMs)) / 1000;
+          // The first answer asks for every sentence; later ones repeat most of them from memory.
+          sent ||= s.srv.state.log.filter((l) => l.kind === "tts").reduce((n, l) => n + l.seconds, 0);
+          out.push({ name, turn: i + 1, sent: Math.round(sent * 10) / 10, heard: Math.round(heard * 10) / 10, whole: sent > 24 && heard > sent * 0.95 });
+        }
+      } finally {
+        await s.end();
+      }
+    }
+    return { ok: out.every((x) => x.whole) && out.length === 5 * turnsWanted, answers: out };
+  },
   /** Microphone permission refused, then allowed: the big "Tap to talk" picture must work again. */
   async denied() {
     const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY, permission: "denied" });

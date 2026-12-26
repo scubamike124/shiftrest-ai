@@ -52,7 +52,7 @@ test("every refusal goes through aiFetch, which tells the meter to re-read the s
   const hook = read("src/hooks/use-ai-allowance.ts");
   assert.match(hook, /AI_USAGE_EVENT/);
   assert.match(hook, /markUsed\(\)/);
-  assert.match(page, /<AllowanceMeter[^>]*\/>/);
+  assert.match(page, /<AllowanceNotice \/>/);
 });
 
 test("the meter says 'used up for now' with the next-free time when the server reports none left", () => {

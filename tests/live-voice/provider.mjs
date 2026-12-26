@@ -47,6 +47,11 @@ const page = () => {
               g.gain.value = 0.2;
               osc.connect(g).connect(out);
               osc.start();
+              if (o.holeMs) {
+                const at = ctx.currentTime + o.answerMs / 2000;
+                g.gain.setValueAtTime(0, at);
+                g.gain.setValueAtTime(0.2, at + o.holeMs / 1000);
+              }
               window.event(id, "answer");
               setTimeout(() => {
                 osc.stop();

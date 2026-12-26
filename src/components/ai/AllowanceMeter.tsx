@@ -1,4 +1,4 @@
-import { meterView } from "@/lib/ai/allowance";
+import { allowanceNotice, meterView } from "@/lib/ai/allowance";
 import { useAIAllowance } from "@/hooks/use-ai-allowance";
 import { useSession } from "@/hooks/use-session";
 
@@ -55,5 +55,19 @@ export function AllowanceMeter({
       )}
       {m.detail && <p className="mt-1.5 break-words text-xs text-muted-foreground">{m.detail}</p>}
     </div>
+  );
+}
+
+/** The Companion's line: nothing at all until the allowance is nearly or fully used up. */
+export function AllowanceNotice() {
+  const { session } = useSession();
+  const userId = session?.user?.id ?? null;
+  // Always read, also while nothing is shown: the page takes the account's role from here too.
+  const line = allowanceNotice(useAIAllowance(userId, { pollMs: 60_000 }));
+  if (!userId || !line) return null;
+  return (
+    <p role="status" className="mb-2 break-words text-center text-xs text-muted-foreground">
+      {line}
+    </p>
   );
 }

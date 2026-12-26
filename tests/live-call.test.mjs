@@ -41,6 +41,17 @@ test("nobody speaks for 25 seconds: the call ends", async () => {
   assert.ok(c.booked.at(-1)[0] <= 27);
 });
 
+test("a long answer: its text is there at once, its sound lasts 40 seconds, and the call waits for it", async () => {
+  const c = makeStandIn({ seconds: 600 });
+  c.say({ type: "session.started" });
+  c.say(said("What should I do before nights?"));
+  c.say(answered("Sleep before you go. ".repeat(27))); // 567 characters, about 40 s
+  for (let i = 0; i < 45; i++) await c.second();
+  assert.equal(c.closed, 0, "not cut off after 25 seconds");
+  for (let i = 0; i < 30; i++) await c.second();
+  assert.equal((await c.result).reason, "idle", "then nobody speaks");
+});
+
 test("the minutes or the money end in the middle of an answer: it may finish, then the page ends the call", async () => {
   for (const [limit, setup] of [
     ["minutes", { seconds: 40 }],
