@@ -67,12 +67,13 @@ function ledger({ rows = [], readable = true, table = [...rows], ...rest } = {})
   return db;
 }
 /** OpenAI's connection for reading aloud: `parts` answers are asked for, each comes in two pieces. */
-function reader({ fails = false } = {}) {
+function reader({ fails = false, opensAfter = 1, breaks = false } = {}) {
   const sent = [];
   let opened = 0;
+  let closed = 0;
   class WebSocket {
     on = (type, h) => void ((this.h ??= {})[type] = h);
-    once = (type, h) => type === "open" && setTimeout(h, 1);
+    once = (type, h) => type === "open" && setTimeout(h, opensAfter);
     constructor(url, { headers }) {
       opened++;
       Object.assign(this, { url, headers });
@@ -80,6 +81,7 @@ function reader({ fails = false } = {}) {
     }
     send(data) {
       const e = JSON.parse(data);
+      if (breaks) throw new Error("gone");
       sent.push(e);
       if (e.type !== "response.create") return;
       const say = (x) => setTimeout(() => this.h.message(JSON.stringify(x)), 1);
@@ -87,9 +89,11 @@ function reader({ fails = false } = {}) {
       for (const b of ["AQID", "BAUG"]) say({ type: "response.output_audio.delta", delta: b });
       say({ type: "response.done", response: { status: "completed" } });
     }
-    close() {}
+    close() {
+      closed++;
+    }
   }
-  return { sent, stubs: { ws: { WebSocket } }, opened: () => opened };
+  return { sent, stubs: { ws: { WebSocket } }, opened: () => opened, closed: () => closed };
 }
 const booked = (db) => db.aiLog.filter((r) => r.intent === "ai_fallback");
 const cost = (usd) => ({ error: JSON.stringify({ usd }) });
@@ -180,6 +184,54 @@ test("after 'no credits' the next request does not wait for the gateway first", 
   const k = loadRoute("stt", { db: ledger(), spy: down, env: ENV });
   for (let i = 0; i < 3; i++) await k.post({ request: sttRequest() });
   assert.deepEqual(ways(down), ["gateway", "openai", "gateway", "openai", "openai"]);
+});
+
+test("one service that fails does not take the gateway from the others; a refusal is no failure", async () => {
+  const { gatewayOrDirect } = loadRoute("stt", { db: ledger(), spy: providers(), env: ENV }).load(
+    "src/lib/ai/direct.server.ts",
+  );
+  const ask = async (service, status, alsoDown) => {
+    let asked = false;
+    await gatewayOrDirect(async () => ((asked = true), new Response("", { status })), {
+      userId: USER,
+      service,
+      model: "m",
+      usd: 0.001,
+      direct: async () => new Response("ok"),
+      alsoDown,
+    });
+    return asked;
+  };
+  await ask("stt", 503);
+  await ask("stt", 503);
+  assert.equal(await ask("stt", 200), false);
+  assert.equal(await ask("ai", 200), true);
+  for (let i = 0; i < 3; i++) assert.equal(await ask("tts", 400, () => true), true);
+  // Without credits nobody is served there.
+  await ask("ai", 402);
+  assert.equal(await ask("tts", 200), false);
+});
+
+test("the listener leaves while the connection opens, or it breaks: closed, nothing is read", async () => {
+  const slow = reader({ opensAfter: 60 });
+  const h = loadRoute("tts", { db: ledger(), spy: providers(), env: ENV, stubs: slow.stubs });
+  const leave = new AbortController();
+  const request = new Request(ROUTES.tts(), { signal: leave.signal });
+  setTimeout(() => leave.abort(), 25);
+  assert.notEqual((await h.post({ request })).status, 200);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual([slow.opened(), slow.closed(), slow.sent.length], [1, 1, 1]);
+  const broken = reader({ breaks: true });
+  const k = loadRoute("tts", { db: ledger(), spy: providers(), env: ENV, stubs: broken.stubs });
+  assert.equal((await k.post({ request: ROUTES.tts() })).status, 503);
+  assert.equal(broken.closed(), 1);
+});
+
+test("the gateway knows neither model: OpenAI answers", async () => {
+  const spy = providers({ gateway: 404 });
+  const h = loadRoute("stt", { db: ledger(), spy, env: ENV });
+  assert.equal((await h.post({ request: sttRequest() })).status, 200);
+  assert.deepEqual(ways(spy), ["gateway", "gateway", "openai"]);
 });
 
 test("a long text is read in parts, whole, with one connection", async () => {

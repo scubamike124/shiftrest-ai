@@ -9,8 +9,25 @@ const OLD = { tts: "openai/gpt-4o-mini-tts", stt: "openai/gpt-4o-mini-transcribe
 const NEW = { tts: "google/gemini-2.5-flash-tts", stt: "google/gemini-3.5-transcribe" };
 const SAMPLES = new Uint8Array(4800).fill(7);
 
+/** Three pieces, each after `ms`, unless the request is given up. */
+const slowly = (ms, signal) => {
+  let n = 0;
+  return new ReadableStream({
+    async pull(c) {
+      if (n++ === 3) return c.close();
+      await new Promise((r) => setTimeout(r, ms));
+      signal?.throwIfAborted();
+      c.enqueue(SAMPLES);
+    },
+  });
+};
 /** `off`: the status with which the gateway refuses the old models. */
-function gateway({ off = null, bad = false, type = "audio/L16;codec=pcm;rate=24000" } = {}) {
+function gateway({
+  off = null,
+  bad = false,
+  drip = 0,
+  type = "audio/L16;codec=pcm;rate=24000",
+} = {}) {
   const asked = [];
   return {
     asked,
@@ -22,7 +39,9 @@ function gateway({ off = null, bad = false, type = "audio/L16;codec=pcm;rate=240
         return Response.json({ error: { message: "no" } }, { status: off ?? 400 });
       if (!speech) return Response.json({ text: "When should I nap?" });
       return body.model.startsWith("google/")
-        ? new Response(SAMPLES, { headers: type ? { "content-type": type } : {} })
+        ? new Response(drip ? slowly(drip, init.signal) : SAMPLES, {
+            headers: type ? { "content-type": type } : {},
+          })
         : new Response(new Uint8Array([0xff, 0xf3, 1, 2]), {
             headers: { "content-type": "audio/mpeg" },
           });
@@ -112,6 +131,14 @@ test("its raw samples: played while they come in, or a whole WAV file for everyb
     assert.deepEqual([v.getUint32(0), v.getUint32(8)], [0x52494646, 0x57415645]); // RIFF, WAVE
     assert.deepEqual([v.getUint32(24, true), v.getUint32(40, true)], [24000, SAMPLES.length]);
   }
+});
+
+test("a long text that takes longer than the wait for its beginning is not cut off", async () => {
+  // The route waits 12 s for the beginning; here the clock runs a hundred times faster.
+  const h = loadRoute("tts", { db: fakeDb(), spy: gateway({ drip: 60 }), fast: 100 });
+  const res = await h.post({ request: say({ next: true }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.arrayBuffer()).byteLength, 44 + 3 * SAMPLES.length);
 });
 
 test("each voice people can choose has a successor", () => {

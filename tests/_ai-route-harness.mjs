@@ -205,7 +205,7 @@ export function provider({
  * Load a real route handler. `stubs` overrides or adds module stubs; pass
  * `realContext: true` to build the real system prompt (for measuring it).
  */
-export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env = {} }) {
+export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env = {}, fast = 1 }) {
   const alerts = [];
   const logs = [];
   const base = {
@@ -258,15 +258,17 @@ export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env 
     AbortController,
     AbortSignal,
     Intl,
-    setTimeout,
+    // `fast`: how many times faster the timers of the code run.
+    setTimeout: (f, ms, ...a) => setTimeout(f, ms / fast, ...a),
     clearTimeout,
     Promise,
     Date,
     Math,
     JSON,
   };
-  const mod = makeLoader({ ...base, ...stubs }, globals)(`src/routes/api/${file}.ts`);
-  return { post: mod.Route.server.handlers.POST, alerts, logs };
+  const load = makeLoader({ ...base, ...stubs }, globals);
+  const mod = load(`src/routes/api/${file}.ts`);
+  return { post: mod.Route.server.handlers.POST, alerts, logs, load };
 }
 
 export const jsonRequest = (body, path = "/api/ai") =>

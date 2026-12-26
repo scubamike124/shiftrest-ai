@@ -417,7 +417,7 @@ prov.state.refuse = {};
       await says(p, "Tap the mic to go on");
       await p.evaluate(() => (window.probe.loudAt = null));
       await type("And coffee?");
-      await shows(typedReply, spoken++);
+      await shows(typedReply, ++spoken);
       await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
       if (process.env.SHOTS && round === 1)
         await p.screenshot({ path: `${process.env.SHOTS}/companion-typed-in-talk.png` });
@@ -429,7 +429,7 @@ prov.state.refuse = {};
       `${round}. type during an answer: it stops, and the typed one is answered`,
       async () => {
         await type("Shorter, please.");
-        await shows(typedReply, spoken++);
+        await shows(typedReply, ++spoken);
         await says(p, "Tap the mic to go on");
         await quiet();
         await p
@@ -443,7 +443,7 @@ prov.state.refuse = {};
         await mic(p, "Start voice conversation");
         await says(p, "Connecting…");
         await type("Are you there?");
-        await shows("Written answer.", written++);
+        await shows("Written answer.", ++written);
         await mic(p, "Start voice conversation"); // also while the written answer is being read out
         await ask();
         await quiet();
@@ -468,14 +468,14 @@ prov.state.refuse = {};
       await ask();
       await quiet();
       await type("And coffee?");
-      await shows(typedReply, spoken++);
+      await shows(typedReply, ++spoken);
       await quiet();
       await ask();
       await quiet();
       await mic(p, "End voice conversation");
       await p.locator("#hands-free-toggle").tap();
       await type("Thank you.");
-      await shows("Written answer.", written++);
+      await shows("Written answer.", ++written);
     });
   }
   await step(
@@ -487,7 +487,7 @@ prov.state.refuse = {};
       await ask();
       await quiet();
       await type("Hello?");
-      await shows("Written answer.", written++);
+      await shows("Written answer.", ++written);
       prov.state.opts = opts;
     },
   );

@@ -132,6 +132,8 @@ export class LiveClient {
   private micChangedAt = 0;
   /** The voice service is making an answer; it tells so on the data channel. */
   private answering = false;
+  /** An answer has begun and may still be sounding, also when the page has not heard it yet. */
+  private sounding = false;
   /** A typed message on its way; `asked` once its answer has been asked for. */
   private typed: Typed | null = null;
   /** The one that the answer just begun seemed to be for. */
@@ -168,7 +170,7 @@ export class LiveClient {
     this.early = "";
     this.loudPolls = this.quietPolls = 0;
     this.oldTextUntil = 0;
-    this.answering = false;
+    this.answering = this.sounding = false;
     this.typed = this.taken = null;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
@@ -289,7 +291,7 @@ export class LiveClient {
     this.oldIsOver();
     this.replyStarted = false;
     this.early = this.userText = "";
-    const typed: Typed = { text, asked: false, stale: this.answering };
+    const typed: Typed = { text, asked: false, stale: this.answering || this.sounding };
     this.typed = typed;
     this.command({
       type: "conversation.item.create",
@@ -301,7 +303,7 @@ export class LiveClient {
       },
     });
     // An answer is made faster than it is spoken: what is made already goes on sounding by itself.
-    if (this.answering || this.status === "speaking")
+    if (this.answering || this.sounding || this.status === "speaking")
       this.command({ type: "output_audio_buffer.clear" });
     if (this.answering) {
       this.command({ type: "response.cancel" });
@@ -379,11 +381,13 @@ export class LiveClient {
     }
     const { type } = e;
     if (type === "response.created") {
-      this.answering = true;
+      this.answering = this.sounding = true;
       if (this.typed?.asked) {
         this.taken = this.typed;
         this.typed = null;
       }
+    } else if (type === "output_audio_buffer.stopped" || type === "output_audio_buffer.cleared") {
+      this.sounding = this.answering;
     } else if (type === "response.done") {
       this.answering = false;
       this.taken = null;
@@ -513,6 +517,7 @@ export class LiveClient {
     this.oldTextUntil = now + OLD_TEXT_MS;
     this.loudPolls = 0;
     this.quietPolls = 2;
+    this.sounding = false;
     this.answered();
     this.userTurn(); // its text can arrive after the answer has begun
     if (this.closing) return this.finish(this.closing);

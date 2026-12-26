@@ -525,6 +525,30 @@ test("typing during an answer: it stops, its rest is not shown as the next one, 
   assert.equal(r.client.status, "waiting");
 });
 
+test("typing in the first moment of an answer, before the page has noticed it: it stops too", async () => {
+  const r = rig();
+  await r.open("tap");
+  const [pc] = r.pcs;
+  await r.server({ t: "text", who: "user", d: "Tell me all about naps." });
+  pc.says("response.created");
+  pc.says("response.done"); // made in a moment, and its sound has only begun
+  r.loud(true);
+  await r.pass(100);
+  assert.notEqual(r.client.status, "speaking");
+  r.client.say("Just the length, please.");
+  assert.ok(pc.commands.includes("output_audio_buffer.clear"));
+  // Once a sound is over there is nothing to stop.
+  r.loud(false);
+  pc.says("output_audio_buffer.cleared");
+  pc.says("response.created");
+  await r.reply("Twenty minutes.");
+  pc.says("response.done");
+  pc.says("output_audio_buffer.stopped");
+  const before = pc.commands.length;
+  r.client.say("Thanks.");
+  assert.ok(!pc.commands.slice(before).includes("output_audio_buffer.clear"));
+});
+
 test("typing while an answer that is made already is still being spoken: its sound stops first", async () => {
   const r = rig();
   await r.open("tap");

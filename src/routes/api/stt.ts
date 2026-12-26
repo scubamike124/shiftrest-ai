@@ -80,7 +80,8 @@ export const Route = createFileRoute("/api/stt")({
           let upstream: Response;
           let model: string;
           try {
-            const { refused, withSpeechModel } = await import("@/lib/ai/speech-models.server");
+            const { gone, refused, withSpeechModel } =
+              await import("@/lib/ai/speech-models.server");
             const {
               askOpenAI,
               audioBytesPerSecond,
@@ -119,7 +120,7 @@ export const Route = createFileRoute("/api/stt")({
                   model: DIRECT_STT_MODEL,
                   usd: DIRECT_USD.transcription(file.size, await audioBytesPerSecond(file)),
                   direct: askOpenAI("/audio/transcriptions", direct),
-                  alsoDown: (status) => next && refused(status),
+                  alsoDown: (status) => gone(status) || (next && refused(status)),
                   gatewayMs: 12_000,
                 });
             upstream = answer.res;

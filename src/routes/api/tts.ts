@@ -237,7 +237,7 @@ export const Route = createFileRoute("/api/tts")({
           const preparedMs = upstreamStartedAt - startedAt;
           let model: string;
           try {
-            const { geminiSpeechBody, nextInUse, refused, wavOf, withSpeechModel } =
+            const { geminiSpeechBody, gone, nextInUse, refused, wavOf, withSpeechModel } =
               await import("@/lib/ai/speech-models.server");
             const { DIRECT_USD, gatewayOrDirect } = await import("@/lib/ai/direct.server");
             const { REALTIME_MODEL } = await import("@/lib/live/realtime-control.server");
@@ -300,7 +300,7 @@ export const Route = createFileRoute("/api/tts")({
                 const speech = { input, voice: merged.voiceId, speed: merged.speed, instructions };
                 return readAloud(key, speech, signal);
               },
-              alsoDown: (status: number) => result.next && refused(status),
+              alsoDown: (status: number) => gone(status) || (result.next && refused(status)),
               signal: ctrl.signal,
               gatewayMs: nextInUse("read") ? wholeClipMs : 6000,
             };
@@ -325,6 +325,7 @@ export const Route = createFileRoute("/api/tts")({
                 if (answer.format.kind === "pcm") pcmGate.notePcm();
                 else pcmGate.noteNotPcm();
               }
+              clearTimeout(timer); // it was for the beginning; collecting a long text takes longer
               // Raw samples for a page that has not asked for them: a file it can play.
               if (audio && answer.format.kind === "pcm" && body.format !== "pcm") {
                 audio = (await wavOf(audio, answer.format.rate)).stream();
