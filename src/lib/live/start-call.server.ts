@@ -31,6 +31,7 @@ import {
   type RealtimeUsage,
 } from "./live-pricing";
 import { endLostCalls, isCallId, openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
+import { LIVE_ENGINE } from "./live-access.server";
 import { liveVoice } from "./live-voices";
 import { BUDGET_USD, spentUsd } from "./voice-money.server";
 
@@ -55,7 +56,10 @@ const NOT_NOW = {
   code: AI_REFUSAL.BUDGET_UNAVAILABLE,
   retryable: true,
 };
-export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
+export const VOICE_NAMES: Record<LiveEngine, string> = {
+  direct: "The live voice",
+  gateway: "The second live voice",
+};
 const KEY_NAMES: Record<LiveEngine, string> = {
   direct: "OPENAI_API_KEY",
   gateway: "LOVABLE_API_KEY",
@@ -87,7 +91,7 @@ const json = (status: number, body: Record<string, unknown>) =>
   });
 
 /**
- * Can this tester start a call with at least one of the two voices? When not (money or minutes used up, or no
+ * Can this tester start a call? When not (money or minutes used up, or no
  * key), the Companion of before comes back. Throws when it cannot be known.
  */
 export async function voiceReady(admin: SupabaseClient, userId: string): Promise<boolean> {
@@ -95,9 +99,8 @@ export async function voiceReady(admin: SupabaseClient, userId: string): Promise
   const [spent, time] = await Promise.all([spentUsd(admin), voiceTimeLeft(admin, userId)]);
   return (
     time.seconds >= LIVE_LIMITS.SHORTEST_CALL_SECONDS &&
-    (["direct", "gateway"] as const).some(
-      (e) => engineKey(e) && spent + bookedUsd(e, LIVE_LIMITS.BLOCK_SECONDS, 0) <= BUDGET_USD,
-    )
+    !!engineKey(LIVE_ENGINE) &&
+    spent + bookedUsd(LIVE_ENGINE, LIVE_LIMITS.BLOCK_SECONDS, 0) <= BUDGET_USD
   );
 }
 

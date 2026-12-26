@@ -126,8 +126,6 @@ import { CrisisSupportCard } from "@/components/safety/CrisisSupportCard";
  */
 const MIC_TOAST = { position: "top-center" } as const;
 
-const TEST_VOICE = "restpilot.testVoice";
-
 /** Inside a tap. The iPhone's silent switch must not mute what is said here (audio-session.ts). */
 function prepareVoicePlayback() {
   preferPlaybackSession();
@@ -259,6 +257,14 @@ export function LiveCompanion() {
       });
     },
     onUserTurn: (said) => offerActionFor(said),
+    onUnanswered: (text) => {
+      setMessages((cur) =>
+        cur[cur.length - 1]?.role === "user" && cur[cur.length - 1].content === text
+          ? cur.slice(0, -1)
+          : cur,
+      );
+      setResend(text);
+    },
     onCrisis: () => {
       // As for a typed message: the card, and the fixed caring reply in the phone's own voice.
       setCrisisCard(true);
@@ -272,24 +278,16 @@ export function LiveCompanion() {
       else if (end === "mic_failed" || end === "mic_lost") track({ event: "mic_error" });
       else if (end === "provider" || end === "network" || end === "connect" || end === "refused")
         track({ event: "voice_turn_failed", stage: "ai" });
-      // A pause is nothing that has gone wrong: it is said where the microphone is, and stays there.
-      if (end === "idle") setPaused(line);
-      else if (line && end !== "mic_denied") toast(line, MIC_TOAST);
+      // Why the talk is over is said where the microphone is, and stays there until the next tap. Never
+      // in a message over the page.
+      if (end !== "mic_denied") setPaused(line);
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
   const [paused, setPaused] = useState<string | null>(null);
-  // Testers compare the two voice services by ear. A is the cheaper one.
-  const [voice, setVoice] = useState<"A" | "B">(() =>
-    localStorage.getItem(TEST_VOICE) === "B" ? "B" : "A",
-  );
-  const chooseVoice = (v: "A" | "B") => {
-    if (v === voice) return;
-    live.end(); // the next talk has the other voice
-    localStorage.setItem(TEST_VOICE, v);
-    setVoice(v);
-  };
+  /** A typed message that a talk could not take; it is answered as text. */
+  const [resend, setResend] = useState<string | null>(null);
 
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
   const navigate = useNavigate();
@@ -658,7 +656,11 @@ export function LiveCompanion() {
       live.tap();
       return;
     }
-    if (sending) return;
+    // Talking takes over from an answer that is still being written.
+    if (sending) {
+      abortRef.current?.abort();
+      setSending(false);
+    }
     // AI permission is asked before the microphone opens. When it is already given this stays
     // synchronous, so the tap still counts for the microphone and the sound.
     if (getAIConsentState().status !== "granted") {
@@ -679,7 +681,6 @@ export function LiveCompanion() {
     lastTurnViaVoiceRef.current = true;
     live.start(
       localPrefs.handsFreeEnabled ? "handsfree" : "tap",
-      voice === "B" ? "gateway" : "direct",
       withoutCrisisTurns(messages.filter((m) => m.content.trim())).map((m) => ({
         role: m.role,
         content: m.content,
@@ -802,7 +803,7 @@ export function LiveCompanion() {
     const d = describeAction(action);
     const content = leading ?? d.title;
     setMessages([...base, { role: "assistant", content, action, actionDone: null }]);
-    void speakIfEnabled(content);
+    if (!live.active) void speakIfEnabled(content); // never over a talk
   }
 
   function handleQuickAction(id: CompanionQuickActionId) {
@@ -841,8 +842,11 @@ export function LiveCompanion() {
     // streaming. It never stops the conversation.
     const crisis = showCardOnCrisis(text, () => setCrisisCard(true));
     if (sending) return;
-    live.end(); // typing takes over from talking
-    const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
+    if (crisis) live.end();
+    const baseMessages: Msg[] = [
+      ...messages.map((m) => (m.live ? { ...m, live: false } : m)),
+      { role: "user", content: text },
+    ];
     setMessages(baseMessages);
     followRef.current = !microphone && !crisis;
     setPaused(null);
@@ -866,6 +870,7 @@ export function LiveCompanion() {
       }
       if (isNo(text)) {
         setPendingSoundIntent(null);
+        live.end();
         const reply = "Okay, cancelled.";
         setMessages([...baseMessages, { role: "assistant", content: reply }]);
         void speakIfEnabled(reply);
@@ -878,6 +883,7 @@ export function LiveCompanion() {
     // answer as if one had been set.
     const noAlarm = crisis ? null : alarmNotice();
     if (noAlarm && parseIntent(text).intent.kind === "wake_at") {
+      live.end();
       setMessages([...baseMessages, { role: "assistant", content: noAlarm }]);
       void speakIfEnabled(noAlarm);
       return;
@@ -942,6 +948,9 @@ export function LiveCompanion() {
       }
     }
 
+    // In a running talk the same voice answers. While it is still connecting, the text goes first.
+    if (!crisis && live.say(text)) return;
+    live.end();
     setSending(true);
     abortRef.current?.abort();
     const ac = new AbortController();
@@ -1168,6 +1177,12 @@ export function LiveCompanion() {
   useEffect(() => {
     if (crisisCard) document.getElementById("crisis-card")?.scrollIntoView({ block: "center" });
   }, [crisisCard]);
+
+  useEffect(() => {
+    if (resend === null) return;
+    setResend(null);
+    void handleSend(undefined, resend);
+  }, [resend]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Render ─────────────────────────────────────────────────────
   if (signedIn === null) {
@@ -1710,23 +1725,6 @@ export function LiveCompanion() {
 
       {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
       <div className={COMPANION_DOCK}>
-        {localPrefs.voiceInputEnabled && (
-          <div className="mb-1.5 flex justify-center gap-2" role="group" aria-label="Voice to test">
-            {(["A", "B"] as const).map((v) => (
-              <Button
-                key={v}
-                type="button"
-                size="sm"
-                variant={voice === v ? "default" : "outline"}
-                aria-pressed={voice === v}
-                onClick={() => chooseVoice(v)}
-              >
-                Voice {v}
-              </Button>
-            ))}
-          </div>
-        )}
-
         {/* Voice-replies status badge */}
         {(companionOn || live.active || paused) && (
           <div
@@ -1805,7 +1803,6 @@ export function LiveCompanion() {
                       : "Talk again"
               }
               aria-pressed={live.active}
-              disabled={sending}
               onClick={() => void handleMicTap()}
             >
               {live.status === "connecting" ? (

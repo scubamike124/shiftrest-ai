@@ -13,6 +13,45 @@ const page = () => {
     const out = ctx.createMediaStreamDestination();
     window.calls[id] = { pc, ctx };
     pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
+    let channel = null;
+    const tell = (type) => channel?.readyState === "open" && channel.send(JSON.stringify({ type }));
+    let playing = null; // the answer that is being spoken
+    const finish = () => {
+      if (!playing) return;
+      clearTimeout(playing.end);
+      playing.osc.stop();
+      playing = null;
+      window.event(id, "done");
+      tell("response.done");
+    };
+    const speak = (o, what) => {
+      const osc = ctx.createOscillator(),
+        g = ctx.createGain();
+      osc.frequency.value = 220;
+      g.gain.value = 0.2;
+      osc.connect(g).connect(out);
+      osc.start();
+      if (o.holeMs) {
+        const at = ctx.currentTime + o.answerMs / 2000;
+        g.gain.setValueAtTime(0, at);
+        g.gain.setValueAtTime(0.2, at + o.holeMs / 1000);
+      }
+      window.event(id, what);
+      playing = { osc, end: setTimeout(finish, o.answerMs) };
+    };
+    pc.ondatachannel = (e) => {
+      channel = e.channel;
+      channel.onmessage = (m) => {
+        const c = JSON.parse(m.data);
+        const o = window.behave ?? opts;
+        if (c.type === "conversation.item.create") window.event(id, "typed", c.item);
+        else if (c.type === "response.cancel") finish();
+        else if (c.type === "response.create" && !o.deaf) {
+          tell("response.created");
+          setTimeout(() => speak(o, "answer-typed"), o.thinkMs);
+        }
+      };
+    };
     pc.ontrack = (e) => {
       const el = new Audio();
       el.muted = true;
@@ -33,7 +72,7 @@ const page = () => {
         if (Math.sqrt(s / d.length) > 0.01) {
           voiced += 20;
           quietAt = now;
-        } else if (voiced > 300 && !busy && now - quietAt > 500) {
+        } else if (voiced > 300 && !busy && !playing && now - quietAt > 500) {
           voiced = 0;
           busy = true;
           setTimeout(
@@ -41,23 +80,9 @@ const page = () => {
               const o = window.behave ?? opts;
               window.event(id, "heard");
               if (o.mute) return void (busy = false);
-              const osc = ctx.createOscillator(),
-                g = ctx.createGain();
-              osc.frequency.value = 220;
-              g.gain.value = 0.2;
-              osc.connect(g).connect(out);
-              osc.start();
-              if (o.holeMs) {
-                const at = ctx.currentTime + o.answerMs / 2000;
-                g.gain.setValueAtTime(0, at);
-                g.gain.setValueAtTime(0.2, at + o.holeMs / 1000);
-              }
-              window.event(id, "answer");
-              setTimeout(() => {
-                osc.stop();
-                window.event(id, "done");
-                busy = false;
-              }, o.answerMs);
+              tell("response.created");
+              speak(o, "answer");
+              busy = false;
             },
             (window.behave ?? opts).thinkMs,
           );
@@ -91,12 +116,18 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
     textLateMs: 0,
     heard: "When should I nap?",
     reply: "Try a short nap now, then dim the lights.",
+    typedReply: "Two hours before bed is early enough for it.",
     opts: { thinkMs, answerMs },
   };
   const send = (id, e) =>
     socks.get(id)?.ws.send(JSON.stringify({ event_id: `e${log.length}${Math.random()}`, ...e }));
-  await p.exposeFunction("event", async (id, what) => {
+  await p.exposeFunction("event", async (id, what, item) => {
     log.push({ id, what, at: Date.now() });
+    if (what === "typed") {
+      log.push({ what: "text", text: item.content[0].text });
+      send(id, { type: "conversation.item.added", item });
+      send(id, { type: "conversation.item.done", item });
+    }
     const live = socks.get(id)?.kind === "live";
     if (what === "heard")
       send(
@@ -109,9 +140,11 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
               transcript: state.heard,
             },
       );
+    const typed = what === "answer-typed";
+    if (typed) what = "answer";
     if (what === "answer") await new Promise((r) => setTimeout(r, state.textLateMs));
     if (what === "answer")
-      for (const w of state.reply.split(/(?<= )/))
+      for (const w of (typed ? state.typedReply : state.reply).split(/(?<= )/))
         send(id, {
           type: live ? "session.output_transcript.delta" : "response.output_audio_transcript.delta",
           delta: w,

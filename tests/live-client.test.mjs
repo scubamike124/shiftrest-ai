@@ -30,7 +30,16 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
   };
   const mics = [];
   const log = [];
-  const out = { answers: [], status: [], ends: [], turns: [], text: [], crisis: 0, aborted: false };
+  const out = {
+    answers: [],
+    status: [],
+    ends: [],
+    turns: [],
+    text: [],
+    unanswered: [],
+    crisis: 0,
+    aborted: false,
+  };
   const track = () => {
     const h = {};
     const t = {
@@ -97,7 +106,12 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
         addTrack: (t) => ((pc.sending = t), { replaceTrack: async (x) => void (pc.sending = x) }),
         createDataChannel: () => ({
           readyState: "open",
-          send: (d) => pc.commands.push(JSON.parse(d).type),
+          send: (d) => {
+            const c = JSON.parse(d);
+            pc.commands.push(c.type);
+            if (c.item) pc.typed = c.item;
+          },
+          addEventListener: (_n, f) => (pc.says = (type) => f({ data: JSON.stringify({ type }) })),
           close() {},
         }),
         createOffer: async () => ({ sdp: "v=0 offer" }),
@@ -131,6 +145,7 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
     onStatus: (s) => out.status.push(s),
     onText: (who, d) => out.text.push([who, d]),
     onUserTurn: (t) => out.turns.push(t),
+    onUnanswered: (t) => out.unanswered.push(t),
     onAnswer: (a) => out.answers.push({ ...a }),
     onCrisis: () => out.crisis++,
     onEnd: (end, line) => out.ends.push([end, line]),
@@ -453,6 +468,77 @@ test("a call that never connects ends after 15 seconds", async () => {
   closedAll(r);
 });
 
+test("typing in a running talk: the same voice answers, and the talk goes on", async () => {
+  for (const mode of ["tap", "handsfree"]) {
+    const r = rig();
+    await r.open(mode);
+    const [pc] = r.pcs;
+    await r.server({ t: "text", who: "user", d: "Can I nap?" });
+    pc.says("response.created");
+    await r.reply("Twenty minutes are enough.");
+    pc.says("response.done");
+    assert.equal(r.client.say("And coffee?"), true, mode);
+    assert.deepEqual(pc.commands, ["conversation.item.create", "response.create"]);
+    assert.equal(pc.typed.content[0].text, "And coffee?");
+    assert.match(pc.typed.id, /^typed_/);
+    assert.equal(r.client.status, "thinking");
+    // The server passes it on for the crisis rule and the memory; the page shows it already.
+    await r.server({ t: "text", who: "user", d: "And coffee?", typed: true });
+    pc.says("response.created");
+    await r.reply("Not after noon.");
+    pc.says("response.done");
+    assert.equal(r.client.status, mode === "tap" ? "waiting" : "listening");
+    assert.ok(!r.out.text.some((t) => JSON.stringify(t).includes("coffee")));
+    assert.match(JSON.stringify(r.out.text), /Not after noon/);
+    await r.pass(6000);
+    assert.deepEqual([r.out.ends.length, r.out.unanswered.length], [0, 0]);
+  }
+});
+
+test("typing during an answer: it stops, its rest is not shown as the next one, then the new one is heard", async () => {
+  const r = rig();
+  await r.open("tap");
+  const [pc] = r.pcs;
+  await r.server({ t: "text", who: "user", d: "Tell me all about naps." });
+  pc.says("response.created");
+  await r.server({ t: "text", who: "assistant", d: "Naps are a long story: " });
+  r.loud(true);
+  await r.pass(1500);
+  r.client.say("Just the length, please.");
+  assert.deepEqual(pc.commands, [
+    "conversation.item.create",
+    "response.cancel",
+    "output_audio_buffer.clear",
+  ]);
+  await r.server({ t: "text", who: "assistant", d: "they began long ago" });
+  r.loud(false);
+  pc.says("response.done");
+  assert.equal(pc.commands.at(-1), "response.create");
+  pc.says("response.created");
+  assert.equal(r.audio.muted, false);
+  await r.reply("Twenty minutes.");
+  const shown = JSON.stringify(r.out.text);
+  assert.doesNotMatch(shown, /long ago/);
+  assert.match(shown, /Twenty minutes/);
+  assert.equal(r.client.status, "waiting");
+});
+
+test("typing while it connects, or a service that does not take it: the page answers as text, nothing hangs", async () => {
+  const r = rig();
+  void r.client.start("tap", {});
+  await r.flush();
+  assert.equal(r.client.say("Hello?"), false);
+  r.client.end();
+
+  const s = rig();
+  await s.open("handsfree");
+  assert.equal(s.client.say("Hello?"), true);
+  await s.pass(5100);
+  assert.deepEqual(s.out.unanswered, ["Hello?"]);
+  assert.deepEqual(s.out.ends, [["user", null]]);
+  closedAll(s);
+});
+
 test("leaving while the microphone question is open: the late microphone is closed again", async () => {
   const r = rig();
   void r.client.start("tap", {});
@@ -613,7 +699,7 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
     /await endReportedCall\([\s\S]*return saveCheckResult\(/,
   );
   const page = read("src/components/companion/LiveCompanion.tsx");
-  assert.match(page, /if \(end === "idle"\) setPaused\(line\);/);
+  assert.match(page, /if \(end !== "mic_denied"\) setPaused\(line\);/);
   const tap = page.slice(page.indexOf("async function handleMicTap("));
   assert.ok(tap.indexOf('getAIConsentState().status !== "granted"') < tap.indexOf("live.start("));
   assert.match(
@@ -621,7 +707,12 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
     /if \(!localPrefs\.actionSuggestionsEnabled \|\| hasCrisisCue\(said\)\) return;/,
   );
   assert.match(page, /<audio ref=\{live\.audioRef\} playsInline/);
-  assert.match(page, /voice === "B" \? "gateway" : "direct"/);
+  // One voice, chosen by the owner; a remembered choice on the phone does not matter.
+  for (const src of [page, hook, read("src/routes/api/live.ts")])
+    assert.doesNotMatch(src, /Voice [AB]\b|testVoice|x-live-engine|"gateway"/);
+  // Why a talk is over is said at the microphone, never in a message over the page.
+  assert.doesNotMatch(page.slice(page.indexOf("onEnd: ("), page.indexOf("quiet: ()")), /toast/);
+  assert.match(page, /if \(!crisis && live\.say\(text\)\) return;\s*live\.end\(\);/);
 });
 
 test("testers only: page, server function and both methods of the route ask the same server rule", async () => {
