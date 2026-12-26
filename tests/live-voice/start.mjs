@@ -200,6 +200,51 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
     expect("and the next talk works", (await series(p, 1, 200)).length === 1, "");
     await c.close();
   });
+  await scene("short word first", async () => {
+    // Tap to talk, while it connects: a short sound, a second of silence, then the question.
+    const { p, c } = await open();
+    await slow(500);
+    await watch(p, 250);
+    await p.waitForTimeout(1500);
+    await mic(p, "Start voice conversation");
+    await p.waitForFunction(() => window.probe.out);
+    const from = prov.log.length;
+    await p.evaluate(async () => {
+      const w = window.probe;
+      const o = w.ctx.createOscillator();
+      const g = w.ctx.createGain();
+      g.gain.value = 0.2;
+      o.connect(g).connect(w.out);
+      o.start(w.ctx.currentTime + 0.2);
+      o.stop(w.ctx.currentTime + 0.8);
+      await new Promise((r) => (o.onended = r));
+      await new Promise((r) => setTimeout(r, 1000));
+      await w.ask();
+    });
+    const answers = () =>
+      p
+        .locator('[role="log"]')
+        .evaluate((l) => l.innerText.split("Try a short nap now").length - 1);
+    for (let i = 0; i < 40 && (await answers()) < 2; i++) await p.waitForTimeout(500);
+    await p.evaluate(() => (window.probe.loudAt = null));
+    await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 10_000 });
+    await p.waitForFunction(() => performance.now() - window.probe.quietAt > 1200, null, {
+      timeout: 20_000,
+    });
+    const words = Math.max(
+      0,
+      ...prov.log
+        .slice(from)
+        .filter((l) => l.what === "heard")
+        .map((l) => l.words),
+    );
+    expect(
+      "a short word, a pause, then the question: both are heard, and both answers shown and spoken",
+      words > 4000 && (await answers()) === 2,
+      `${words} ms of words, ${await answers()} answers`,
+    );
+    await c.close();
+  });
   await scene("ten rounds", async () => {
     const { p, c } = await open({ handsFree: true });
     await slow(300);

@@ -153,8 +153,12 @@ export async function startLiveCall(
     engine: LiveEngine;
     /** Is this really the account, and may it talk? Without it the caller has checked that. */
     entered?: Promise<boolean>;
+    /** May be read ahead for this token (claimedUser)? */
+    ahead?: boolean;
   },
 ): Promise<Response> {
+  if (Number(request.headers.get("content-length")) > MAX_BODY)
+    return json(413, { error: "Request too large" });
   const t0 = Date.now();
   /** How long after the request each step was done; numbers only, for the page's report. */
   const ms: Record<string, number> = {};
@@ -165,6 +169,8 @@ export async function startLiveCall(
   const admin = supabaseAdmin as unknown as SupabaseClient;
   const direct = opts.engine === "direct";
   const apiKey = engineKey(opts.engine);
+  const entering = opts.entered?.catch(() => false) ?? Promise.resolve(true);
+  if (!opts.ahead && !(await entering)) return json(404, { error: "Not found" });
   // Read ahead; looked at only further down.
   const consentP = requireAIConsent(userId);
   const booksP = readBooks(admin, userId);
@@ -172,8 +178,7 @@ export async function startLiveCall(
   for (const p of [consentP, booksP, contextP]) p.catch(() => undefined);
 
   const raw = await request.text();
-  if (opts.entered && !(await opts.entered.catch(() => false)))
-    return json(404, { error: "Not found" });
+  if (!(await entering)) return json(404, { error: "Not found" });
   done("user");
   // Counted for a verified account only, so that nobody can use up somebody else's.
   const limitP = enforceRateLimit(userId, RATE_LIMITS.realtime).catch(() => null);
@@ -184,6 +189,7 @@ export async function startLiveCall(
   let body: {
     sdp?: unknown;
     call?: unknown;
+    after?: unknown;
     messages?: unknown;
     localTime?: string;
     timezone?: string;
@@ -224,16 +230,13 @@ export async function startLiveCall(
   })();
   const background = (work: Promise<unknown>) => keepAlive(request, work);
   const firstUsd = bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0);
-  const bookP = openVoiceCall(
-    admin,
-    userId,
-    opts.engine,
-    engineModel(opts.engine),
-    firstUsd,
-    isCallId(body.call) ? body.call : undefined,
-    booksP,
+  const bookP = openVoiceCall(admin, userId, opts.engine, engineModel(opts.engine), firstUsd, {
+    id: isCallId(body.call) ? body.call : undefined,
+    after: isCallId(body.after) ? body.after : undefined,
+    books: booksP,
     background,
-  ).finally(() => done("booked"));
+    allowed: limitP.then((limited) => !limited),
+  }).finally(() => done("booked"));
   bookP.catch(() => undefined);
 
   const giveUp = new AbortController();
@@ -244,6 +247,7 @@ export async function startLiveCall(
     const short = time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS || spent + firstUsd > BUDGET_USD;
     if (short && typeof (await bookP) === "string")
       throw Object.assign(new Error(), { code: "not_booked" });
+    if (await limitP) throw Object.assign(new Error(), { code: "rate_limited" });
     askedAt = Date.now();
     const control = await connectEngine(opts.engine, {
       apiKey,
