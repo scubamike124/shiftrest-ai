@@ -39,7 +39,7 @@ export type LiveEndReason =
 export type LivePageEvent =
   | { t: "answer"; sdp: string }
   | { t: "ready" }
-  | { t: "text"; who: "user" | "assistant"; d: string; from: number | null }
+  | { t: "text"; who: "user" | "assistant"; d: string; from: number | null; typed?: true }
   | { t: "alive" }
   /** The current answer may finish; the page then ends the call with this reason. */
   | { t: "closing"; reason: LiveEndReason }
@@ -88,6 +88,7 @@ type AnyEvent = {
   type?: string;
   delta?: unknown;
   start_ms?: unknown;
+  typed?: unknown;
   delegation?: { id?: unknown; target?: unknown };
 };
 
@@ -195,14 +196,14 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
     }
   };
 
-  const say = (who: LiveTurn["role"], delta: string, from: number | null) => {
+  const say = (who: LiveTurn["role"], delta: string, from: number | null, typed = false) => {
     // The text of an answer is there long before its sound has been played.
     lastSpeechAt =
       who === "assistant"
         ? Math.max(lastSpeechAt, now()) + delta.length * LIVE_LIMITS.MS_PER_CHARACTER
         : now();
     const last = turns[turns.length - 1];
-    if (last && last.role === who) last.content += delta;
+    if (last && last.role === who) last.content += typed ? `\n${delta}` : delta;
     else turns.push({ role: who, content: delta });
     if (who === "user") {
       // The last two user turns together: a sentence can be split by a short "mm-hm".
@@ -217,7 +218,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
         return end("crisis");
       }
     }
-    emit({ t: "text", who, d: delta, from });
+    emit({ t: "text", who, d: delta, from, ...(typed ? { typed } : {}) });
   };
 
   const delegate = async (id: string) => {
@@ -272,6 +273,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
             e.type === "session.input_transcript.delta" ? "user" : "assistant",
             e.delta,
             typeof e.start_ms === "number" ? e.start_ms : null,
+            e.typed === true,
           );
       } else if (e.type === "session.delegation.created" && e.delegation?.target !== "responses") {
         if (typeof e.delegation?.id === "string") void delegate(e.delegation.id);

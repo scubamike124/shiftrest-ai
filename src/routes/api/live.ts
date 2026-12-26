@@ -21,11 +21,8 @@ export const Route = createFileRoute("/api/live")({
             { status: 404 },
           );
         const { startLiveCall } = await import("@/lib/live/start-call.server");
-        // Testers may name the engine; both are being compared.
-        const asked = test ? request.headers.get("x-live-engine") : null;
-        const engine = asked === "direct" || asked === "gateway" ? asked : LIVE_ENGINE;
         const { keepAlive } = await import("@/lib/api/keep-alive.server");
-        const started = startLiveCall(request, authed.userId, { engine, test });
+        const started = startLiveCall(request, authed.userId, { engine: LIVE_ENGINE, test });
         // A page that goes away while the call is being connected must not leave it half begun.
         keepAlive(request, started);
         return started;

@@ -12,6 +12,7 @@ export function makeStandIn({
   saves = () => true,
   expensive,
   money = () => false,
+  limit = "minutes",
   alive,
 }) {
   const { runLiveCall } = makeLoader(
@@ -44,7 +45,7 @@ export function makeStandIn({
     gone: c.gone.signal,
     timeLeft: async () => {
       if (fails) throw new Error("down");
-      return { seconds: seconds - reserved, limit: "minutes" };
+      return { seconds: seconds - reserved, limit };
     },
     book: async (total, over) => {
       if (!saves(total, over)) throw new Error("not saved");
@@ -69,8 +70,12 @@ export function makeStandIn({
   return c;
 }
 
-/** `rows` is ai_log. */
+/**
+ * `rows` is ai_log. `access` is the answer of public.app_access (an Error: it cannot be read) for a
+ * customer; without it the account is a tester's.
+ */
 export function fakeDb({
+  access,
   rows = [],
   rowsFail = false,
   consent = GRANTED,
@@ -82,8 +87,15 @@ export function fakeDb({
   return {
     inserted,
     rows,
-    async rpc(name) {
+    test: access === undefined,
+    async rpc(name, args) {
       if (name === "rate_limit_hit") return { data: 1, error: null };
+      if (name === "has_role")
+        return { data: access === undefined && args._role === "tester", error: null };
+      if (name === "app_access")
+        return access instanceof Error
+          ? { data: null, error: { code: "57014", message: "down" } }
+          : { data: access ?? null, error: null };
       return { data: false, error: null };
     },
     from(table) {
@@ -242,7 +254,7 @@ export async function startCall({
       body: JSON.stringify({ sdp: "v=0\r\n", messages, call }),
     }),
     USER,
-    { engine: engineName },
+    { engine: engineName, test: admin.test ?? true },
   );
   return { res, engine, admin };
 }

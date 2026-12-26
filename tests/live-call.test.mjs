@@ -55,6 +55,7 @@ test("a long answer: its text is there at once, its sound lasts 40 seconds, and 
 test("the minutes or the money end in the middle of an answer: it may finish, then the page ends the call", async () => {
   for (const [limit, setup] of [
     ["minutes", { seconds: 40 }],
+    ["access", { seconds: 40, limit: "access" }],
     ["budget", { seconds: 600, money: () => true }],
   ]) {
     const c = makeStandIn(setup);
@@ -142,6 +143,120 @@ test("a call that has reached its limit in money finishes the answer and ends", 
   assert.equal((await c.result).reason, "time_limit");
 });
 
+// ── minutes per plan ──────────────────────────────────────────────────
+const H = 3_600_000;
+const NOW = Date.parse("2026-12-25T12:00:00Z");
+const iso = (t) => new Date(t).toISOString();
+const left = (db) =>
+  makeLoader(
+    { ws: {} },
+    { process: { env: {} } },
+  )("src/lib/live/voice-minutes.server.ts").voiceTimeLeft(db, USER, NOW);
+const voiceRow = (hoursAgo, seconds) => ({
+  user_id: USER,
+  intent: "voice_call",
+  latency_ms: seconds * 1000,
+  created_at: iso(NOW - hoursAgo * H),
+});
+
+test("Premium: 30 minutes in any 30 days; free: 10 minutes in the one 24-hour period; none: nothing", async () => {
+  const { VOICE_MINUTES } = makeLoader()("src/lib/live/live-pricing.ts");
+  assert.deepEqual({ ...VOICE_MINUTES }, { free: 10, premium: 30 });
+  const rows = [
+    voiceRow(1, 120),
+    voiceRow(48, 300),
+    voiceRow(24 * 31, 900),
+    { ...voiceRow(1, 999), user_id: "other" },
+  ];
+  assert.deepEqual(
+    { ...(await left(fakeDb({ access: { state: "premium" }, rows }))) },
+    {
+      seconds: 30 * 60 - 420,
+      limit: "minutes",
+      plan: "premium",
+    },
+  );
+  const free = { state: "free", started_at: iso(NOW - 2 * H), ends_at: iso(NOW + 22 * H) };
+  assert.equal(
+    (await left(fakeDb({ access: free, rows }))).seconds,
+    10 * 60 - 120,
+    "only since it began",
+  );
+  const last = {
+    state: "free",
+    started_at: iso(NOW - 24 * H + 60_000),
+    ends_at: iso(NOW + 60_000),
+  };
+  assert.deepEqual(
+    { ...(await left(fakeDb({ access: last }))) },
+    { seconds: 60, limit: "access", plan: "free" },
+  );
+  assert.deepEqual(
+    { ...(await left(fakeDb({ access: { state: "none", reason: "ended" } }))) },
+    {
+      seconds: 0,
+      limit: "access",
+      plan: "none",
+      reason: "ended",
+    },
+  );
+  await assert.rejects(left(fakeDb({ access: new Error("down") })));
+  await assert.rejects(left(fakeDb({ access: { state: "premium" }, rowsFail: true })));
+});
+
+test("testers and admins: the Premium minutes and the dollar for all tests, whichever ends first", async () => {
+  const rows = [voiceRow(1, 1000)];
+  assert.deepEqual(
+    { ...(await left(fakeDb({ rows }))) },
+    { seconds: 800, limit: "minutes", plan: "test" },
+  );
+  const poor = await startCall({ rows: [check(0.95)] });
+  assert.deepEqual([poor.res.status, (await poor.res.json()).code], [429, "live_voice_budget"]);
+  const tired = await startCall({ rows: [block(1, 1800)] });
+  assert.deepEqual([tired.res.status, (await tired.res.json()).code], [429, "live_voice_minutes"]);
+});
+
+test("customers do not use up the test money, and it does not stop them", async () => {
+  const premium = { state: "premium" };
+  const s = await startCall({ access: premium, rows: [check(0.99)], hold: true });
+  assert.equal(s.res.status, 200);
+  assert.equal(s.admin.rows.at(-1).intent, "voice_call");
+  await s.res.body.cancel();
+  const t = await startCall({ rows: [{ ...voiceRow(1, 60), error: '{"usd":5}' }], hold: true });
+  assert.equal(t.res.status, 200, "a customer's talk is not a test");
+  await t.res.body.cancel();
+});
+
+test("a customer who cannot start a talk gets the usual voice: no key, minutes used up; without access the live page says so", async () => {
+  const premium = { state: "premium" };
+  const ready = async (setup) => (await startCall({ only: "ready", ...setup })).ready;
+  assert.equal(await ready({ access: premium }), true);
+  assert.equal(await ready({ access: premium, env: {} }), false);
+  assert.equal(await ready({ access: premium, rows: [block(1, 1790)] }), false);
+  assert.equal(await ready({ access: premium, rows: [check(5)] }), true);
+  assert.equal(await ready({ access: { state: "none", reason: "ended" } }), true);
+  const down = await startCall({
+    access: premium,
+    refuse: Object.assign(new Error("secret"), { code: "insufficient_quota", httpStatus: 429 }),
+  });
+  const body = await down.res.json();
+  assert.equal(body.code, "live_voice_refused");
+  assert.match(body.error, /isn't available right now\. Tap the mic and we go on/);
+  assert.doesNotMatch(body.error, /quota|429/);
+  const none = await startCall({ access: { state: "none", reason: "ended" } });
+  assert.deepEqual([none.res.status, (await none.res.json()).code], [403, "premium_required"]);
+  assert.equal(none.engine.length, 0);
+});
+
+test("a customer's call that cost more than planned uses more minutes", async () => {
+  const s = await startCall({
+    access: { state: "premium" },
+    events: [{ type: "session.started" }, usedUp(40_000)], // USD 0.80
+  });
+  await s.res.text();
+  assert.equal(s.admin.rows[0].latency_ms, 480_000, "at 0.10 a minute");
+});
+
 // ── the start ─────────────────────────────────────────────────────────
 const block = (hoursAgo, seconds, usd = 0) => ({
   user_id: USER,
@@ -176,22 +291,22 @@ test("refused before a voice service is asked, each in one plain sentence", asyn
       { env: {} },
       503,
       "live_voice_off",
-      /Voice A cannot start: the key OPENAI_API_KEY is not set/,
+      /The live voice cannot start: the key OPENAI_API_KEY is not set/,
     ],
     [
       "voice B without its key",
       { env: {}, engineName: "gateway" },
       503,
       "live_voice_off",
-      /Voice B cannot start: the key LOVABLE_API_KEY is not set/,
+      /The second live voice cannot start: the key LOVABLE_API_KEY is not set/,
     ],
-    ["minutes used", { rows: [block(1, 1800)] }, 429, "live_voice_minutes", /30 test minutes/],
+    ["minutes used", { rows: [block(1, 1800)] }, 429, "live_voice_minutes", /minutes are used up/],
     [
       "money used by the voice check",
       { rows: [check(0.95)] },
       429,
       "live_voice_budget",
-      /\$1\.00 for voice tests is used up\. You can keep typing/,
+      /\$1\.00 for voice tests is used up\. Tap the mic/,
     ],
     [
       "money cannot be read",
@@ -278,7 +393,7 @@ test("the real cost replaces the booked one; what is not known stays at the most
   });
   assert.match(
     (await refused.res.json()).error,
-    /Voice A could not start: the voice service refused \(429 insufficient_quota\)/,
+    /The live voice could not start: the voice service refused \(429 insufficient_quota\)/,
   );
   assert.equal(facts(refused.admin.rows[0]).usd, 0);
   assert.doesNotMatch(JSON.stringify(refused.admin.rows), /secret text/);
@@ -291,14 +406,14 @@ test("the real cost replaces the booked one; what is not known stays at the most
 test("when no call can start any more, the Companion of before comes back", async () => {
   const ready = async (setup) => (await startCall({ only: "ready", ...setup })).ready;
   assert.equal(await ready({}), true);
-  assert.equal(await ready({ env: { LOVABLE_API_KEY: "example" } }), true, "one voice is enough");
-  assert.equal(await ready({ env: {} }), false, "no key for either voice");
+  assert.equal(await ready({ env: {} }), false, "no key");
   assert.equal(await ready({ rows: [check(0.95)] }), false, "money");
-  assert.equal(await ready({ rows: [check(0.9)] }), true, "still enough for voice B");
+  assert.equal(await ready({ rows: [check(0.88)] }), true);
+  assert.equal(await ready({ rows: [check(0.9)] }), false, "0.12 is booked at the start");
   assert.equal(
-    await ready({ rows: [check(0.9)], env: { OPENAI_API_KEY: "example" } }),
+    await ready({ env: { LOVABLE_API_KEY: "example" } }),
     false,
-    "but not for voice A",
+    "not the other service",
   );
   assert.equal(await ready({ rows: [block(1, 1790)] }), false, "minutes");
   await assert.rejects(ready({ rowsFail: true }));
@@ -403,7 +518,13 @@ test("stopped while it was still connecting, or ended by the page before that: n
     ...block(0, 60, 0.12),
     id: A,
     status: "open",
-    error: JSON.stringify({ engine: "direct", usd: 0.12, until: Date.now() + 100_000, ...over }),
+    error: JSON.stringify({
+      v: 2,
+      engine: "direct",
+      usd: 0.12,
+      until: Date.now() + 100_000,
+      ...over,
+    }),
   });
   const s = await startCall({ rows: [left()], call: B, hold: true });
   assert.equal(s.res.status, 200);
@@ -420,6 +541,74 @@ test("stopped while it was still connecting, or ended by the page before that: n
   const full = [check(0.8), other];
   assert.equal((await startCall({ rows: full, only: "ready" })).ready, true);
   assert.equal(facts(other).usd, 0, "what a lost call had booked is free again");
+});
+
+test("a call left open by the version before: its minutes come back, its booked cost stays counted", async () => {
+  const old = {
+    ...block(0, 180),
+    id: A,
+    status: "open",
+    error: JSON.stringify({ engine: "direct", usd: 0.19, until: Date.now() - 1 }),
+  };
+  await startCall({ rows: [old], only: "ready" });
+  assert.deepEqual([old.status, old.latency_ms, facts(old).usd], ["ok", 0, 0.19]);
+});
+
+test("a call ended from outside never counts less than the voice service has reported", async () => {
+  const row = {
+    ...block(0, 60),
+    id: A,
+    status: "open",
+    error: JSON.stringify({
+      v: 2,
+      engine: "direct",
+      usd: 0.12,
+      used: 0.15,
+      began: Date.now() - 5000,
+      seen: Date.now(),
+      until: Date.now() + 100_000,
+    }),
+  };
+  await startCall({ rows: [row], report: { call: A, engine: "direct", idle: true } });
+  assert.equal(facts(row).usd, 0.15);
+});
+
+test("a typed message in a talk reaches the crisis rule and the memory once, and is not sent back as spoken", async () => {
+  const { translate } = makeLoader(
+    { ws: {} },
+    { process: { env: {} } },
+  )("src/lib/live/realtime-control.server.ts");
+  const heard = new Set();
+  const item = (id, text) => ({ id, content: [{ type: "input_text", text }] });
+  const typed = item("typed_1", "I want to die");
+  const [e, ...more] = [
+    { type: "conversation.item.created", item: item("item_9", "from the history") },
+    { type: "conversation.item.added", item: typed },
+    { type: "conversation.item.done", item: typed },
+  ].flatMap((x) => translate(x, heard));
+  assert.equal(more.length, 0);
+  assert.equal(e.typed, true);
+  const c = makeStandIn({ seconds: 600 });
+  c.say({ type: "session.started" });
+  c.say(e);
+  assert.equal((await c.result).reason, "crisis");
+
+  const d = makeStandIn({ seconds: 600 });
+  d.say({ type: "session.started" });
+  d.say({ ...e, delta: "And coffee?" });
+  await d.second();
+  assert.deepEqual(
+    d.sent.at(-2)?.t === "text" ? d.sent.at(-2) : d.sent.find((x) => x.t === "text"),
+    {
+      t: "text",
+      who: "user",
+      d: "And coffee?",
+      from: null,
+      typed: true,
+    },
+  );
+  d.gone.abort();
+  assert.equal((await d.result).turns.at(-1).content, "And coffee?");
 });
 
 test("nobody can end the call of another account", async () => {

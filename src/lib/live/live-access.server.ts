@@ -1,6 +1,6 @@
 import type { LiveEngine } from "./live-pricing";
 
-/** The engine customers get; decided by cost and the ten-conversation check. */
+/** The voice of the Companion, chosen by the owner (2026-12-26): OpenAI directly. The lab page still knows both. */
 export const LIVE_ENGINE: LiveEngine = "direct";
 
 /**

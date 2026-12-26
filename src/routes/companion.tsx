@@ -243,34 +243,48 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
-/** The page every customer has, unless the server says that this account gets the live voice. */
+const LIVE_BEFORE = "restpilot.liveVoice";
+
+/**
+ * The live page, where the server says that this account can talk now; else CompanionPage. The answer is
+ * remembered on the device, so that the page is not exchanged a second after it has opened. If it is not
+ * known yet and somebody has already touched the page, this visit goes on with what is there.
+ */
 function Companion() {
-  const qc = useQueryClient();
   const user = useSession().session?.user?.id;
-  const live = useQuery({
-    queryKey: ["live-voice", user],
-    queryFn: () => hasLiveVoice(),
-    enabled: !!user,
-    staleTime: Infinity,
-    retry: false,
-  }).data;
-  // Set once no live talk is possible any more: the usual voice goes on with the same conversation. The
-  // next visit asks the server again.
-  const [usual, setUsual] = useState<Msg[] | null>(null);
-  if (usual || live !== true) return <CompanionPage key={usual ? "on" : "new"} said={usual} />;
+  const [live, setLive] = useState(false);
+  // Set once no live talk is possible any more: the usual voice goes on with the same conversation, and
+  // `line` says why. The next visit asks the server again.
+  const [usual, setUsual] = useState<{ messages: Msg[]; line: string | null } | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    let touched = false;
+    const touch = () => (touched = true);
+    window.addEventListener("pointerdown", touch, { once: true });
+    const before = localStorage.getItem(LIVE_BEFORE) === user;
+    setLive(before);
+    void hasLiveVoice()
+      .then((on) => {
+        if (on) localStorage.setItem(LIVE_BEFORE, user);
+        else localStorage.removeItem(LIVE_BEFORE);
+        if (!touched) setLive(on);
+      })
+      .catch(() => undefined);
+    return () => window.removeEventListener("pointerdown", touch);
+  }, [user]);
+  if (usual || !live) return <CompanionPage key={usual ? "on" : "new"} from={usual} />;
   return (
     <Suspense fallback={null}>
       <LiveCompanion
-        onUsualVoice={(messages) => {
-          setUsual(messages.map(({ role, content }) => ({ role, content })));
-          qc.removeQueries({ queryKey: ["live-voice", user] });
-        }}
+        onUsualVoice={(messages, line) =>
+          setUsual({ messages: messages.map(({ role, content }) => ({ role, content })), line })
+        }
       />
     </Suspense>
   );
 }
 
-function CompanionPage({ said }: { said: Msg[] | null }) {
+function CompanionPage({ from }: { from: { messages: Msg[]; line: string | null } | null }) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
   // sessionEmail removed: Preferred Name is the sole source for personalization.
@@ -323,7 +337,9 @@ function CompanionPage({ said }: { said: Msg[] | null }) {
   });
 
   // Chat state — session-local, foundation only.
-  const [messages, setMessages] = useState<Msg[]>(said ?? []);
+  const [messages, setMessages] = useState<Msg[]>(from?.messages ?? []);
+  /** Why the live voice has made way for this one; until the next tap. */
+  const [handover, setHandover] = useState(from?.line ?? null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [crisisCard, setCrisisCard] = useState(false);
@@ -1218,6 +1234,7 @@ function CompanionPage({ said }: { said: Msg[] | null }) {
   }
 
   async function handleMicTap() {
+    setHandover(null);
     followRef.current = false;
     micTapRef.current = true;
     // Do not spend the first tap probing a disabled realtime session.
@@ -2369,7 +2386,7 @@ function CompanionPage({ said }: { said: Msg[] | null }) {
       {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
       <div className={COMPANION_DOCK}>
         {/* Voice-replies status badge */}
-        {(companionOn || micReserved || micState === "listening" || transcribing) && (
+        {(companionOn || handover || micReserved || micState === "listening" || transcribing) && (
           <div
             className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
             role="status"
@@ -2388,6 +2405,8 @@ function CompanionPage({ said }: { said: Msg[] | null }) {
                 <Loader2 className="h-3 w-3 animate-spin" />
                 Transcribing…
               </>
+            ) : handover ? (
+              handover
             ) : voiceStatus === "speaking" ? (
               <>
                 <Volume2 className="h-3 w-3 text-primary animate-pulse" />

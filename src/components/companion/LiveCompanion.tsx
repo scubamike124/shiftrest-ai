@@ -187,7 +187,11 @@ function timeGreeting(name: string): { hi: string; sub: string } {
  * else has the page in routes/companion.tsx. `onUsualVoice`: no live talk is possible any more (minutes
  * used up, service down); that page then goes on with the same conversation.
  */
-export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]) => void }) {
+export function LiveCompanion({
+  onUsualVoice,
+}: {
+  onUsualVoice: (messages: Msg[], line: string | null) => void;
+}) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
   // sessionEmail removed: Preferred Name is the sole source for personalization.
@@ -260,6 +264,14 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
       });
     },
     onUserTurn: (said) => offerActionFor(said),
+    onUnanswered: (text) => {
+      setMessages((cur) =>
+        cur[cur.length - 1]?.role === "user" && cur[cur.length - 1].content === text
+          ? cur.slice(0, -1)
+          : cur,
+      );
+      setResend(text);
+    },
     onCrisis: () => {
       // As for a typed message: the card, and the fixed caring reply in the phone's own voice.
       setCrisisCard(true);
@@ -275,16 +287,18 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
         track({ event: "voice_turn_failed", stage: "ai" });
       // The next tap then shows the way on (start the 24 hours, or the plans).
       if (end === "access" || end === "refused") void qc.invalidateQueries({ queryKey: MY_ACCESS });
-      // A pause is nothing that has gone wrong: it is said where the microphone is, and stays there.
-      if (end === "idle") setPaused(line);
-      else if (line && end !== "mic_denied") toast(line, MIC_TOAST);
-      if (USUAL_VOICE_AFTER.has(end)) onUsualVoice(messagesSnapshotRef.current);
+      // Why the talk is over is said where the microphone is, and stays there until the next tap. Never
+      // in a message over the page.
+      if (end !== "mic_denied") setPaused(line);
+      if (USUAL_VOICE_AFTER.has(end)) onUsualVoice(messagesSnapshotRef.current, line);
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
   const [paused, setPaused] = useState<string | null>(null);
   const access = useMyAccess();
+  /** A typed message that a talk could not take; it is answered as text. */
+  const [resend, setResend] = useState<string | null>(null);
 
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
   const navigate = useNavigate();
@@ -653,11 +667,15 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
       live.tap();
       return;
     }
-    if (sending) return;
     // No Premium and no free access: say so, with the way on, before any microphone opens.
     if (access?.state === "none") {
       toastAIRefusal(noAccessRefusal(access.reason), "");
       return;
+    }
+    // Talking takes over from an answer that is still being written.
+    if (sending) {
+      abortRef.current?.abort();
+      setSending(false);
     }
     // AI permission is asked before the microphone opens. When it is already given this stays
     // synchronous, so the tap still counts for the microphone and the sound.
@@ -801,7 +819,7 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
     const d = describeAction(action);
     const content = leading ?? d.title;
     setMessages([...base, { role: "assistant", content, action, actionDone: null }]);
-    void speakIfEnabled(content);
+    if (!live.active) void speakIfEnabled(content); // never over a talk
   }
 
   function handleQuickAction(id: CompanionQuickActionId) {
@@ -840,8 +858,11 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
     // streaming. It never stops the conversation.
     const crisis = showCardOnCrisis(text, () => setCrisisCard(true));
     if (sending) return;
-    live.end(); // typing takes over from talking
-    const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
+    if (crisis) live.end();
+    const baseMessages: Msg[] = [
+      ...messages.map((m) => (m.live ? { ...m, live: false } : m)),
+      { role: "user", content: text },
+    ];
     setMessages(baseMessages);
     followRef.current = !microphone && !crisis;
     setPaused(null);
@@ -865,6 +886,7 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
       }
       if (isNo(text)) {
         setPendingSoundIntent(null);
+        live.end();
         const reply = "Okay, cancelled.";
         setMessages([...baseMessages, { role: "assistant", content: reply }]);
         void speakIfEnabled(reply);
@@ -877,6 +899,7 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
     // answer as if one had been set.
     const noAlarm = crisis ? null : alarmNotice();
     if (noAlarm && parseIntent(text).intent.kind === "wake_at") {
+      live.end();
       setMessages([...baseMessages, { role: "assistant", content: noAlarm }]);
       void speakIfEnabled(noAlarm);
       return;
@@ -941,6 +964,9 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
       }
     }
 
+    // In a running talk the same voice answers. While it is still connecting, the text goes first.
+    if (!crisis && live.say(text)) return;
+    live.end();
     setSending(true);
     abortRef.current?.abort();
     const ac = new AbortController();
@@ -1170,6 +1196,12 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
   useEffect(() => {
     if (crisisCard) document.getElementById("crisis-card")?.scrollIntoView({ block: "center" });
   }, [crisisCard]);
+
+  useEffect(() => {
+    if (resend === null) return;
+    setResend(null);
+    void handleSend(undefined, resend);
+  }, [resend]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Render ─────────────────────────────────────────────────────
   if (signedIn === null) {
@@ -1793,7 +1825,6 @@ export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]
                       : "Talk again"
               }
               aria-pressed={live.active}
-              disabled={sending}
               onClick={() => void handleMicTap()}
             >
               {live.status === "connecting" ? (

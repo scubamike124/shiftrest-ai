@@ -17,6 +17,8 @@ import { steadyStream } from "./steady-stream";
 export type LiveHandlers = {
   onText(who: "user" | "assistant", delta: string): void;
   onUserTurn(text: string): void;
+  /** A typed message the talk could not take; the talk is over. */
+  onUnanswered(text: string): void;
   onCrisis(): void;
   onEnd(end: LiveEnd, line: string | null): void;
   /** Voice replies are off or it is quiet time: the answer is shown, not heard. */
@@ -70,6 +72,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
       const body = JSON.stringify({
         call: callId,
         page: "companion",
+        engine: "direct",
         mode: m,
         end,
         idle,
@@ -120,6 +123,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
       },
       onText: (who, d) => h.current.onText(who, d),
       onUserTurn: (t) => h.current.onUserTurn(t),
+      onUnanswered: (t) => h.current.onUnanswered(t),
       onAnswer: (a) => answers.push(a),
       onCrisis: () => h.current.onCrisis(),
       onEnd: (end, line, idle) => {
@@ -143,6 +147,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
   }, []);
 
   const tap = useCallback(() => void clientRef.current?.tap(), []);
+  const say = useCallback((text: string) => clientRef.current?.say(text) ?? false, []);
   const end = useCallback((why?: LiveEnd) => clientRef.current?.end(why), []);
 
   // Nobody talks to a page that is not on the screen: locking the phone, going home or leaving the
@@ -166,5 +171,5 @@ export function useLiveVoice(handlers: LiveHandlers) {
     };
   }, []);
 
-  return { status, mode, denied, active: status !== "idle", audioRef, start, tap, end };
+  return { status, mode, denied, active: status !== "idle", audioRef, start, tap, say, end };
 }
