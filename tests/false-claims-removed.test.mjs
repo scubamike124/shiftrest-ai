@@ -69,3 +69,15 @@ test("the marketing pages promise only what the app does, and call sample figure
   assert.doesNotMatch(page("for-sale"), /TTS \(ElevenLabs\)/);
   assert.doesNotMatch(page("legal.security"), /backup/i);
 });
+
+test("home and science: a free account as it is, and only sleep data that can be connected", () => {
+  for (const f of ["index", "science"])
+    assert.doesNotMatch(read(`src/routes/${f}.tsx`), /14[- ]day|14 days|free trial|Priority AI/i, f);
+  assert.doesNotMatch(read("src/routes/science.tsx"), /Oura|Fitbit/);
+});
+
+test("nobody is told when copies in the provider's backups are gone: we cannot prove a day", () => {
+  for (const f of ["src/routes/legal.privacy.tsx", "src/routes/profile.tsx", "src/lib/account.functions.ts"])
+    assert.doesNotMatch(read(f), /Rolling 30|backups[^.]{0,40}30 days|within 30 days/i, f);
+  assert.match(read("src/routes/legal.privacy.tsx"), /removed at once/);
+});
