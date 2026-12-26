@@ -1553,7 +1553,10 @@ function CompanionPage() {
 
       if (!ac.signal.aborted) captureServerTiming("ai", resp.headers);
       // The server found a crisis cue the device check did not: show the card too.
-      if (resp.headers.get("x-crisis-support") === "1") setCrisisCard(true);
+      if (resp.headers.get("x-crisis-support") === "1") {
+        followRef.current = false; // do not scroll away from the help card
+        setCrisisCard(true);
+      }
       if (!resp.ok || !resp.body) {
         emitHttpStatus({ endpoint: "/api/ai", status: resp.status, at: Date.now() });
         emitDebug("ai-fail", `${resp.status}`);
