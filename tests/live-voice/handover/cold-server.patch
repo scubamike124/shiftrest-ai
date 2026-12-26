@@ -1,0 +1,37 @@
+--- a/tests/live-voice/start.mjs
++++ b/tests/live-voice/start.mjs
+@@ -213,6 +213,15 @@
+     expect("and the next talk works", (await series(p, 1, 200)).length === 1, "");
+     await c.close();
+   });
++  await scene("cold", async () => {
++    const { p, c } = await open({ handsFree: true, cold: process.env.NOWARM === "1" });
++    await slow(100);
++    await watch(p, 250);
++    await p.waitForTimeout(3000);
++    show(`COLD first talk of a new server, ${process.env.NOWARM ? "without" : "with"} the warm-up`, await series(p, 1, 0));
++    show("COLD the next ones", await series(p, 3, 0));
++    await c.close();
++  });
+   await scene("no sound", async () => {
+     const { p, c } = await open();
+     await slow(100);
+--- a/tests/live-voice/companion.e2e.mjs
++++ b/tests/live-voice/companion.e2e.mjs
+@@ -27,7 +27,7 @@
+ };
+ await fetch(`${sb}/__tester?v=1`);
+ 
+-async function open({ handsFree = false, mic = "ok", wait } = {}) {
++async function open({ handsFree = false, mic = "ok", wait, cold = false } = {}) {
+   const email = `talk${Date.now()}@example.test`;
+   await post("/auth/v1/signup", { email, password: "abcdefgh1" });
+   const session = await post("/auth/v1/verify", { email, token: "123456" });
+@@ -52,6 +52,7 @@
+     delete back["content-length"];
+     return r.fulfill({ status: x.status, headers: back, body: Buffer.from(await x.arrayBuffer()) });
+   });
++  if (cold) await c.route("**/api/live", (r) => (r.request().method() === "GET" ? r.abort() : r.fallback()));
+   // Typed messages outside of a talk: the answer in writing, and its sound.
+   await c.route("**/api/ai", (r) => {
+     asked.push("text answer");
