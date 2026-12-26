@@ -30,6 +30,8 @@ export const LIVE_LIMITS = {
   MAX_CALL_SECONDS: 15 * 60,
   /** Nobody has spoken for this long: the call ends (silence is billed by the "gateway" engine). */
   IDLE_SECONDS: 25,
+  /** How long speech takes, on the slow side. */
+  MS_PER_CHARACTER: 80,
   /** When the minutes run out in the middle of an answer, it may go on for at most this long. */
   FINISH_ANSWER_SECONDS: 20,
   /** The gateway ends a call whose heartbeats stop. */

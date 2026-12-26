@@ -102,6 +102,9 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
     audio: {
       play: () => audio.play(),
       pause: () => {},
+      get paused() {
+        return audio.paused;
+      },
       get muted() {
         return audio.muted;
       },

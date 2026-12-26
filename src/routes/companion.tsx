@@ -5,17 +5,14 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Mic,
-  MicOff,
   Send,
   Settings2,
   Sparkles,
   Shield,
-  ShieldCheck,
   Loader2,
   Square,
   Volume2,
   VolumeX,
-  Lock,
   Volume1,
   AlertCircle,
   X,
@@ -117,7 +114,8 @@ import {
 } from "@/components/companion/CompanionQuickGrid";
 
 import { DebugHUD } from "@/components/companion/DebugHUD";
-import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
+import { AllowanceNotice } from "@/components/ai/AllowanceMeter";
+import { COMPANION_DOCK } from "@/components/companion/dock";
 import { voicePreflight } from "@/lib/ai/allowance";
 import { createLateCue } from "@/lib/voice/late-cue";
 import { isAccidentalStop } from "@/lib/voice/endpointing";
@@ -942,6 +940,8 @@ function CompanionPage() {
   // The crisis card always ends hands-free listening, immediately.
   useEffect(() => {
     if (crisisCard) loopRef.current?.stop("crisis");
+    // The message box stays in view, so nobody scrolls down to find the card.
+    if (crisisCard) document.getElementById("crisis-card")?.scrollIntoView({ block: "center" });
   }, [crisisCard]);
   // Turning the toggle off ends a running session.
   useEffect(() => {
@@ -1397,6 +1397,9 @@ function CompanionPage() {
     if (sending) return;
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
+    // The message box stays in view, so a typed question brings its answer into view as well.
+    if (!microphone && !crisis)
+      requestAnimationFrame(() => listRef.current?.scrollIntoView?.({ block: "end" }));
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1947,73 +1950,8 @@ function CompanionPage() {
         </div>
       </header>
 
-      {/* Trust strip — reassures users that the Companion is private & opt-in. */}
-      <div
-        className="mb-3 flex flex-wrap items-center gap-1.5 rounded-full border border-border/60 bg-card/50 px-2 py-1.5 text-[11px] text-muted-foreground backdrop-blur-sm"
-        aria-label="Privacy summary"
-      >
-        <span className="inline-flex items-center gap-1 rounded-full bg-background/60 px-2 py-0.5">
-          <Lock className="h-3 w-3 text-indigo-glow" aria-hidden />
-          <span className="font-medium text-foreground/90">Private</span>
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-background/60 px-2 py-0.5">
-          <ShieldCheck
-            className={cn("h-3 w-3", memoryOn ? "text-emerald-400" : "text-muted-foreground")}
-            aria-hidden
-          />
-          <span className="font-medium text-foreground/90">Memory {memoryOn ? "On" : "Off"}</span>
-        </span>
-        <span
-          className={cn(
-            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition-colors",
-            micState === "listening"
-              ? "bg-rose-500/20 text-rose-100"
-              : micReserved
-                ? "bg-emerald-500/15 text-emerald-100"
-                : "bg-background/60",
-          )}
-          aria-live="polite"
-        >
-          {localPrefs.voiceInputEnabled ? (
-            <Mic
-              className={cn(
-                "h-3 w-3",
-                micState === "listening"
-                  ? "text-rose-300 animate-pulse"
-                  : micReserved
-                    ? "text-emerald-300"
-                    : "text-indigo-glow",
-              )}
-              aria-hidden
-            />
-          ) : (
-            <MicOff className="h-3 w-3 text-muted-foreground" aria-hidden />
-          )}
-          <span className="font-medium text-foreground/90">
-            {micState === "listening"
-              ? "Mic on • listening"
-              : micReserved
-                ? "Mic ready"
-                : "Mic only when you tap"}
-          </span>
-          {micReserved && micState !== "listening" && (
-            <button
-              type="button"
-              onClick={() => {
-                micRelease();
-                toast.success("Microphone released.");
-              }}
-              className="ml-1 rounded-full px-1.5 text-[10px] font-semibold text-emerald-200 underline-offset-2 hover:underline"
-              aria-label="Release microphone"
-            >
-              Release
-            </button>
-          )}
-        </span>
-      </div>
-
-      {/* Server-side AI allowance, re-read after each reply and on foreground. */}
-      <AllowanceMeter className="mb-3" poll />
+      {/* The server's AI allowance: a line only when it is nearly used up. */}
+      <AllowanceNotice />
 
       {/* First-launch Companion intro (auto-shown once per device). */}
       <CompanionIntroSheet />
@@ -2254,10 +2192,11 @@ function CompanionPage() {
         aria-relevant="additions"
         aria-busy={sending}
         className={cn(
-          "mt-4 flex-1 space-y-3 overflow-y-auto rounded-2xl border border-border/40 bg-background/40 p-3",
+          "mt-4 flex-1 scroll-mb-56 space-y-3 overflow-y-auto rounded-2xl border border-border/40 bg-background/40 p-3",
           !companionOn && "opacity-60",
         )}
-        style={{ minHeight: 220 }}
+        // A long conversation scrolls in here, so the newest answer stays in reach.
+        style={{ minHeight: 220, maxHeight: "55dvh" }}
       >
         {messages.length === 0 && (
           <div className="space-y-4 px-1 py-2">
@@ -2399,125 +2338,141 @@ function CompanionPage() {
         </div>
       )}
 
-      {/* Voice-replies status badge */}
-      {companionOn && (
-        <div
-          className="mt-2 flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
-          role="status"
-          aria-live="polite"
-        >
-          {micState === "listening" ? (
-            <>
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
-              </span>
-              Listening… release to send
-            </>
-          ) : transcribing ? (
-            <>
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Transcribing…
-            </>
-          ) : voiceStatus === "speaking" ? (
-            <>
-              <Volume2 className="h-3 w-3 text-primary animate-pulse" />
-              Speaking…
-            </>
-          ) : voiceStatus === "failed" ? (
-            <>
-              <AlertCircle className="h-3 w-3 text-destructive" />
-              {ttsBadgeLabel(voiceFailReason)}
-            </>
-          ) : localPrefs.voiceRepliesEnabled ? (
-            <>
-              <Volume2 className="h-3 w-3 text-primary" />
-              Voice replies on
-              {inQuietHours(localPrefs.quietHours) ? " — muted during quiet hours" : ""}
-            </>
-          ) : (
-            <>
-              <VolumeX className="h-3 w-3" />
-              Voice replies off — replies appear in chat
-            </>
-          )}
-        </div>
-      )}
-
       {/* Now-playing strip — visible only when sounds are active. */}
       <NowPlayingStrip />
 
       {crisisCard && (
-        <div className="mt-3">
+        <div id="crisis-card" className="mt-3">
           <CrisisSupportCard onClose={() => setCrisisCard(false)} />
         </div>
       )}
 
-      {/* Composer */}
-      <form onSubmit={handleSend} className="mt-3 flex items-end gap-2">
-        {localPrefs.voiceInputEnabled && (
-          <Button
-            type="button"
-            variant={realtimeActive || micState === "listening" ? "default" : "outline"}
-            size="icon"
-            className={cn(
-              "h-11 w-11 shrink-0 transition",
-              (realtimeActive || micState === "listening") &&
-                "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
-            )}
-            aria-label={
-              micState === "listening"
-                ? "Stop recording and send"
-                : realtimeActive
-                  ? "End voice conversation"
-                  : "Start voice conversation"
-            }
-            aria-pressed={realtimeActive || micState === "listening"}
-            disabled={sending || transcribing}
-            onClick={handleMicClick}
-            onPointerDown={handleMicPointerDown}
-            onPointerUp={handleMicPointerUp}
-            onPointerCancel={handleMicPointerUp}
+      {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
+      <div className={COMPANION_DOCK}>
+        {/* Voice-replies status badge */}
+        {(companionOn || micState === "listening" || transcribing) && (
+          <div
+            className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
+            role="status"
+            aria-live="polite"
           >
-            {rt.status === "connecting" ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
+            {micState === "listening" ? (
+              <>
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+                </span>
+                Listening…
+              </>
+            ) : transcribing ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Transcribing…
+              </>
+            ) : voiceStatus === "speaking" ? (
+              <>
+                <Volume2 className="h-3 w-3 text-primary animate-pulse" />
+                Speaking…
+              </>
+            ) : voiceStatus === "failed" ? (
+              <>
+                <AlertCircle className="h-3 w-3 text-destructive" />
+                {ttsBadgeLabel(voiceFailReason)}
+              </>
+            ) : localPrefs.voiceRepliesEnabled ? (
+              <>
+                <Volume2 className="h-3 w-3 text-primary" />
+                Voice replies on
+                {inQuietHours(localPrefs.quietHours) ? " — muted during quiet hours" : ""}
+              </>
             ) : (
-              <Mic className="h-5 w-5" />
+              <>
+                <VolumeX className="h-3 w-3" />
+                Voice replies off — replies appear in chat
+              </>
             )}
-          </Button>
+            {micReserved && micState !== "listening" && !handsFreeActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  micRelease();
+                  toast.success("Microphone released.");
+                }}
+                className="underline underline-offset-2 hover:text-foreground"
+                aria-label="Release microphone"
+              >
+                Mic ready · turn off
+              </button>
+            )}
+          </div>
         )}
-        <Input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Message your Companion"
-          disabled={sending}
-          className="h-11"
-          inputMode="text"
-          autoComplete="off"
-        />
-        {sending ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="secondary"
-            className="h-11 w-11 shrink-0"
-            aria-label="Stop"
-            onClick={handleStop}
-          >
-            <Square className="h-4 w-4" />
-          </Button>
-        ) : (
-          <Button
-            type="submit"
-            size="icon"
-            className="h-11 w-11 shrink-0"
-            aria-label="Send"
-            disabled={!input.trim()}
-          >
-            <Send className="h-4 w-4" />
-          </Button>
-        )}
-      </form>
+
+        {/* Composer */}
+        <form onSubmit={handleSend} className="mt-1.5 flex items-end gap-2">
+          {localPrefs.voiceInputEnabled && (
+            <Button
+              type="button"
+              variant={realtimeActive || micState === "listening" ? "default" : "outline"}
+              size="icon"
+              className={cn(
+                "h-11 w-11 shrink-0 transition",
+                (realtimeActive || micState === "listening") &&
+                  "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
+              )}
+              aria-label={
+                micState === "listening"
+                  ? "Stop recording and send"
+                  : realtimeActive
+                    ? "End voice conversation"
+                    : "Start voice conversation"
+              }
+              aria-pressed={realtimeActive || micState === "listening"}
+              disabled={sending || transcribing}
+              onClick={handleMicClick}
+              onPointerDown={handleMicPointerDown}
+              onPointerUp={handleMicPointerUp}
+              onPointerCancel={handleMicPointerUp}
+            >
+              {rt.status === "connecting" ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </Button>
+          )}
+          <Input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Message your Companion"
+            disabled={sending}
+            className="h-11"
+            inputMode="text"
+            autoComplete="off"
+          />
+          {sending ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="secondary"
+              className="h-11 w-11 shrink-0"
+              aria-label="Stop"
+              onClick={handleStop}
+            >
+              <Square className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              size="icon"
+              className="h-11 w-11 shrink-0"
+              aria-label="Send"
+              disabled={!input.trim()}
+            >
+              <Send className="h-4 w-4" />
+            </Button>
+          )}
+        </form>
+      </div>
       {realtimeActive && (
         <div className="mt-2 flex items-center justify-center gap-2">
           <button

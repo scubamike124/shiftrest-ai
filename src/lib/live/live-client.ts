@@ -27,7 +27,9 @@ export type LiveClientDeps = {
   request(body: string, signal: AbortSignal): Promise<Response>;
   /** A silent audio track (from the shared AudioContext); sent while the microphone is closed. */
   silence(): MediaStreamTrack | null;
-  audio: Pick<HTMLAudioElement, "play" | "pause" | "muted"> & { srcObject: MediaProvider | null };
+  audio: Pick<HTMLAudioElement, "play" | "pause" | "paused" | "muted"> & {
+    srcObject: MediaProvider | null;
+  };
   /** The answer is shown but not heard (voice replies off, quiet hours). */
   quiet?(): boolean;
   getUserMedia(c: MediaStreamConstraints): Promise<MediaStream>;
@@ -362,6 +364,9 @@ export class LiveClient {
       return;
     }
     if (pc !== this.pc) return;
+    // iOS can pause the sound when the microphone opens or closes: the answer must go on.
+    if (this.d.audio.paused && this.d.audio.srcObject)
+      void Promise.resolve(this.d.audio.play()).catch(() => undefined);
     const now = Date.now();
     this.count(now, level, own);
     if (level > QUIET_LEVEL) this.lastSoundAt = Math.max(this.lastSoundAt, now);
@@ -381,7 +386,8 @@ export class LiveClient {
       this.early = "";
       if (this.closing) return this.finish(this.closing);
     }
-    if (this.status === "listening" || this.status === "thinking") {
+    // "waiting": the answer only paused, and goes on.
+    if (["listening", "thinking", "waiting"].includes(this.status)) {
       // A sound that goes on from before is not a new answer.
       if (level <= QUIET_LEVEL) this.quietPolls++;
       this.loudPolls = level > VOICE_LEVEL && this.quietPolls >= 2 ? this.loudPolls + 1 : 0;

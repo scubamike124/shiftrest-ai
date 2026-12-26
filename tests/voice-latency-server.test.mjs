@@ -30,7 +30,7 @@ test("a spoken coach turn asks the model to think briefly (reasoning_effort low)
   const b = bodyOf(spy.calls[0]);
   assert.equal(b.reasoning_effort, "low");
   assert.deepEqual(b.stream_options, { include_usage: true });
-  assert.equal(b.max_tokens, 180);
+  assert.equal(b.max_tokens, 1200);
 });
 
 test("typed chat and 'tell me more' turns do not get the hint", async () => {

@@ -300,6 +300,26 @@ export function meterView(view: MeterView, opts: FormatOptions & { now?: TimeLik
   };
 }
 
+/** With fewer units left than two replies need, the Companion says so. */
+export const AI_ALLOWANCE_NOTICE_UNITS = 2 * AI_COACH_HOLD_UNITS;
+
+/** One plain sentence for the Companion when the allowance is nearly or fully used up, else null. */
+export function allowanceNotice(
+  view: MeterView,
+  opts: FormatOptions & { now?: TimeLike } = {},
+): string | null {
+  const s = view.status === "ready" ? view.snapshot : null;
+  if (!s || s.unlimited || s.remaining == null) return null;
+  if (s.state !== "exhausted" && s.remaining >= AI_ALLOWANCE_NOTICE_UNITS) return null;
+  const next = formatNextFree(s.nextFreeAt, opts.now ?? Date.now(), opts);
+  // Below one reply the server refuses: that is used up for the person talking.
+  const lead =
+    s.state === "exhausted" || s.remaining < AI_COACH_HOLD_UNITS
+      ? "Your AI allowance is used up for now."
+      : "Your AI allowance is nearly used up.";
+  return next && !next.past ? `${lead} More is free at ${next.sentence}.` : lead;
+}
+
 // -------------------------------------------------------- voice-turn preflight
 
 export type VoicePreflight =

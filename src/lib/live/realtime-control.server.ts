@@ -108,49 +108,56 @@ export async function connectRealtime(opts: {
     Authorization: `Bearer ${opts.apiKey}`,
     "OpenAI-Safety-Identifier": opts.safetyId,
   };
-  const form = new FormData();
-  form.set("sdp", opts.sdp);
-  form.set(
-    "session",
-    JSON.stringify({
-      type: "realtime",
-      model: REALTIME_MODEL,
-      instructions: opts.instructions,
-      max_output_tokens: 600,
-      audio: {
-        input: {
-          noise_reduction: { type: "near_field" },
-          transcription: { model: "gpt-4o-mini-transcribe" },
-          turn_detection: {
-            type: "semantic_vad",
-            eagerness: "auto",
-            create_response: true,
-            interrupt_response: true,
-          },
+  const session = {
+    type: "realtime",
+    model: REALTIME_MODEL,
+    instructions: opts.instructions,
+    // One second of speech is 20 tokens, and the model's thinking counts too: with 600 a long
+    // answer broke off in the middle. This is the emergency stop (about a minute, 3 cents).
+    max_output_tokens: 1600,
+    reasoning: { effort: "minimal" },
+    audio: {
+      input: {
+        noise_reduction: { type: "near_field" },
+        transcription: { model: "gpt-4o-mini-transcribe" },
+        turn_detection: {
+          type: "semantic_vad",
+          // Answers after at most 2 s of silence ("auto" waits up to 4).
+          eagerness: "high",
+          create_response: true,
+          interrupt_response: true,
         },
-        output: { voice: opts.voice },
       },
-      // Cost: the history that is sent again with every answer is capped, and cut in large steps
-      // so that what stays is still in the provider's cache.
-      truncation: {
-        type: "retention_ratio",
-        retention_ratio: 0.6,
-        token_limits: { post_instructions: 2500 },
-      },
-    }),
-  );
-  let res: Response;
-  try {
-    res = await fetch(`${API}/calls`, {
-      method: "POST",
-      headers,
-      body: form,
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    throw new RealtimeStartError("network_error", null);
-  }
-  const text = await res.text();
+      output: { voice: opts.voice },
+    },
+    // Cost: the history that is sent again with every answer is capped, and cut in large steps
+    // so that what stays is still in the provider's cache.
+    truncation: {
+      type: "retention_ratio",
+      retention_ratio: 0.6,
+      token_limits: { post_instructions: 2500 },
+    },
+  };
+  const create = async (s: object) => {
+    const form = new FormData();
+    form.set("sdp", opts.sdp);
+    form.set("session", JSON.stringify(s));
+    try {
+      const r = await fetch(`${API}/calls`, {
+        method: "POST",
+        headers,
+        body: form,
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { res: r, text: await r.text() };
+    } catch {
+      throw new RealtimeStartError("network_error", null);
+    }
+  };
+  let { res, text } = await create(session);
+  // The hint to think little is optional: a model that does not know it must not refuse the call.
+  if (res.status === 400 && /reasoning/i.test(text))
+    ({ res, text } = await create({ ...session, reasoning: undefined }));
   if (!res.ok) {
     let err: { code?: string; type?: string; message?: string } = {};
     try {

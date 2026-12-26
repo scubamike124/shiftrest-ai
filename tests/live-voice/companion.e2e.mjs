@@ -188,6 +188,46 @@ for (const handsFree of +count ? [false, true] : []) {
   await c.close();
 }
 
+// Answers of 30 s with a pause of 2.5 s in the middle, three in a row, with each voice.
+if (process.env.LONG) {
+  const { opts, reply } = prov.state;
+  prov.state.opts = { ...opts, answerMs: 30_000, holeMs: 2500 };
+  prov.state.reply = "Sleep before you go, and dim the lights. ".repeat(10);
+  for (const voice of ["Voice A", "Voice B"])
+    for (const handsFree of [false, true]) {
+      const { p, c } = await open({ handsFree });
+      const heard = [];
+      try {
+        await mic(p, voice);
+        await mic(p, "Start voice conversation");
+        for (let n = 0; n < 3; n++) {
+          if (n && !handsFree) {
+            await says(p, "Tap the mic to go on");
+            await mic(p, "Talk again");
+          }
+          await says(p, "Listening…");
+          await p.evaluate(() => window.probe.ask());
+          await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+          await p.waitForFunction(() => performance.now() - window.probe.quietAt > 3500, null, {
+            timeout: 60_000,
+          });
+          heard.push(
+            await p.evaluate(() => Math.round(window.probe.quietAt - window.probe.loudAt)),
+          );
+        }
+      } catch (e) {
+        console.log(String(e).slice(0, 300));
+      }
+      check(
+        `${voice}, ${handsFree ? "hands-free" : "tap"}: three answers of 30 s are heard to their end`,
+        heard.length === 3 && heard.every((ms) => ms > 29_000),
+        heard.join(" "),
+      );
+      await c.close();
+    }
+  Object.assign(prov.state, { opts, reply });
+}
+
 for (const late of [0, 1500]) {
   prov.state.textLateMs = late;
   const { p, c } = await open();

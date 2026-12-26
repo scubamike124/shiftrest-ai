@@ -13,6 +13,8 @@ const ownModules = join(here, "node_modules") + "/";
 const OVERRIDES: Record<string, string> = {
   "@/integrations/supabase/client": stub("supabase-client.ts"),
   "@tanstack/react-router": stub("router.tsx"),
+  "@/lib/live/live-access.functions": stub("customer.ts"),
+  "@/lib/ai/allowance.functions": stub("customer.ts"),
 };
 const exts = ["", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx"];
 function localFile(base: string): string | null {

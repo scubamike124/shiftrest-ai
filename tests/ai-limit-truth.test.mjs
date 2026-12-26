@@ -692,8 +692,8 @@ test("/api/ai passes the Companion's object context to the real prompt builder a
     "object",
     "the route forwards what the client sent; the builder formats it",
   );
-  // The companion's 180-token cap comes from surface:"voice" (not the context) and still applies.
-  assert.equal(JSON.parse(spy.calls[0].body).max_tokens, 180);
+  // The companion's 1200-token cap comes from surface:"voice" (not the context) and still applies.
+  assert.equal(JSON.parse(spy.calls[0].body).max_tokens, 1200);
 });
 
 // ---- 9. a gateway that rejects stream_options must not break replies --------
@@ -921,7 +921,7 @@ test("real buildSystemPrompt: the Companion's object context becomes readable te
   assert.match(system, /CURRENT CONTEXT/);
   assert.match(system, /companion name: Amber/);
   assert.doesNotMatch(system, /max_tokens/);
-  assert.equal(JSON.parse(spy.calls[0].body).max_tokens, 180);
+  assert.equal(JSON.parse(spy.calls[0].body).max_tokens, 1200);
   // Nothing useful in the context: no CURRENT CONTEXT line at all.
   const spy2 = provider();
   const h2 = loadRoute("ai", { db: fakeDb(), spy: spy2, realContext: true });
