@@ -55,7 +55,7 @@ const groups = [
       {
         icon: MessageCircle,
         title: "Daily AI brief",
-        body: "Tap Refresh and the AI writes a brief from your shifts: what to do today, what to avoid, what's coming tomorrow.",
+        body: "Tap Refresh and the AI writes a short brief from your shifts: today's priority, why you may feel tired, and three things to do.",
       },
       {
         icon: Activity,
@@ -92,7 +92,7 @@ const groups = [
       {
         icon: Moon,
         title: "Recovery playbooks",
-        body: "Ready-made plans for common patterns: night blocks, 2-2-3, forward rotation, 24/48, and coming off nights.",
+        body: "Ready-made plans for common patterns: 4-on-3-off nights, 2-2-3 days, forward rotation, 24/48, and coming off nights.",
       },
     ],
   },

@@ -40,10 +40,6 @@ export const Route = createFileRoute("/legal/security")({
           <strong>Secrets:</strong> server-side secrets (API keys, webhook
           secrets) are never shipped to the browser.
         </li>
-        <li>
-          <strong>Backups:</strong> automated backups are made by our
-          infrastructure provider.
-        </li>
       </ul>
 
       <h2>Responsible disclosure</h2>
