@@ -2,7 +2,7 @@
  * Runs one check conversation in the browser with the real page client (live-client.ts). The
  * "microphone" is a recorded question played into a Web Audio stream; no real microphone is used.
  */
-import { LiveClient, type LiveStatus } from "./live-client";
+import { LiveClient, MS_PER_CHAR, type LiveStatus } from "./live-client";
 import { steadyStream } from "./steady-stream";
 import type { LiveEnd } from "./live-lines";
 import type { CheckResult, CheckStep, CheckTurn } from "./voice-check-plan";
@@ -20,8 +20,6 @@ export type CheckRig = {
 };
 
 const LOUD = 0.01;
-/** Normal speech takes 60 to 70 ms per character; an answer heard for less than this was cut. */
-const MS_PER_CHAR = 45;
 /** Text that ends with its sentence. */
 const FINISHED = /[.!?…]["'”’)]*$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

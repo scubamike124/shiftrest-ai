@@ -13,6 +13,15 @@ import { VOICE_LINES, type LiveEnd } from "./live-lines";
 export type LiveStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting";
 export type LiveMode = "tap" | "handsfree";
 
+export type AnswerNumbers = {
+  /** End of the user's words to the first sound of the answer, to about 150 ms; null when not known. */
+  firstSoundMs: number | null;
+  heardMs: number;
+  chars: number;
+  /** The text ended with its sentence and was heard as long as speech of that length needs. */
+  complete: boolean;
+};
+
 export type LiveClientDeps = {
   /** fetch with the consent rule and the signed-in token (aiFetch). */
   request(body: string, signal: AbortSignal): Promise<Response>;
@@ -30,8 +39,13 @@ export type LiveClientDeps = {
   /** One finished thing the user said (for sounds, timers and other actions). */
   onUserTurn(text: string): void;
   onCrisis(): void;
-  /** The call is over; `line` is what to tell the user, null when there is nothing to say. */
-  onEnd(end: LiveEnd, line: string | null): void;
+  /** The numbers of one answer that has ended. */
+  onAnswer?(a: AnswerNumbers): void;
+  /**
+   * The call is over; `line` is what to tell the user, null when there is nothing to say. `idle`: no answer
+   * was on its way.
+   */
+  onEnd(end: LiveEnd, line: string | null, idle: boolean): void;
 };
 
 /** Longest wait from the open microphone to a connected call. */
@@ -54,6 +68,8 @@ const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
 /** A pause of the sound this soon after the microphone has opened or closed comes from that. */
 const MIC_CHANGE_MS = 1500;
+/** Fast speech. The first answer on an iPhone took 45 ms a character, heard to its end. */
+export const MS_PER_CHAR = 30;
 const QUIET_LEVEL = 0.003;
 const VOICE_LEVEL = 0.01;
 /** Sound that lasts for this many polls is an answer; less can be a short "mm-hm". */
@@ -103,6 +119,12 @@ export class LiveClient {
   private loudPolls = 0;
   private quietPolls = 0;
   private micChangedAt = 0;
+  /** For the numbers of an answer: when the user was last heard, and when the answer. */
+  private ownAt: number | null = null;
+  private soundAt: number | null = null;
+  private soundEnd = 0;
+  private heard = 0;
+  private replyText = "";
   private noSpeech: ReturnType<typeof setTimeout> | null = null;
   private keepOpen: ReturnType<typeof setTimeout> | null = null;
 
@@ -178,7 +200,8 @@ export class LiveClient {
       if (!res.ok || !res.body) {
         const b = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
         if (!mine()) return;
-        this.finish(b.code === "voice_minutes" ? "minutes" : "refused", refusalLine(res.status, b));
+        const [end, line] = refusal(res.status, b);
+        this.finish(end, line);
         return;
       }
       await this.read(res.body, pc, mine);
@@ -292,6 +315,8 @@ export class LiveClient {
       if (this.old) this.oldIsOver();
       return;
     }
+    const late = this.old !== null || (Date.now() < this.oldTextUntil && !this.userText);
+    if (this.replyStarted || !late) this.replyText += d;
     if (this.replyStarted) return;
     // Nobody has spoken since the tap, so this still belongs to the answer that was interrupted,
     // however late it comes. Taking it for a new one would make that answer audible again.
@@ -356,6 +381,7 @@ export class LiveClient {
       if (now - this.micChangedAt > MIC_CHANGE_MS) return this.finish("sound");
       void Promise.resolve(this.d.audio.play()).catch(() => undefined);
     }
+    this.count(now, level, own);
     if (level > QUIET_LEVEL) this.lastSoundAt = Math.max(this.lastSoundAt, now);
     if (this.old) {
       if (own !== null && own > VOICE_LEVEL) this.old.spokenAt ??= now;
@@ -386,12 +412,41 @@ export class LiveClient {
     this.oldTextUntil = now + OLD_TEXT_MS;
     this.loudPolls = 0;
     this.quietPolls = 2;
+    this.answered();
     this.userTurn(); // its text can arrive after the answer has begun
     if (this.closing) return this.finish(this.closing);
     if (this.mode === "handsfree" || this.micOpen) return this.set("listening");
     this.set("waiting");
     this.clear("keepOpen");
     this.keepOpen = this.after(KEEP_OPEN_MS, () => this.finish("quiet"));
+  }
+
+  private count(now: number, level: number, own: number | null) {
+    if (level > VOICE_LEVEL && !this.d.audio.muted) {
+      this.soundAt ??= now;
+      this.soundEnd = now;
+      this.heard += POLL_MS;
+    } else if (!this.replyStarted && this.soundAt !== null && now - this.soundEnd > 1000) {
+      this.soundAt = null; // a noise, not an answer
+      this.heard = 0;
+    }
+    if (own !== null && own > VOICE_LEVEL && this.soundAt === null && !this.replyStarted)
+      this.ownAt = now;
+  }
+
+  private answered() {
+    const text = this.replyText.trim();
+    if (text || this.soundAt !== null)
+      this.d.onAnswer?.({
+        firstSoundMs:
+          this.soundAt !== null && this.ownAt !== null ? this.soundAt - this.ownAt : null,
+        heardMs: this.heard,
+        chars: text.length,
+        complete: /[.!?…]["'”’)]*$/.test(text) && this.heard >= text.length * MS_PER_CHAR,
+      });
+    this.ownAt = this.soundAt = null;
+    this.heard = 0;
+    this.replyText = "";
   }
 
   private waitForSpeech() {
@@ -437,10 +492,12 @@ export class LiveClient {
 
   private finish(end: LiveEnd, line: string | null = VOICE_LINES[end] ?? null) {
     if (this.status === "idle" && !this.pc) return;
+    const idle = ["connecting", "listening", "waiting"].includes(this.status) && !this.userText;
     this.epoch++;
     this.clearTimers();
     if (this.poll) clearInterval(this.poll);
     this.poll = null;
+    if (this.replyStarted) this.answered();
     const said = this.userText.trim();
     this.userText = "";
     const mic = this.mic;
@@ -463,7 +520,7 @@ export class LiveClient {
     this.d.audio.srcObject = null;
     this.set("idle");
     if (said && end !== "crisis") this.d.onUserTurn(said);
-    this.d.onEnd(end, line);
+    this.d.onEnd(end, line, idle);
   }
 
   private set(s: LiveStatus) {
@@ -514,14 +571,19 @@ function gathered(pc: RTCPeerConnection): Promise<void> {
 }
 
 /** What the server refused, in its own words where those are written for the customer. */
-function refusalLine(status: number, b: { code?: string; error?: string }): string | null {
-  if (b.code === "crisis") return null;
-  if (b.code === "live_voice_busy") return b.error ?? VOICE_LINES.refused ?? null;
-  if (b.code === "voice_minutes") return b.error ?? VOICE_LINES.minutes ?? null;
-  if (b.code === "premium_required") return b.error ?? VOICE_LINES.access ?? null;
-  if (status === 429) return "Please wait a moment before you talk again.";
-  if (status === 401) return "Please sign in again to talk.";
+function refusal(status: number, b: { code?: string; error?: string }): [LiveEnd, string | null] {
+  const own = (end: LiveEnd): [LiveEnd, string | null] => [
+    end,
+    b.error ?? VOICE_LINES[end] ?? null,
+  ];
+  if (b.code === "crisis") return ["refused", null];
+  if (b.code === "live_voice_minutes") return own("minutes");
+  if (b.code === "live_voice_budget") return own("budget");
+  if (b.code === "live_voice_off" || b.code === "live_voice_refused") return own("off");
+  if (b.code === "live_voice_replaced" || b.code === "premium_required") return own("refused");
+  if (status === 429) return ["refused", "Please wait a moment before you talk again."];
+  if (status === 401) return ["refused", "Please sign in again to talk."];
   if (status === 403)
-    return "Talking needs your permission to use AI. Turn it on in Profile, Privacy.";
-  return VOICE_LINES.refused ?? null;
+    return ["refused", "Talking needs your permission to use AI. Turn it on in Profile, Privacy."];
+  return ["off", VOICE_LINES.off ?? null];
 }

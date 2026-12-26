@@ -1,7 +1,7 @@
 /** Starts a call with either voice engine and presents both the same way. SERVER ONLY. */
 import type { LiveControl, LivePageEvent } from "./live-call.server";
 import type { LiveEngine } from "./live-pricing";
-import { connectRealtime, REALTIME_MODEL } from "./realtime-control.server";
+import { connectRealtime, hangUpRealtime, REALTIME_MODEL } from "./realtime-control.server";
 
 /** Default live model named by Lovable's documentation; not yet confirmed by a real call. */
 export const GPT_LIVE_MODEL = "openai/gpt-live-1.1";
@@ -13,6 +13,15 @@ export const engineKey = (e: LiveEngine): string | null =>
     ? process.env.OPENAI_REALTIME_API_KEY || process.env.OPENAI_API_KEY
     : process.env.LOVABLE_API_KEY) || null;
 
+/**
+ * Ends a call at the provider from outside. The gateway offers no such command: it ends a call by itself
+ * when the server's heartbeats stop.
+ */
+export async function hangUp(engine: LiveEngine, pid: string): Promise<void> {
+  const key = engineKey(engine);
+  if (engine === "direct" && key) await hangUpRealtime(key, pid);
+}
+
 export type StartOptions = {
   apiKey: string;
   sdp: string;
@@ -21,6 +30,8 @@ export type StartOptions = {
   voice: string;
   /** A hash that names the caller to the provider's abuse protection, never the account id. */
   safetyId: string;
+  /** Gives up a start that takes too long. Not to be used once the call has begun: it ends it. */
+  signal?: AbortSignal;
 };
 
 export async function connectEngine(engine: LiveEngine, o: StartOptions): Promise<LiveControl> {
@@ -42,7 +53,7 @@ export async function connectEngine(engine: LiveEngine, o: StartOptions): Promis
       },
       transport: { type: "webrtc", sdp: o.sdp },
     } as never,
-    { apiKey: o.apiKey, runId: crypto.randomUUID() },
+    { apiKey: o.apiKey, runId: crypto.randomUUID(), signal: o.signal },
   )) as unknown as LiveControl;
 }
 

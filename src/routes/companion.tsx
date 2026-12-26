@@ -245,6 +245,7 @@ function timeGreeting(name: string): { hi: string; sub: string } {
 
 /** The page every customer has, unless the server says that this account gets the live voice. */
 function Companion() {
+  const qc = useQueryClient();
   const user = useSession().session?.user?.id;
   const live = useQuery({
     queryKey: ["live-voice", user],
@@ -253,15 +254,23 @@ function Companion() {
     staleTime: Infinity,
     retry: false,
   }).data;
-  if (live !== true) return <CompanionPage />;
+  // Set once no live talk is possible any more: the usual voice goes on with the same conversation. The
+  // next visit asks the server again.
+  const [usual, setUsual] = useState<Msg[] | null>(null);
+  if (usual || live !== true) return <CompanionPage key={usual ? "on" : "new"} said={usual} />;
   return (
     <Suspense fallback={null}>
-      <LiveCompanion />
+      <LiveCompanion
+        onUsualVoice={(messages) => {
+          setUsual(messages.map(({ role, content }) => ({ role, content })));
+          qc.removeQueries({ queryKey: ["live-voice", user] });
+        }}
+      />
     </Suspense>
   );
 }
 
-function CompanionPage() {
+function CompanionPage({ said }: { said: Msg[] | null }) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
   // sessionEmail removed: Preferred Name is the sole source for personalization.
@@ -314,7 +323,7 @@ function CompanionPage() {
   });
 
   // Chat state — session-local, foundation only.
-  const [messages, setMessages] = useState<Msg[]>([]);
+  const [messages, setMessages] = useState<Msg[]>(said ?? []);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [crisisCard, setCrisisCard] = useState(false);

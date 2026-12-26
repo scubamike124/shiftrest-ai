@@ -103,6 +103,19 @@ export function translate(e: Event, heard: Set<string>): Record<string, unknown>
   }
 }
 
+/** Ends a call by its id; any server can, not only the one that has started it. */
+export const hangUpRealtime = (apiKey: string, callId: string) =>
+  fetch(`${API}/calls/${callId}/hangup`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(8000),
+  }).then(
+    (r) => {
+      if (!r.ok) console.error("[live] hangup refused", r.status);
+    },
+    () => console.error("[live] hangup failed"),
+  );
+
 export async function connectRealtime(opts: {
   apiKey: string;
   sdp: string;
@@ -176,17 +189,7 @@ export async function connectRealtime(opts: {
   }
   const callId = res.headers.get("location")?.split("/").pop() ?? "";
   if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
-  const hangup = () =>
-    fetch(`${API}/calls/${callId}/hangup`, {
-      method: "POST",
-      headers,
-      signal: AbortSignal.timeout(8000),
-    }).then(
-      (r) => {
-        if (!r.ok) console.error("[live] hangup refused", r.status);
-      },
-      () => console.error("[live] hangup failed"),
-    );
+  const hangup = () => hangUpRealtime(opts.apiKey, callId);
 
   let socket: Socket;
   try {

@@ -2,11 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
-/** Does this account get the live voice? The switch and the rule are in live-access.server.ts. */
+/** Does this account get the live voice now? The switch is in live-access.server.ts, the limits in voiceReady. */
 export const hasLiveVoice = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async (): Promise<boolean> => {
+  .handler(async ({ context }): Promise<boolean> => {
     const { mayUseLiveVoice } = await import("./live-access.server");
     const request = getRequest();
-    return request ? (await mayUseLiveVoice(request)).allowed : false;
+    if (!request || !(await mayUseLiveVoice(request)).allowed) return false;
+    const { voiceReady } = await import("./start-call.server");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    return voiceReady(supabaseAdmin as never, context.userId);
   });

@@ -1,8 +1,8 @@
 // One live voice call on the server: what it charges, when it ends, and what it never passes on.
-// The real runLiveCall, voiceTimeLeft and startLiveCall with stand-ins for the voice service and the database.
+// The real runLiveCall and startLiveCall with stand-ins for the voice service and the database.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fakeDb, GRANTED, makeLoader, makeStandIn, USER } from "./_live-harness.mjs";
+import { fakeDb, makeLoader, makeStandIn, startCall, USER } from "./_live-harness.mjs";
 
 const said = (d) => ({ type: "session.input_transcript.delta", delta: d });
 const answered = (d) => ({ type: "session.output_transcript.delta", delta: d });
@@ -52,13 +52,17 @@ test("a long answer: its text is there at once, its sound lasts 40 seconds, and 
   assert.equal((await c.result).reason, "idle", "then nobody speaks");
 });
 
-test("the minutes end in the middle of an answer: it may finish, then the page ends the call", async () => {
-  for (const limit of ["minutes", "access"]) {
-    const c = makeStandIn({ seconds: 40, limit });
+test("the minutes or the money end in the middle of an answer: it may finish, then the page ends the call", async () => {
+  for (const [limit, setup] of [
+    ["minutes", { seconds: 40 }],
+    ["budget", { seconds: 600, money: () => true }],
+  ]) {
+    const c = makeStandIn(setup);
     c.say({ type: "session.started" });
-    for (let i = 0; i < 42; i++) {
-      if (i % 5 === 0) c.say(answered("and then "));
+    for (let i = 0; i < 62; i++) {
+      if (i % 5 === 0 && !c.closed) c.say(answered("and then "));
       await c.second();
+      if (c.sent.some((e) => e.t === "closing")) break;
     }
     assert.deepEqual(
       c.sent.filter((e) => e.t === "closing"),
@@ -138,171 +142,294 @@ test("a call that has reached its limit in money finishes the answer and ends", 
   assert.equal((await c.result).reason, "time_limit");
 });
 
-// ── minutes per plan ──────────────────────────────────────────────────
-const H = 3_600_000;
-const NOW = Date.parse("2026-12-25T12:00:00Z");
-const iso = (t) => new Date(t).toISOString();
-const left = (db) =>
-  makeLoader()("src/lib/live/voice-minutes.server.ts").voiceTimeLeft(db, USER, NOW);
-const block = (hoursAgo, seconds) => ({
+// ── the start ─────────────────────────────────────────────────────────
+const block = (hoursAgo, seconds, usd = 0) => ({
   user_id: USER,
   intent: "live_voice",
   latency_ms: seconds * 1000,
-  created_at: iso(NOW - hoursAgo * H),
+  created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+  error: JSON.stringify({ engine: "direct", usd }),
 });
-
-test("Premium: 30 minutes in any 30 days; free: 10 minutes in the one 24-hour period; none: nothing", async () => {
-  const { VOICE_MINUTES } = makeLoader()("src/lib/live/live-pricing.ts");
-  assert.deepEqual({ ...VOICE_MINUTES }, { free: 10, premium: 30 });
-  const rows = [
-    block(1, 120),
-    block(48, 300),
-    block(24 * 31, 900),
-    { ...block(1, 999), user_id: "other" },
-  ];
-  assert.deepEqual(
-    { ...(await left(fakeDb({ access: { state: "premium" }, rows }))) },
-    {
-      seconds: 30 * 60 - 420,
-      limit: "minutes",
-      plan: "premium",
-    },
-  );
-  const free = { state: "free", started_at: iso(NOW - 2 * H), ends_at: iso(NOW + 22 * H) };
-  assert.equal(
-    (await left(fakeDb({ access: free, rows }))).seconds,
-    10 * 60 - 120,
-    "only since it began",
-  );
-  const last = {
-    state: "free",
-    started_at: iso(NOW - 24 * H + 60_000),
-    ends_at: iso(NOW + 60_000),
-  };
-  assert.deepEqual(
-    { ...(await left(fakeDb({ access: last }))) },
-    { seconds: 60, limit: "access", plan: "free" },
-  );
-  assert.deepEqual(
-    { ...(await left(fakeDb({ access: { state: "none", reason: "ended" } }))) },
-    {
-      seconds: 0,
-      limit: "access",
-      plan: "none",
-      reason: "ended",
-    },
-  );
-  await assert.rejects(left(fakeDb({ access: new Error("down") })));
-  await assert.rejects(left(fakeDb({ access: { state: "premium" }, rowsFail: true })));
+const check = (usd) => ({
+  user_id: "somebody else",
+  intent: "voice_check_call",
+  latency_ms: 20_000,
+  created_at: new Date().toISOString(),
+  error: JSON.stringify({ engine: "gateway", usd }),
 });
+const facts = (row) => JSON.parse(row.error);
+const usedUp = (tokens) => ({
+  type: "usage",
+  usage: {
+    status: "completed",
+    input_token_details: { audio_tokens: 0 },
+    output_token_details: { audio_tokens: tokens },
+  },
+});
+const started = { type: "session.started" };
 
-// ── the start ─────────────────────────────────────────────────────────
-import { startCall } from "./_live-harness.mjs";
-
-test("no permission, no key, no access, no minutes, a crisis message: refused before a voice service is asked", async () => {
-  const premium = { state: "premium" };
-  for (const [name, setup, status, code] of [
-    ["no AI permission", { consent: {}, access: premium }, 403, "ai_consent_required"],
-    ["no key", { env: {}, access: premium }, 503, "live_voice_off"],
+test("refused before a voice service is asked, each in one plain sentence", async () => {
+  for (const [name, setup, status, code, words] of [
+    ["no AI permission", { consent: {} }, 403, "ai_consent_required", /permission|AI/],
     [
-      "the 24 hours are over",
-      { access: { state: "none", reason: "ended" } },
-      403,
-      "premium_required",
+      "voice A without its key",
+      { env: {} },
+      503,
+      "live_voice_off",
+      /Voice A cannot start: the key OPENAI_API_KEY is not set/,
     ],
-    ["not started", { access: { state: "none", reason: "not_started" } }, 403, "premium_required"],
-    ["minutes used", { access: premium, rows: [block(1, 1800)], now: NOW }, 429, "voice_minutes"],
-    ["access unknown", { access: new Error("down") }, 503, "ai_budget_unavailable"],
     [
-      "crisis",
-      { access: premium, messages: [{ role: "user", content: "I want to die" }] },
-      409,
-      "crisis",
+      "voice B without its key",
+      { env: {}, engineName: "gateway" },
+      503,
+      "live_voice_off",
+      /Voice B cannot start: the key LOVABLE_API_KEY is not set/,
     ],
+    ["minutes used", { rows: [block(1, 1800)] }, 429, "live_voice_minutes", /30 test minutes/],
+    [
+      "money used by the voice check",
+      { rows: [check(0.95)] },
+      429,
+      "live_voice_budget",
+      /\$1\.00 for voice tests is used up\. You can keep typing/,
+    ],
+    [
+      "money cannot be read",
+      { rows: [{ ...check(0), error: '{"usd":"free"}' }] },
+      503,
+      "ai_budget_unavailable",
+      /try again/,
+    ],
+    ["books cannot be read", { rowsFail: true }, 503, "ai_budget_unavailable", /try again/],
+    ["crisis", { messages: [{ role: "user", content: "I want to die" }] }, 409, "crisis", /crisis/],
   ]) {
     const s = await startCall(setup);
     const body = await s.res.json();
     assert.deepEqual([s.res.status, body.code], [status, code], name);
+    assert.match(body.error, words, name);
     assert.equal(s.engine.length, 0, name);
-    assert.doesNotMatch(
-      body.error ?? "",
-      /\$|buy|subscribe|upgrade/i,
-      `${name}: no sale in the app`,
-    );
+    for (const r of s.admin.rows.filter((r) => r.id))
+      assert.equal(facts(r).usd, 0, `${name}: nothing booked`);
   }
 });
 
-test("one call per account: of six started at the same moment at most one runs, and the minutes hold", async () => {
-  const admin = fakeDb({ access: { state: "premium" }, rows: [block(1, 27 * 60)], slow: 5 });
+test("one dollar for all calls together: the check's and this page's, whoever makes them, booked before the call", async () => {
+  const s = await startCall({ rows: [check(0.5), block(700, 10, 0.37)], hold: true });
+  assert.equal(s.res.status, 200, "0.87 + 0.12 fits");
+  assert.deepEqual(facts(s.admin.rows.at(-1)).usd, 0.12);
+  await s.res.body.cancel();
+  const no = await startCall({ rows: [check(0.5), block(700, 10, 0.39)] });
+  assert.deepEqual([no.res.status, no.engine.length], [429, 0]);
+  const b = await startCall({ engineName: "gateway", rows: [check(0.93)] });
+  assert.equal(b.res.status, 200, "a minute of voice B and its closing: 0.0625");
+  await b.res.text();
+});
+
+test("the real cost replaces the booked one; what is not known stays at the most", async () => {
+  const end = async (events, more = {}) => {
+    const s = await startCall({ events: [started, ...events], ...more });
+    await s.res.text();
+    return facts(s.admin.rows[0]);
+  };
+  const whole = await end([said("Can I nap?"), answered("Yes."), usedUp(500)]);
+  assert.ok(whole.usd >= 0.01 && whole.usd < 0.011, `${whole.usd}`);
+  assert.deepEqual([whole.answers, whole.cut, whole.engine], [1, 0, "direct"]);
+  assert.equal(
+    (await end([said("Can I nap?"), answered("Yes, you")])).usd,
+    0.12,
+    "ended during an answer",
+  );
+  assert.equal(
+    (
+      await end([
+        said("Can I nap?"),
+        answered("Yes."),
+        { type: "usage", usage: { status: "completed" } },
+      ])
+    ).usd,
+    0.12,
+    "a report without tokens",
+  );
+  const second = await end([
+    said("Can I nap?"),
+    answered("Yes."),
+    usedUp(500),
+    said("And tomorrow?"),
+  ]);
+  assert.ok(
+    Math.abs(second.usd - 0.06) < 0.001,
+    `${second.usd}: the answer nobody saw yet is counted`,
+  );
+  const near = await end([
+    said("Can I nap?"),
+    answered("Yes."),
+    usedUp(5000),
+    said("And tomorrow?"),
+  ]);
+  assert.ok(Math.abs(near.usd - 0.12) < 0.001, `${near.usd}: but not more than was booked`);
+  assert.equal((await end([])).usd, 0.03, "nobody said anything");
+  const b = (await end([], { engineName: "gateway" })).usd;
+  assert.ok(b >= 0.0125 && b < 0.0127, `${b}: voice B is booked 15 seconds for closing`);
+  const refused = await startCall({
+    refuse: Object.assign(new Error("secret text"), {
+      code: "insufficient_quota",
+      httpStatus: 429,
+    }),
+  });
+  assert.match(
+    (await refused.res.json()).error,
+    /Voice A could not start: the voice service refused \(429 insufficient_quota\)/,
+  );
+  assert.equal(facts(refused.admin.rows[0]).usd, 0);
+  assert.doesNotMatch(JSON.stringify(refused.admin.rows), /secret text/);
+  const unclear = await startCall({
+    refuse: Object.assign(new Error(), { code: "network_error" }),
+  });
+  assert.equal(facts(unclear.admin.rows[0]).usd, 0.12);
+});
+
+test("when no call can start any more, the Companion of before comes back", async () => {
+  const ready = async (setup) => (await startCall({ only: "ready", ...setup })).ready;
+  assert.equal(await ready({}), true);
+  assert.equal(await ready({ env: { LOVABLE_API_KEY: "example" } }), true, "one voice is enough");
+  assert.equal(await ready({ env: {} }), false, "no key for either voice");
+  assert.equal(await ready({ rows: [check(0.95)] }), false, "money");
+  assert.equal(await ready({ rows: [check(0.9)] }), true, "still enough for voice B");
+  assert.equal(
+    await ready({ rows: [check(0.9)], env: { OPENAI_API_KEY: "example" } }),
+    false,
+    "but not for voice A",
+  );
+  assert.equal(await ready({ rows: [block(1, 1790)] }), false, "minutes");
+  await assert.rejects(ready({ rowsFail: true }));
+});
+
+test("the money limit of one call ends it, although the service would go on", async () => {
+  const s = await startCall({ events: [started, usedUp(13_000)], hold: true }); // USD 0.26
+  assert.match(await s.res.text(), /"t":"end"/);
+  assert.equal(s.admin.rows[0].status, "ok");
+  assert.ok(facts(s.admin.rows[0]).usd >= 0.26);
+});
+
+test("no word that was said is stored, only numbers and codes", async () => {
+  const s = await startCall({
+    events: [started, said("My name is Kim"), answered("Hello Kim."), usedUp(100)],
+  });
+  await s.res.text();
+  assert.doesNotMatch(JSON.stringify(s.admin.rows), /Kim|name/);
+  assert.ok(s.admin.rows.every((r) => r.prompt_tokens === 0 && r.completion_tokens === 0));
+});
+
+test("one call per account: of six started at the same moment the newest runs, and the minutes hold", async () => {
+  const admin = fakeDb({ rows: [block(1, 27 * 60)], slow: 5 });
   const calls = await Promise.all(
     Array.from({ length: 6 }, () => startCall({ admin, hold: true })),
   );
   const running = calls.filter((c) => c.res.status === 200);
-  assert.ok(running.length <= 1, `${running.length} running`);
-  for (const c of calls.filter((c) => c.res.status !== 200)) {
-    assert.deepEqual([c.res.status, (await c.res.json()).code], [409, "live_voice_busy"]);
-    assert.equal(c.engine.length, 0, "the voice service was not asked");
-  }
-  const seconds = admin.rows.reduce((n, r) => n + r.latency_ms, 0) / 1000;
-  assert.ok(seconds <= 30 * 60, `${seconds} seconds booked`);
+  assert.equal(running.length, 1);
+  assert.equal(admin.rows.filter((r) => r.status === "open").length, 1);
+  assert.equal([...admin.provider.values()].filter((s) => s === "running").length, 1);
+  for (const c of calls.filter((c) => c.res.status !== 200))
+    assert.match((await c.res.json()).code, /^live_voice_(replaced|minutes)$/);
+  assert.ok(admin.rows.reduce((n, r) => n + r.latency_ms, 0) <= 30 * 60_000);
+  await running[0].res.body.cancel();
 });
 
-test("a second call waits for the first to end; one that a stopped server left behind does not block for ever", async () => {
-  const admin = fakeDb({ access: { state: "premium" } });
-  const first = await startCall({ admin, hold: true });
-  assert.equal(first.res.status, 200);
-  assert.deepEqual(
-    [admin.rows[0].latency_ms, admin.rows[0].status],
-    [60_000, "open"],
-    "a minute is booked at the start",
-  );
-  assert.equal((await startCall({ admin })).res.status, 409);
-  await first.res.body.cancel(); // the page has gone
-  const second = await startCall({ admin, hold: true });
-  assert.equal(second.res.status, 200);
-  assert.deepEqual(
-    [admin.rows[0].latency_ms, admin.rows[0].status],
-    [0, "ok"],
-    "given back: it never connected",
-  );
-  await second.res.body.cancel();
-  await new Promise((r) => setTimeout(r, 50));
-  const left = {
-    user_id: USER,
-    intent: "live_voice",
-    latency_ms: 60_000,
+// The first evening on an iPhone: four talks stayed "running" in the books, because the hosting had stopped
+// their server when the page ended them, and the owner was told to be talking somewhere else.
+const A = "00000000-0000-4000-8000-00000000000a";
+const B = "00000000-0000-4000-8000-00000000000b";
+
+test("the server is stopped right after the call has begun: the page's word ends it, with the real figures", async () => {
+  let at = Date.now();
+  const now = () => at;
+  const admin = fakeDb({});
+  const server = {};
+  const one = await startCall({ admin, server, now, call: A, hold: true });
+  assert.equal(one.res.status, 200);
+  assert.deepEqual([admin.rows[0].latency_ms, admin.rows[0].status], [60_000, "open"]);
+  server.gone = true;
+  at += 12_000;
+  await startCall({ admin, now, report: { call: A, engine: "direct", idle: true } });
+  const [row] = admin.rows;
+  assert.deepEqual([row.status, row.latency_ms], ["ok", 12_000], "not the minute that was booked");
+  assert.ok(facts(row).usd < 0.001, `${facts(row).usd}: nobody has talked`);
+  assert.equal(admin.provider.get("rtc_1"), "ended");
+  const two = await startCall({ admin, now, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  await two.res.body.cancel();
+});
+
+test("nobody has ended the last call: the same account simply starts again, and the last one is ended", async () => {
+  let at = Date.now();
+  const now = () => at;
+  const admin = fakeDb({});
+  const server = {};
+  await startCall({ admin, server, now, call: A, hold: true, events: [started, usedUp(500)] });
+  await new Promise((r) => setTimeout(r, 20)); // the cost of the answer is in the books at once
+  server.gone = true;
+  at += 5000;
+  const two = await startCall({ admin, now, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  const [old, mine] = admin.rows;
+  assert.deepEqual([old.status, old.latency_ms, mine.status], ["ok", 5000, "open"]);
+  // One answer of 0.01, and one that may have been on its way.
+  assert.ok(Math.abs(facts(old).usd - 0.0602) < 0.001, `${facts(old).usd}`);
+  assert.deepEqual([...admin.provider.values()], ["ended", "running"]);
+  await two.res.body.cancel();
+});
+
+test("a server that still runs notices that its call was ended, and does not write over it", async () => {
+  const admin = fakeDb({});
+  const one = await startCall({ admin, call: A, hold: true });
+  const two = await startCall({ admin, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  assert.match(await one.res.text(), /"t":"end"/);
+  assert.equal(facts(admin.rows[0]).reason, "next_call");
+  await two.res.body.cancel();
+
+  let known = true;
+  const c = makeStandIn({ seconds: 600, alive: async () => known });
+  c.say({ type: "session.started" });
+  for (let i = 0; i < 15; i++) await c.second();
+  assert.equal(c.closed, 0);
+  known = false;
+  for (let i = 0; i < 11; i++) await c.second();
+  assert.equal((await c.result).reason, "elsewhere", "Voice B cannot be ended from outside");
+});
+
+test("stopped while it was still connecting, or ended by the page before that: no minute and no money is lost", async () => {
+  const left = (over) => ({
+    ...block(0, 60, 0.12),
+    id: A,
     status: "open",
-    id: "old",
-    created_at: new Date().toISOString(),
-    error: JSON.stringify({ until: Date.now() - 1 }),
-  };
-  assert.equal((await startCall({ access: { state: "premium" }, rows: [left] })).res.status, 200);
-});
-
-test("a start that cannot be booked, or a voice service that refuses, leaves nothing booked and no call", async () => {
-  const down = await startCall({ access: { state: "premium" }, rowsFail: true });
-  assert.deepEqual([down.res.status, down.engine.length], [503, 0]);
-});
-
-test("the direct engine stops at its limit in money, and a call that cost more than planned uses more minutes", async () => {
-  const answer = {
-    type: "usage",
-    usage: { status: "completed", output_token_details: { audio_tokens: 40_000 } }, // USD 0.80
-  };
-  const s = await startCall({
-    access: { state: "premium" },
-    events: [{ type: "session.started" }, answer],
-    hold: true, // the service would go on
+    error: JSON.stringify({ engine: "direct", usd: 0.12, until: Date.now() + 100_000, ...over }),
   });
-  const text = await s.res.text();
-  assert.match(text, /"t":"end"/);
-  assert.equal(s.admin.rows[0].status, "ok");
-  assert.equal(s.admin.rows[0].latency_ms, 480_000, "USD 0.80 at 0.10 a minute");
+  const s = await startCall({ rows: [left()], call: B, hold: true });
+  assert.equal(s.res.status, 200);
+  assert.deepEqual([s.admin.rows[0].latency_ms, facts(s.admin.rows[0]).usd], [0, 0]);
+  await s.res.body.cancel();
+
+  const admin = fakeDb({});
+  await startCall({ admin, report: { call: A, engine: "direct" } });
+  const late = await startCall({ admin, call: A });
+  assert.deepEqual([late.res.status, late.engine.length], [503, 0], "the page has gone already");
+  assert.equal(admin.rows.length, 1);
+
+  const other = { ...left({ until: Date.now() - 1 }), user_id: "somebody else" };
+  const full = [check(0.8), other];
+  assert.equal((await startCall({ rows: full, only: "ready" })).ready, true);
+  assert.equal(facts(other).usd, 0, "what a lost call had booked is free again");
 });
 
-test("a started call carries the present safety rules, language and context, and no earlier crisis message", async () => {
+test("nobody can end the call of another account", async () => {
+  const rows = [{ ...block(0, 60, 0.12), id: A, status: "open", user_id: "somebody else" }];
+  await startCall({ rows, report: { call: A, engine: "direct" } });
+  assert.equal(rows[0].status, "open");
+});
+
+test("a started call carries the present safety rules and context, and no earlier crisis message", async () => {
   const s = await startCall({
-    access: { state: "premium" },
     messages: [
       { role: "user", content: "I want to kill myself" },
       { role: "assistant", content: "I hear you." },
@@ -314,7 +441,6 @@ test("a started call carries the present safety rules, language and context, and
   const [o] = s.engine;
   const { SAFETY_AND_CARE } = makeLoader()("src/lib/ai/guardrails.ts");
   assert.ok(o.instructions.includes(SAFETY_AND_CARE), "the shared crisis and medical rules");
-  assert.match(o.instructions, /LIVE CALL/);
   assert.doesNotMatch(JSON.stringify(o.input), /kill myself/);
   assert.match(JSON.stringify(o.input), /How long should I nap/);
   assert.notEqual(o.safetyId, USER, "the account id does not leave the server");

@@ -26,11 +26,13 @@ export type LiveControl = {
 export type LiveEndReason =
   | "user" // the page closed the call or went away
   | "minutes" // the plan's voice minutes are used up
+  | "budget" // the money for all tests is used up
   | "access" // the free 24 hours (or Premium) ended during the call
   | "idle"
   | "time_limit"
   | "crisis"
   | "consent"
+  | "elsewhere" // the page has closed it already, or the account talks in a newer call
   | "provider"; // the voice service ended it or failed
 
 /** What the page receives, one JSON object per line. */
@@ -56,7 +58,13 @@ export type LiveCallDeps = {
    * Save the call's time, in seconds from its start: each block before it begins, and with `over` the
    * connected time at the end (0 when it never connected). When a block cannot be saved the call ends.
    */
-  book(seconds: number, over: boolean): Promise<void>;
+  book(
+    seconds: number,
+    over: boolean,
+    reason?: LiveEndReason,
+  ): Promise<"saved" | "budget" | "ended">;
+  /** A sign of life for the books; false when the call has been ended there from outside. */
+  alive?(): Promise<boolean>;
   /** The call has reached its limit in money. */
   tooExpensive?(): boolean;
   /** Returns false once the page is gone. */
@@ -101,7 +109,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   let blockStart = 0; // seconds into the call
   let blockSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, deps.firstSeconds);
   let next: number | null = null; // seconds granted for the next block
-  let limit: "minutes" | "access" = "minutes"; // what ends the call when none are
+  let limit: "minutes" | "budget" | "access" = "minutes"; // what ends the call when none are
   let settled: { seconds: number; saved: Promise<void> } | null = null;
   let work: Promise<void> = Promise.resolve();
 
@@ -119,7 +127,8 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       settled = {
         seconds,
         saved: deps
-          .book(seconds, true)
+          .book(seconds, true, reason ?? "provider")
+          .then(() => undefined)
           .catch((e) => console.error("[live] the end was not saved; the booked time stays", e)),
       };
     }
@@ -133,6 +142,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       lastBeatAt = now();
       // The page's own connection stands for the browser: it closes it when its media stops.
       void control.send({ type: "gateway.heartbeat" }).catch(() => undefined);
+      if ((await deps.alive?.().catch(() => true)) === false) return end("elsewhere");
     }
     if (startedAt === null) {
       // Nobody can talk in a call that does not begin, but it may cost money.
@@ -165,7 +175,12 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       }
       if (next > 0 && reason === null) {
         try {
-          await deps.book(blockEnd + next, false);
+          const answer = await deps.book(blockEnd + next, false);
+          if (answer === "ended") return end("elsewhere");
+          if (answer === "budget") {
+            next = 0;
+            limit = "budget";
+          }
         } catch {
           console.error("[live] the next block could not be saved; the call ends");
           return end("provider");

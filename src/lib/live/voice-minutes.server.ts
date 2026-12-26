@@ -1,53 +1,77 @@
 /**
- * Voice minutes: how long a customer may still talk, and what ends it.
- * One row in ai_log per call (intent live_voice). Its latency_ms is the time booked so far: always the
- * running block in advance, and the connected time once the call is over. The rows carry no tokens,
- * so talking never reduces the allowance for typed coaching. SERVER ONLY.
+ * A live voice call in the books: one row in ai_log (live_voice for tests, voice_call for customers). Its latency_ms is the time booked so
+ * far: always the running block in advance, and the connected time once the call is over. The server that
+ * runs a call can be stopped at any moment (the hosting may do so when the page goes away), so the row holds
+ * all that is needed to end the call from outside: its page does that, or the next call. Its money counts
+ * against the one limit of all test calls (voice-money.server.ts), a customer's not. The rows carry no tokens, so
+ * talking never reduces the allowance for typed coaching, and never a word that was said. SERVER ONLY.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAppAccess } from "@/lib/entitlements/app-access.server";
 import type { NoAccessReason } from "@/lib/entitlements/access-copy";
-import { LIVE_LIMITS, VOICE_MINUTES } from "./live-pricing";
+import { hangUp } from "./engines.server";
+import {
+  GPT_LIVE_USD_PER_MINUTE,
+  LIVE_LIMITS,
+  TRANSCRIPTION_USD_PER_MINUTE,
+  UNSEEN_ANSWER_USD,
+  VOICE_MINUTES,
+  type LiveEngine,
+} from "./live-pricing";
+import {
+  BUDGET_USD,
+  CUSTOMER_VOICE_INTENT,
+  LIVE_VOICE_INTENT,
+  spentUsd,
+} from "./voice-money.server";
 
-const PREMIUM_WINDOW_MS = 30 * 24 * 3_600_000;
-export const LIVE_VOICE_INTENT = "live_voice";
+const INTENTS = [LIVE_VOICE_INTENT, CUSTOMER_VOICE_INTENT];
+
+export { LIVE_VOICE_INTENT };
+const WINDOW_MS = 30 * 24 * 3_600_000;
 
 export type VoiceTime = {
   seconds: number;
   /** What ends the talking: the minutes, or the free 24 hours (or Premium) themselves. */
   limit: "minutes" | "access";
-  plan: "premium" | "free" | "none";
+  /** "test": a tester or admin. The Premium minutes, and the dollar for all tests; whichever ends first. */
+  plan: "test" | "premium" | "free" | "none";
   /** Only with "none". */
   reason?: NoAccessReason;
 };
 
-/** Throws when it cannot be known (the caller then starts nothing). */
+/** Is this account a tester or an admin? Throws when it cannot be known. */
+async function isTest(admin: SupabaseClient, userId: string): Promise<boolean> {
+  const all = await Promise.all(
+    ["tester", "admin"].map((_role) => admin.rpc("has_role", { _user_id: userId, _role })),
+  );
+  if (all.some((r) => r.error)) throw new Error("voice_role_unknown");
+  return all.some((r) => r.data === true);
+}
+
+/** Seconds left. Throws when it cannot be known (the caller then starts nothing). */
 export async function voiceTimeLeft(
   admin: SupabaseClient,
   userId: string,
   now = Date.now(),
 ): Promise<VoiceTime> {
-  const [access, tester] = await Promise.all([
-    getAppAccess(admin, userId),
-    admin.rpc("has_role", { _user_id: userId, _role: "tester" }),
-  ]);
-  if (tester.data === true)
-    return { seconds: Number.MAX_SAFE_INTEGER, limit: "minutes", plan: "premium" };
+  const test = await isTest(admin, userId);
+  const access = test ? ({ state: "premium" } as const) : await getAppAccess(admin, userId);
   if (access.state === "none")
     return { seconds: 0, limit: "access", plan: "none", reason: access.reason };
-  const plan = access.state;
-  const since = access.state === "free" ? Date.parse(access.startedAt) : now - PREMIUM_WINDOW_MS;
+  const since = access.state === "free" ? Date.parse(access.startedAt) : now - WINDOW_MS;
   const { data, error } = await admin
     .from("ai_log")
     .select("latency_ms")
     .eq("user_id", userId)
-    .eq("intent", LIVE_VOICE_INTENT)
+    .in("intent", INTENTS)
     .gt("created_at", new Date(since).toISOString())
     .gt("latency_ms", 0)
     .limit(1000);
   if (error || !data || data.length >= 1000) throw new Error("voice_minutes_unavailable");
   const used = (data as { latency_ms: number }[]).reduce((n, r) => n + r.latency_ms, 0) / 1000;
-  const minutes = Math.max(0, Math.floor(VOICE_MINUTES[plan] * 60 - used));
+  const plan = test ? "test" : access.state;
+  const minutes = Math.max(0, Math.floor(VOICE_MINUTES[access.state] * 60 - used));
   const open =
     access.state === "free" ? Math.floor((Date.parse(access.endsAt) - now) / 1000) : Infinity;
   return open < minutes
@@ -57,97 +81,265 @@ export async function voiceTimeLeft(
 
 /** A call that was not heard of for this long is over (a server that stopped in the middle of it). */
 const OPEN_MS = 120_000;
-/** The last talk may be ending this very moment: look again before saying no. */
-const BUSY_TRIES = 4;
-const BUSY_WAIT_MS = 500;
+/** The last sign of life of a call can be this old while it is still running. */
+const SEEN_MS = 2 * LIVE_LIMITS.HEARTBEAT_SECONDS * 1000;
 
-export type VoiceCall = {
-  time: VoiceTime;
-  /** Seconds booked for the first block. */
-  firstSeconds: number;
-  /** The whole call so far, in seconds; `over` closes it. Throws when it cannot be saved. */
-  book(seconds: number, over: boolean): Promise<void>;
+/** What the row of a running call says in `error`, as JSON. */
+type OpenNote = {
+  engine: LiveEngine;
+  /** Booked: the most the call can cost until its next booking. */
+  usd: number;
+  until: number;
+  /** The provider's own id of the call, and since when the provider has it. */
+  pid?: string;
+  began?: number;
+  /** Last sign of life of the server that runs the call, and the cost reported to it by then. */
+  seen?: number;
+  used?: number;
+};
+type OpenRow = {
+  id: string;
+  user_id: string;
+  created_at: string;
+  latency_ms: number;
+  error: string | null;
 };
 
+export type VoiceCall = {
+  id: string;
+  test: boolean;
+  /** Seconds booked for the first block. */
+  firstSeconds: number;
+  /** The provider has accepted the call. False when it was ended in the meantime: it must not go on. */
+  began(pid: string): Promise<boolean>;
+  /** A sign of life with the cost so far. False when somebody else has ended the call. */
+  alive(used: number): Promise<boolean>;
+  /**
+   * The whole call so far: seconds and dollars, always ahead of what is really used; `over` closes it with
+   * the real figures and the measured numbers. "budget": the money limit does not allow it, and nothing is
+   * changed. "ended": the call has been closed by its page or by the account's next call. Throws when it
+   * cannot be saved.
+   */
+  book(
+    seconds: number,
+    usd: number,
+    over: boolean,
+    facts?: Record<string, unknown>,
+  ): Promise<"saved" | "budget" | "ended">;
+};
+
+const note = (r: Pick<OpenRow, "error">): Partial<OpenNote> => {
+  try {
+    return JSON.parse(r.error ?? "{}") as Partial<OpenNote>;
+  } catch {
+    return {};
+  }
+};
+
+/** Changes a running call. False when it is not running any more. */
+async function change(
+  admin: SupabaseClient,
+  id: string,
+  values: Record<string, unknown>,
+): Promise<boolean> {
+  for (let i = 0; i < 2; i++) {
+    const { data, error } = await admin
+      .from("ai_log")
+      .update(values as never)
+      .eq("id", id)
+      .eq("status", "open")
+      .select("id");
+    if (!error && data) return data.length === 1;
+  }
+  throw new Error("voice_call_not_saved");
+}
+
+/** The running calls of one account, or of all tests. */
+async function openRows(admin: SupabaseClient, userId?: string): Promise<OpenRow[]> {
+  let q = admin
+    .from("ai_log")
+    .select("id,user_id,created_at,latency_ms,error")
+    .in("intent", userId ? INTENTS : [LIVE_VOICE_INTENT])
+    .eq("status", "open");
+  if (userId) q = q.eq("user_id", userId);
+  const { data, error } = await q.limit(1000);
+  if (error || !data) throw new Error("voice_calls_unknown");
+  return data as OpenRow[];
+}
+
 /**
- * Books the first block and makes sure that it is the account's only call. Written first and looked at
- * afterwards, so of two starts at the same moment each sees the other: at most one call can run.
- * null: another call is running. A `time` too short for a call comes back without a booking.
+ * Ends a call from outside: in the books with what it has really used, and at the provider. The server
+ * that ran it may have been stopped at any moment, so nothing is asked of it; if it still runs, it notices
+ * at its next sign of life. `idle`: the page says that no answer was on its way.
+ */
+async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = false) {
+  const n = note(r);
+  const engine: LiveEngine = n.engine === "gateway" ? "gateway" : "direct";
+  const end = Math.min(Date.now(), (n.seen ?? n.began ?? 0) + SEEN_MS);
+  // Never accepted by the provider: nobody has talked.
+  const seconds = n.began ? Math.min(r.latency_ms, Math.max(0, end - n.began)) / 1000 : 0;
+  const usd =
+    engine === "gateway"
+      ? ((seconds + LIVE_LIMITS.CLOSING_SECONDS) * GPT_LIVE_USD_PER_MINUTE) / 60
+      : n.began
+        ? (n.used ?? 0) +
+          (idle ? 0 : UNSEEN_ANSWER_USD) +
+          (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60
+        : 0;
+  const mine = await change(admin, r.id, {
+    latency_ms: Math.round(seconds * 1000),
+    status: "ok",
+    error: JSON.stringify({
+      engine,
+      usd: Number(Math.min(n.usd ?? 0, usd).toFixed(6)),
+      reason: why,
+      connected: !!n.began,
+    }),
+  });
+  if (mine && n.pid) await hangUp(engine, n.pid);
+}
+
+/**
+ * Calls nobody has heard of for two minutes: what was booked for them and not used comes back. Those of
+ * the account, or of all testers, who share one sum of money.
+ */
+export async function endLostCalls(admin: SupabaseClient, userId?: string): Promise<void> {
+  for (const r of await openRows(admin, userId))
+    if (!((note(r).until ?? 0) > Date.now())) await endRow(admin, r, "lost");
+}
+
+export const isCallId = (x: unknown): x is string =>
+  typeof x === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
+
+/**
+ * The page says that its call is over. The page knows the id before the server does, so this can come
+ * first: then the id is taken, and a start that is still on its way cannot begin.
+ */
+export async function endReportedCall(
+  admin: SupabaseClient,
+  userId: string,
+  report: { call?: unknown; engine?: unknown; idle?: unknown },
+): Promise<void> {
+  const id = report.call;
+  if (!isCallId(id)) return;
+  const end = async () => {
+    const r = (await openRows(admin, userId)).find((x) => x.id === id);
+    if (r) await endRow(admin, r, "page", report.idle === true);
+    return !!r;
+  };
+  if (await end()) return;
+  const { error } = await admin.from("ai_log").insert({
+    id,
+    user_id: userId,
+    intent: CUSTOMER_VOICE_INTENT, // it has cost nothing, whoever it was
+    model: "none",
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    latency_ms: 0,
+    status: "ok",
+    error: JSON.stringify({
+      engine: report.engine === "gateway" ? "gateway" : "direct",
+      usd: 0,
+      refused: "ended_before_start",
+    }),
+  } as never);
+  if (error) await end(); // it has begun in this very moment, or it was closed already
+}
+
+/**
+ * Books the first block. An account has one call at a time, and the newest one wins: a call before it is
+ * ended, also when nobody has closed it. Written first and looked at afterwards, so of two starts at the
+ * same moment each sees the other, and both agree which one is newer.
  */
 export async function openVoiceCall(
   admin: SupabaseClient,
   userId: string,
+  engine: LiveEngine,
   model: string,
-): Promise<VoiceCall | { time: VoiceTime; firstSeconds: 0 } | null> {
+  firstUsd: number,
+  id: string = crypto.randomUUID(),
+): Promise<VoiceCall | "replaced" | "budget" | { none: VoiceTime }> {
+  for (const r of await openRows(admin, userId)) await endRow(admin, r, "next_call");
   const time = await voiceTimeLeft(admin, userId);
-  if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return { time, firstSeconds: 0 };
-  const id = crypto.randomUUID();
+  if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return { none: time };
+  const test = time.plan === "test";
+  if (test) await endLostCalls(admin);
+  const affordable = async () => !test || (await spentUsd(admin)) <= BUDGET_USD;
   const firstSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, time.seconds);
-  const open = () => ({ status: "open", error: JSON.stringify({ until: Date.now() + OPEN_MS }) });
-  const write = async (seconds: number, over: boolean) => {
-    const row = {
-      latency_ms: Math.round(seconds * 1000),
-      ...(over ? { status: "ok", error: null } : open()),
-    };
-    for (let i = 0; i < 2; i++) {
-      const { data, error } = await admin
-        .from("ai_log")
-        .update(row as never)
-        .eq("id", id)
-        .select("id");
-      if (!error && data?.length === 1) return;
-    }
-    throw new Error("voice_minutes_not_saved");
-  };
-  // One after the other, and nothing after the end.
-  let last: Promise<void> = Promise.resolve();
-  let closed = false;
-  const book = (seconds: number, over: boolean): Promise<void> => {
-    if (closed) return last;
-    closed = over;
-    const saved = last.catch(() => undefined).then(() => write(seconds, over));
-    last = saved;
-    return saved;
-  };
+  const now: OpenNote = { engine, usd: Number(firstUsd.toFixed(6)), until: Date.now() + OPEN_MS };
+  let seconds = firstSeconds;
+  const open = () => ({
+    latency_ms: Math.round(seconds * 1000),
+    status: "open",
+    error: JSON.stringify(now),
+  });
   const { error } = await admin.from("ai_log").insert({
     id,
     user_id: userId,
-    intent: LIVE_VOICE_INTENT,
+    intent: test ? LIVE_VOICE_INTENT : CUSTOMER_VOICE_INTENT,
     model,
     prompt_tokens: 0,
     completion_tokens: 0,
-    latency_ms: firstSeconds * 1000,
     ...open(),
   } as never);
-  if (error) throw new Error("voice_minutes_not_saved");
+  if (error) throw new Error("voice_call_not_saved");
+
+  // One after the other, and nothing after the end.
+  let last: Promise<unknown> = Promise.resolve();
+  let closed = false;
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const p = last.catch(() => undefined).then(work);
+    last = p;
+    return p;
+  };
+  /** Every change is a sign of life, too. */
+  const save = (values: Partial<OpenNote>) => {
+    Object.assign(now, values, { seen: Date.now(), until: Date.now() + OPEN_MS });
+    return change(admin, id, open());
+  };
+  const book: VoiceCall["book"] = async (total, usd, over, facts) => {
+    if (closed) return last.then(() => "ended" as const);
+    closed = over;
+    return inTurn(async () => {
+      if (over) {
+        const done = await change(admin, id, {
+          latency_ms: Math.round(total * 1000),
+          status: "ok",
+          error: JSON.stringify({ engine, usd: Number(usd.toFixed(6)), ...facts }),
+        });
+        return done ? "saved" : "ended";
+      }
+      const before = { seconds, usd: now.usd };
+      seconds = total;
+      if (!(await save({ usd: Number(usd.toFixed(6)) }))) return "ended";
+      if (await affordable()) return "saved";
+      seconds = before.seconds;
+      return (await save({ usd: before.usd })) ? "budget" : "ended";
+    });
+  };
   try {
-    for (let i = 0; i < BUSY_TRIES; i++) {
-      if (i) await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
-      const others = await admin
-        .from("ai_log")
-        .select("id,error")
-        .eq("user_id", userId)
-        .eq("intent", LIVE_VOICE_INTENT)
-        .eq("status", "open")
-        .limit(1000);
-      if (others.error) throw new Error("voice_minutes_unavailable");
-      const running = ((others.data ?? []) as { id: string; error: string | null }[]).some(
-        (r) => r.id !== id && isOpen(r.error),
-      );
-      if (!running) return { time, firstSeconds, book };
+    const all = await openRows(admin, userId);
+    const mine = all.find((r) => r.id === id);
+    const order = (r: OpenRow) => `${new Date(r.created_at).toISOString()} ${r.id}`;
+    if (!mine || all.some((r) => order(r) > order(mine))) {
+      await book(0, 0, true, { refused: "replaced" });
+      return "replaced";
+    }
+    for (const r of all) if (r.id !== id) await endRow(admin, r, "next_call");
+    if (!(await affordable())) {
+      await book(0, 0, true, { refused: "budget" });
+      return "budget";
     }
   } catch (e) {
-    await book(0, true).catch(() => undefined);
+    await book(0, 0, true, { refused: "unknown" }).catch(() => undefined);
     throw e;
   }
-  await book(0, true);
-  return null;
-}
-
-function isOpen(note: string | null): boolean {
-  try {
-    return (JSON.parse(note ?? "{}") as { until?: number }).until! > Date.now();
-  } catch {
-    return false;
-  }
+  return {
+    id,
+    test,
+    firstSeconds,
+    book,
+    began: (pid) => inTurn(() => save({ pid, began: Date.now() })),
+    alive: (used) => (closed ? Promise.resolve(true) : inTurn(() => save({ used }))),
+  };
 }

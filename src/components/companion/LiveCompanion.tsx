@@ -23,6 +23,7 @@ import { PilotPortrait, type PortraitState } from "@/components/companion/PilotP
 import { avatarStateLabel } from "@/components/companion/Avatar";
 import { isQuietModeOn } from "@/lib/quiet-mode";
 import { isYes, isNo } from "@/lib/voice/companion-sound-bridge";
+import { USUAL_VOICE_AFTER } from "@/lib/live/live-lines";
 import { useLiveVoice } from "@/lib/live/useLiveVoice";
 import { preferPlaybackSession } from "@/lib/voice/audio-session";
 import { parseIntent, type Intent } from "@/lib/voice/intent-router";
@@ -183,10 +184,10 @@ function timeGreeting(name: string): { hi: string; sub: string } {
 
 /**
  * The Companion with a live voice conversation (lib/live). Who sees it: live-access.server.ts; everyone
- * else has the page in routes/companion.tsx. When the live voice is switched on for customers, this
- * replaces that page.
+ * else has the page in routes/companion.tsx. `onUsualVoice`: no live talk is possible any more (minutes
+ * used up, service down); that page then goes on with the same conversation.
  */
-export function LiveCompanion() {
+export function LiveCompanion({ onUsualVoice }: { onUsualVoice: (messages: Msg[]) => void }) {
   const qc = useQueryClient();
   const { session, ready: sessionReady, hasSession, hasAccessToken } = useSession();
   // sessionEmail removed: Preferred Name is the sole source for personalization.
@@ -274,11 +275,15 @@ export function LiveCompanion() {
         track({ event: "voice_turn_failed", stage: "ai" });
       // The next tap then shows the way on (start the 24 hours, or the plans).
       if (end === "access" || end === "refused") void qc.invalidateQueries({ queryKey: MY_ACCESS });
-      if (line && end !== "mic_denied") toast(line, MIC_TOAST);
+      // A pause is nothing that has gone wrong: it is said where the microphone is, and stays there.
+      if (end === "idle") setPaused(line);
+      else if (line && end !== "mic_denied") toast(line, MIC_TOAST);
+      if (USUAL_VOICE_AFTER.has(end)) onUsualVoice(messagesSnapshotRef.current);
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
+  const [paused, setPaused] = useState<string | null>(null);
   const access = useMyAccess();
 
   // Slice 4 — sound command bridge. Pending confirmation for low-confidence guesses.
@@ -641,6 +646,7 @@ export function LiveCompanion() {
 
   /** The mic button and the picture. Everything up to live.start() stays inside the tap. */
   async function handleMicTap() {
+    setPaused(null);
     followRef.current = false;
     micTapRef.current = true;
     if (live.active) {
@@ -838,6 +844,7 @@ export function LiveCompanion() {
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
     followRef.current = !microphone && !crisis;
+    setPaused(null);
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1709,7 +1716,7 @@ export function LiveCompanion() {
       {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
       <div className={COMPANION_DOCK}>
         {/* Voice-replies status badge */}
-        {(companionOn || live.active) && (
+        {(companionOn || live.active || paused) && (
           <div
             className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
             role="status"
@@ -1737,6 +1744,8 @@ export function LiveCompanion() {
                         ? "Speaking…"
                         : "Tap the mic to go on"}
               </>
+            ) : paused ? (
+              paused
             ) : voiceStatus === "speaking" ? (
               <>
                 <Volume2 className="h-3 w-3 text-primary animate-pulse" />

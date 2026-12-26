@@ -8,8 +8,8 @@ import {
   microphoneReleased,
   microphoneWanted,
 } from "@/lib/voice/audio-session";
+import { LiveClient, type AnswerNumbers, type LiveMode, type LiveStatus } from "./live-client";
 import { mixer } from "@/lib/sounds/mixer";
-import { LiveClient, type LiveMode, type LiveStatus } from "./live-client";
 import { watchHeadphones } from "./headphones";
 import type { LiveEnd } from "./live-lines";
 import { steadyStream } from "./steady-stream";
@@ -35,6 +35,8 @@ function silentStream() {
   }
 }
 
+const accessToken = async () => (await supabase.auth.getSession()).data.session?.access_token;
+
 export function useLiveVoice(handlers: LiveHandlers) {
   const h = useRef(handlers);
   h.current = handlers;
@@ -55,6 +57,37 @@ export function useLiveVoice(handlers: LiveHandlers) {
     microphoneWanted();
     mixer.pauseForCall();
     let silence: ReturnType<typeof silentStream> = null;
+    // The page names its call, so that it can end it whatever has become of the server's answer.
+    const callId = crypto.randomUUID();
+    let token: string | undefined;
+    let asked = false;
+    const beganAt = Date.now();
+    let connectMs: number | null = null;
+    const answers: AnswerNumbers[] = [];
+    /** Ends the call in the books, and at the voice service. Numbers only: how fast and whole it was. */
+    const report = (end: LiveEnd, idle: boolean) => {
+      if (!asked) return;
+      const body = JSON.stringify({
+        call: callId,
+        page: "companion",
+        mode: m,
+        end,
+        idle,
+        connectMs,
+        turns: answers.slice(-40),
+      });
+      // Sent in this very moment (the page may be going away), and once more if it did not arrive.
+      const send = () =>
+        fetch("/api/live", {
+          method: "PUT",
+          keepalive: true,
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body,
+        }).then((r) => {
+          if (r.status >= 500) throw new Error();
+        });
+      void send().catch(() => setTimeout(() => void send().catch(() => undefined), 1500));
+    };
     const client = new LiveClient({
       audio,
       silence: () => {
@@ -68,8 +101,8 @@ export function useLiveVoice(handlers: LiveHandlers) {
           : Promise.reject(new Error("no microphone")),
       createPeer: () => new RTCPeerConnection(),
       request: async (body, signal) => {
-        const { data } = await supabase.auth.getSession();
-        const token = data.session?.access_token;
+        token = await accessToken();
+        asked = true;
         return aiFetch("/api/live", {
           method: "POST",
           headers: {
@@ -81,17 +114,20 @@ export function useLiveVoice(handlers: LiveHandlers) {
         });
       },
       onStatus: (s) => {
-        setStatus(s);
+        if (s === "listening") connectMs ??= Date.now() - beganAt;
         if (s === "listening") void headphones.look();
+        setStatus(s);
       },
       onText: (who, d) => h.current.onText(who, d),
       onUserTurn: (t) => h.current.onUserTurn(t),
+      onAnswer: (a) => answers.push(a),
       onCrisis: () => h.current.onCrisis(),
-      onEnd: (end, line) => {
+      onEnd: (end, line, idle) => {
         headphones.stop();
         silence?.release();
         microphoneReleased();
         void mixer.resumeAfterCall();
+        report(end, idle);
         if (end === "mic_denied") setDenied(true);
         h.current.onEnd(end, line);
       },
@@ -99,6 +135,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
     const headphones = watchHeadphones(navigator.mediaDevices, () => client.end("sound"));
     clientRef.current = client;
     void client.start(m, {
+      call: callId,
       messages,
       localTime: new Date().toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
