@@ -36,7 +36,8 @@ export type LiveEndReason =
 
 /** What the page receives, one JSON object per line. */
 export type LivePageEvent =
-  | { t: "answer"; sdp: string }
+  /** `ms`: how long the steps of the start took. */
+  | { t: "answer"; sdp: string; ms?: Record<string, number> }
   | { t: "ready" }
   | { t: "text"; who: "user" | "assistant"; d: string; from: number | null; typed?: true }
   | { t: "alive" }

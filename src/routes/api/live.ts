@@ -4,29 +4,44 @@ const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
 
 /** The signed-in tester, or null for everybody else (live-access.server.ts). */
 async function tester(request: Request): Promise<string | null> {
-  const { mayUseLiveVoice } = await import("@/lib/live/live-access.server");
-  if (!(await mayUseLiveVoice(request))) return null;
-  const { requireUser } = await import("@/lib/api/auth.server");
-  const authed = await requireUser(request);
-  return "response" in authed ? null : authed.userId;
+  const { claimedUser, verifyTester } = await import("@/lib/live/live-access.server");
+  const userId = claimedUser(request);
+  if (!userId) return null;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  return (await verifyTester(request, userId, supabaseAdmin as never)) ? userId : null;
 }
 
 /**
  * The live voice in the Companion, for testers only.
  * POST: one call (src/lib/live). Body: { sdp, call, messages, localTime, timezone }.
+ * GET: the page has been opened, or is back on the screen: the server gets ready, so that the first tap does
+ * not wait for it. Nothing is booked, and the voice service is not asked.
  * PUT: the page says that its call is over, however it ended: the call is closed here, whatever has become of
  * the server that ran it, and its numbers are kept (times, lengths, codes; never a word that was said).
  */
 export const Route = createFileRoute("/api/live")({
   server: {
     handlers: {
+      GET: async ({ request }) => {
+        const [userId, { warmUp }] = await Promise.all([
+          tester(request),
+          import("@/lib/live/start-call.server"),
+        ]);
+        if (!userId) return notFound();
+        await warmUp();
+        return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      },
       POST: async ({ request }) => {
-        const userId = await tester(request);
+        const { claimedUser, verifyTester } = await import("@/lib/live/live-access.server");
+        const userId = claimedUser(request);
         if (!userId) return notFound();
         const { LIVE_ENGINE } = await import("@/lib/live/live-access.server");
         const { startLiveCall } = await import("@/lib/live/start-call.server");
         const { keepAlive } = await import("@/lib/api/keep-alive.server");
-        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE });
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        // Checked while the call is being prepared; nothing is written or sent before it is known.
+        const entered = verifyTester(request, userId, supabaseAdmin as never);
+        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE, entered });
         // A page that goes away while the call is being connected must not leave it half begun.
         keepAlive(request, started);
         return started;
