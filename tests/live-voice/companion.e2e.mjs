@@ -663,6 +663,8 @@ await access({ state: "premium" });
   const page = again.p;
   await mic(page, "Start voice conversation");
   await heardWhole(page);
+  const spoken = (asked, from) => asked.slice(from).some((u) => u.includes("/api/tts"));
+  let from = again.asked.length; // the greeting was spoken before
   await page.getByPlaceholder("Type a message").fill("Hello?");
   await page.getByRole("button", { name: "Send", exact: true }).tap();
   await page.getByText("Written answer.").first().waitFor({ timeout: 15_000 });
@@ -674,8 +676,7 @@ await access({ state: "premium" });
   await page.waitForTimeout(3000);
   check(
     "a later talk breaks off: the message answered before, in writing and aloud, is not sent again",
-    again.asked.filter((a) => a === "text answer").length === 1 &&
-      again.asked.some((u) => u.includes("/api/tts")),
+    again.asked.filter((a) => a === "text answer").length === 1 && spoken(again.asked, from),
   );
   await again.c.close();
   // Headphones taken off while a typed message waits: answered, but only to be read.
@@ -684,12 +685,13 @@ await access({ state: "premium" });
   await heardWhole(off.p);
   await off.p.getByPlaceholder("Type a message").fill("Hello?");
   await off.p.getByRole("button", { name: "Send", exact: true }).tap();
+  from = off.asked.length;
   await off.p.evaluate(() => window.probe.unplug());
   await off.p.getByText("Written answer.").first().waitFor({ timeout: 15_000 });
   await off.p.waitForTimeout(2000);
   check(
     "headphones taken off while a typed message waits: answered in writing, not aloud",
-    !off.asked.some((u) => u.includes("/api/tts")),
+    !spoken(off.asked, from),
   );
   prov.state.opts = opts;
   await off.c.close();
