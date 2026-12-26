@@ -367,12 +367,13 @@ export class LiveClient {
 
   /** What the voice service says on the data channel; only the beginning and end of an answer matter. */
   private serviceSays(data: string) {
-    let type: unknown;
+    let e: { type?: unknown; error?: { code?: unknown } | null };
     try {
-      type = (JSON.parse(data) as { type?: unknown }).type;
+      e = JSON.parse(data);
     } catch {
       return;
     }
+    const { type } = e;
     if (type === "response.created") {
       this.answering = true;
       if (this.typed?.asked) {
@@ -383,7 +384,7 @@ export class LiveClient {
       this.answering = false;
       this.taken = null;
       if (this.typed) this.askForAnswer(this.typed);
-    } else if (type === "error") {
+    } else if (e.error?.code === "conversation_already_has_active_response") {
       // The service had begun an answer to something spoken in the same moment: asked again after it.
       const typed = (this.typed ??= this.taken);
       this.taken = null;

@@ -111,7 +111,9 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
             pc.commands.push(c.type);
             if (c.item) pc.typed = c.item;
           },
-          addEventListener: (_n, f) => (pc.says = (type) => f({ data: JSON.stringify({ type }) })),
+          addEventListener: (_n, f) =>
+            (pc.says = (type, code) =>
+              f({ data: JSON.stringify({ type, ...(code && { error: { code } }) }) })),
           close() {},
         }),
         createOffer: async () => ({ sdp: "v=0 offer" }),
@@ -547,7 +549,7 @@ test("typing in the moment in which the service answers something spoken: asked 
   const [pc] = r.pcs;
   r.client.say("And coffee?");
   pc.says("response.created"); // for the spoken words
-  pc.says("error"); // "there is an answer already"
+  pc.says("error", "conversation_already_has_active_response");
   pc.says("response.done");
   assert.deepEqual(
     pc.commands.filter((c) => c === "response.create"),
@@ -556,6 +558,25 @@ test("typing in the moment in which the service answers something spoken: asked 
   pc.says("response.created");
   await r.reply("Not after noon.");
   await r.pass(6000);
+  assert.deepEqual(r.out.unanswered, []);
+});
+
+test("the cancel comes too late, the answer was finished: the typed message is still answered once, and shown", async () => {
+  const r = rig();
+  await r.open("tap");
+  const [pc] = r.pcs;
+  await r.server({ t: "text", who: "user", d: "Tell me all about naps." });
+  pc.says("response.created");
+  await r.server({ t: "text", who: "assistant", d: "Naps are a long story." });
+  r.client.say("Just the length, please.");
+  pc.says("response.done");
+  pc.says("error", "response_cancel_not_active");
+  pc.says("response.created");
+  await r.reply("Twenty minutes.");
+  pc.says("response.done");
+  await r.pass(6000);
+  assert.equal(pc.commands.filter((c) => c === "response.create").length, 1);
+  assert.match(JSON.stringify(r.out.text), /Twenty minutes/);
   assert.deepEqual(r.out.unanswered, []);
 });
 
