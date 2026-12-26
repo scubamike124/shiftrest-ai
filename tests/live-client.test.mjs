@@ -536,6 +536,37 @@ test("time to answer the iPhone's microphone question is not counted as connecti
   assert.equal(r.out.ends.length, 0);
 });
 
+test("an answer with a pause of two seconds goes on: the call does not end in its second half", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.server({ t: "text", who: "user", d: "What helps me sleep?" });
+  await r.server({ t: "text", who: "assistant", d: "First the light, then the coffee." });
+  r.loud(true);
+  await r.pass(3000);
+  r.loud(false);
+  await r.pass(2000);
+  r.loud(true);
+  await r.pass(1000);
+  assert.equal(r.client.status, "speaking");
+  await r.pass(15_000);
+  assert.deepEqual(r.out.ends, [], "keepOpen is 12 seconds");
+  r.loud(false);
+  await r.pass(2000);
+  assert.equal(r.client.status, "waiting");
+});
+
+test("the phone pauses the sound in the middle of an answer: it goes on", async () => {
+  const r = rig();
+  await r.open("tap");
+  await r.server({ t: "text", who: "user", d: "When should I nap?" });
+  await r.server({ t: "text", who: "assistant", d: "A long answer" });
+  r.loud(true);
+  await r.pass(500);
+  r.audio.pause();
+  await r.pass(500);
+  assert.equal(r.audio.paused, false);
+});
+
 test("the page around it: ends on leaving, gives the audio session and the sleep sounds back, asks AI permission first", () => {
   const hook = read("src/lib/live/useLiveVoice.ts");
   assert.match(

@@ -1,4 +1,4 @@
-import { meterView } from "@/lib/ai/allowance";
+import { allowanceNotice, meterView } from "@/lib/ai/allowance";
 import { useAIAllowance } from "@/hooks/use-ai-allowance";
 import { useSession } from "@/hooks/use-session";
 
@@ -10,28 +10,15 @@ import { useSession } from "@/hooks/use-session";
 export function AllowanceMeter({
   className = "",
   poll = false,
-  line = false,
 }: {
   className?: string;
   poll?: boolean;
-  /** One small line without the bar. */
-  line?: boolean;
 }) {
   const { session } = useSession();
   const userId = session?.user?.id ?? null;
   const view = useAIAllowance(userId, { pollMs: poll ? 60_000 : undefined });
   if (!userId) return null;
   const m = meterView(view);
-  if (line)
-    return (
-      <p
-        data-allowance-meter
-        aria-live="polite"
-        className={`break-words text-xs text-muted-foreground ${className}`}
-      >
-        {m.tone === "neutral" ? m.label : `${m.label}. ${m.detail}`}
-      </p>
-    );
   const bar = m.tone === "low" ? "bg-amber" : m.tone === "empty" ? "bg-muted-foreground/60" : "bg-primary";
   return (
     <div
@@ -55,5 +42,19 @@ export function AllowanceMeter({
       )}
       {m.detail && <p className="mt-1.5 break-words text-xs text-muted-foreground">{m.detail}</p>}
     </div>
+  );
+}
+
+/** The Companion's line: nothing at all until the allowance is nearly or fully used up. */
+export function AllowanceNotice() {
+  const { session } = useSession();
+  const userId = session?.user?.id ?? null;
+  // Always read, also while nothing is shown: the page takes the account's role from here too.
+  const line = allowanceNotice(useAIAllowance(userId, { pollMs: 60_000 }));
+  if (!userId || !line) return null;
+  return (
+    <p role="status" className="mb-2 break-words text-center text-xs text-muted-foreground">
+      {line}
+    </p>
   );
 }

@@ -26,3 +26,12 @@ test("companion.tsx: an empty finished stream shows, speaks and counts the failu
   assert.match(block, /speakIfEnabled\(EMPTY_REPLY_MESSAGE, \{ deviceOnly: true \}\)/);
   assert.ok(page.lastIndexOf("speakChunks(chunker.flush())", i) > 0, "after the chunker flush: a streamed reply is never replaced");
 });
+
+test("an answer stopped by the length limit gets the closing line, on both Companion pages", () => {
+  assert.match(guard().CUT_REPLY_LINE, /I had to stop there\. Ask me to go on\./);
+  for (const f of ["src/routes/companion.tsx", "src/components/companion/LiveCompanion.tsx"]) {
+    const src = read(f);
+    assert.match(src, /finish_reason === "length"\) cut = true/, f);
+    assert.match(src, /speakChunks\(chunker\.push\(CUT_REPLY_LINE\)\)/, f);
+  }
+});

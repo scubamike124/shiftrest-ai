@@ -93,6 +93,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   const turns: LiveTurn[] = [];
   let startedAt: number | null = null; // the server's clock starts with the call, not with the request
   const createdAt = now();
+  /** Until when somebody speaks, as far as is known. */
   let lastSpeechAt = now();
   let lastBeatAt = now();
   let reason: LiveEndReason | null = null;
@@ -180,7 +181,11 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   };
 
   const say = (who: LiveTurn["role"], delta: string, from: number | null) => {
-    lastSpeechAt = now();
+    // The text of an answer is there long before its sound has been played.
+    lastSpeechAt =
+      who === "assistant"
+        ? Math.max(lastSpeechAt, now()) + delta.length * LIVE_LIMITS.MS_PER_CHARACTER
+        : now();
     const last = turns[turns.length - 1];
     if (last && last.role === who) last.content += delta;
     else turns.push({ role: who, content: delta });

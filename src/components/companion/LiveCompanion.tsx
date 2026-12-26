@@ -77,7 +77,7 @@ import {
   ttsBadgeLabel,
   ttsReasonMessage,
 } from "@/lib/companion/tts-fetch";
-import { EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
+import { CUT_REPLY_LINE, EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
 import { consentTapOutcome, preloadConsent } from "@/lib/companion/consent-gate";
 import { StreamingChunker, type SpeechChunk } from "@/lib/companion/speech-chunker";
@@ -93,7 +93,8 @@ import {
   type CompanionQuickActionId,
 } from "@/components/companion/CompanionQuickGrid";
 
-import { AllowanceMeter } from "@/components/ai/AllowanceMeter";
+import { AllowanceNotice } from "@/components/ai/AllowanceMeter";
+import { COMPANION_DOCK } from "./dock";
 import { FreeAccessLine, MY_ACCESS, useMyAccess } from "@/components/subscription/FreeAccess";
 import { AI_IDLE_TIMEOUT_MS, startDeadline, type Deadline } from "@/lib/voice/request-deadline";
 import { markVoice, voiceTiming, captureServerTiming } from "@/lib/companion/voice-timing";
@@ -242,6 +243,8 @@ export function LiveCompanion() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  /** The message box stays in view, so a typed question brings its growing answer into view as well. */
+  const followRef = useRef(false);
 
   // Talking: one live call over WebRTC for both modes (lib/live). Typed messages keep their own
   // way: handleSend, /api/ai and speak().
@@ -471,6 +474,7 @@ export function LiveCompanion() {
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+    if (followRef.current) listRef.current?.scrollIntoView({ block: "end" });
   }, [messages, sending]);
 
   // One-time greeting on entry. We render greeting text immediately but DO
@@ -637,6 +641,7 @@ export function LiveCompanion() {
 
   /** The mic button and the picture. Everything up to live.start() stays inside the tap. */
   async function handleMicTap() {
+    followRef.current = false;
     micTapRef.current = true;
     if (live.active) {
       live.tap();
@@ -832,6 +837,7 @@ export function LiveCompanion() {
     live.end(); // typing takes over from talking
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
+    followRef.current = !microphone && !crisis;
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1046,6 +1052,7 @@ export function LiveCompanion() {
       const decoder = new TextDecoder();
       let buffer = "";
       let assistant = "";
+      let cut = false;
       let done = false;
 
       while (!done) {
@@ -1091,11 +1098,18 @@ export function LiveCompanion() {
             // Start synthesis at the model's stop frame, even if usage or [DONE]
             // is delayed. Keep reading for accounting. A second flush is empty.
             const final = choice?.finish_reason === "stop";
+            if (choice?.finish_reason === "length") cut = true;
             if (delta || final) speakChunks(chunker.push(delta ?? "", final));
           } catch {
             /* noop */
           }
         }
+      }
+      // Stopped at the length limit in the middle of a sentence: never without a word about it.
+      if (cut && !isEmptyReply(assistant)) {
+        assistant += CUT_REPLY_LINE;
+        setMessages([...baseMessages, { role: "assistant", content: assistant }]);
+        speakChunks(chunker.push(CUT_REPLY_LINE));
       }
       // Flush whatever is left of the reply (the last, possibly short, sentence).
       speakChunks(chunker.flush());
@@ -1141,6 +1155,11 @@ export function LiveCompanion() {
     stopSpeaking();
     setSending(false);
   }
+
+  // The message box stays in view, so nobody scrolls down to find the card.
+  useEffect(() => {
+    if (crisisCard) document.getElementById("crisis-card")?.scrollIntoView({ block: "center" });
+  }, [crisisCard]);
 
   // ─── Render ─────────────────────────────────────────────────────
   if (signedIn === null) {
@@ -1330,10 +1349,10 @@ export function LiveCompanion() {
         </div>
       </header>
 
-      {/* Full access until when, and the server's AI allowance (re-read after each reply). */}
+      {/* Full access until when, and a line when the AI allowance is nearly used up. */}
       <div className="mb-2 space-y-0.5 text-center">
         <FreeAccessLine />
-        <AllowanceMeter line poll />
+        <AllowanceNotice />
       </div>
 
       {/* First-launch Companion intro (auto-shown once per device). */}
@@ -1551,7 +1570,7 @@ export function LiveCompanion() {
         aria-live="polite"
         aria-relevant="additions"
         aria-busy={sending}
-        className="mt-4 flex-1 space-y-3 overflow-y-auto rounded-2xl border border-border/40 bg-background/40 p-3"
+        className="mt-4 flex-1 scroll-mb-56 space-y-3 overflow-y-auto rounded-2xl border border-border/40 bg-background/40 p-3"
         // A long conversation scrolls in here, so the microphone stays in reach.
         style={{ minHeight: 220, maxHeight: "55dvh" }}
       >
@@ -1568,16 +1587,6 @@ export function LiveCompanion() {
                 </div>
               </>
             )}
-          </div>
-        )}
-
-        {companionOn && messages.length >= 2 && messages.length <= 6 && (
-          <div className="sticky top-[env(safe-area-inset-top,0px)] z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
-            <CompanionQuickGrid
-              compact
-              disabled={sending}
-              onAction={(id) => handleQuickAction(id)}
-            />
           </div>
         )}
 
@@ -1633,6 +1642,18 @@ export function LiveCompanion() {
         ))}
       </div>
 
+      {/* Below the conversation, not over it. */}
+      {companionOn && messages.length >= 2 && messages.length <= 6 && (
+        <div className="-mx-4 mt-2">
+          <CompanionQuickGrid
+            compact
+            className="mx-0 px-4"
+            disabled={sending}
+            onAction={(id) => handleQuickAction(id)}
+          />
+        </div>
+      )}
+
       {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
       {localPrefs.voiceInputEnabled && (
         <div className="mt-2 flex flex-col items-center gap-1 text-xs text-muted-foreground">
@@ -1673,133 +1694,136 @@ export function LiveCompanion() {
         </div>
       )}
 
-      {/* Voice-replies status badge */}
-      {(companionOn || live.active) && (
-        <div
-          className="mt-2 flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
-          role="status"
-          aria-live="polite"
-        >
-          {live.active ? (
-            <>
-              {live.status === "connecting" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : micOn ? (
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
-                </span>
-              ) : (
-                <Volume2 className="h-3 w-3 text-primary" />
-              )}
-              {live.status === "connecting"
-                ? "Connecting…"
-                : live.status === "listening"
-                  ? "Listening…"
-                  : live.status === "thinking"
-                    ? "Thinking…"
-                    : live.status === "speaking"
-                      ? "Speaking…"
-                      : "Tap the mic to go on"}
-            </>
-          ) : voiceStatus === "speaking" ? (
-            <>
-              <Volume2 className="h-3 w-3 text-primary animate-pulse" />
-              Speaking…
-            </>
-          ) : voiceStatus === "failed" ? (
-            <>
-              <AlertCircle className="h-3 w-3 text-destructive" />
-              {ttsBadgeLabel(voiceFailReason)}
-            </>
-          ) : localPrefs.voiceRepliesEnabled ? (
-            <>
-              <Volume2 className="h-3 w-3 text-primary" />
-              Voice replies on
-              {inQuietHours(localPrefs.quietHours) ? " — muted during quiet hours" : ""}
-            </>
-          ) : (
-            <>
-              <VolumeX className="h-3 w-3" />
-              Voice replies off — replies appear in chat
-            </>
-          )}
-        </div>
-      )}
-
       {/* Now-playing strip — visible only when sounds are active. */}
       <NowPlayingStrip />
 
       {crisisCard && (
-        <div className="mt-3">
+        <div id="crisis-card" className="mt-3">
           <CrisisSupportCard onClose={() => setCrisisCard(false)} />
         </div>
       )}
 
-      {/* Composer */}
-      <form data-companion-composer onSubmit={handleSend} className="mt-3 flex items-end gap-2">
-        {localPrefs.voiceInputEnabled && (
-          <Button
-            type="button"
-            variant={micOn ? "default" : "outline"}
-            size="icon"
-            className={cn(
-              "h-11 w-11 shrink-0 transition",
-              micOn &&
-                "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
-            )}
-            aria-label={
-              !live.active
-                ? "Start voice conversation"
-                : live.mode === "handsfree" || live.status === "connecting"
-                  ? "End voice conversation"
-                  : micOn
-                    ? "Finish speaking"
-                    : "Talk again"
-            }
-            aria-pressed={live.active}
-            disabled={sending}
-            onClick={() => void handleMicTap()}
+      {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
+      <div className={COMPANION_DOCK}>
+        {/* Voice-replies status badge */}
+        {(companionOn || live.active) && (
+          <div
+            className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
+            role="status"
+            aria-live="polite"
           >
-            {live.status === "connecting" ? (
-              <Loader2 className="h-5 w-5 animate-spin" />
+            {live.active ? (
+              <>
+                {live.status === "connecting" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : micOn ? (
+                  <span className="relative flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+                  </span>
+                ) : (
+                  <Volume2 className="h-3 w-3 text-primary" />
+                )}
+                {live.status === "connecting"
+                  ? "Connecting…"
+                  : live.status === "listening"
+                    ? "Listening…"
+                    : live.status === "thinking"
+                      ? "Thinking…"
+                      : live.status === "speaking"
+                        ? "Speaking…"
+                        : "Tap the mic to go on"}
+              </>
+            ) : voiceStatus === "speaking" ? (
+              <>
+                <Volume2 className="h-3 w-3 text-primary animate-pulse" />
+                Speaking…
+              </>
+            ) : voiceStatus === "failed" ? (
+              <>
+                <AlertCircle className="h-3 w-3 text-destructive" />
+                {ttsBadgeLabel(voiceFailReason)}
+              </>
+            ) : localPrefs.voiceRepliesEnabled ? (
+              <>
+                <Volume2 className="h-3 w-3 text-primary" />
+                Voice replies on
+                {inQuietHours(localPrefs.quietHours) ? " — muted during quiet hours" : ""}
+              </>
             ) : (
-              <Mic className="h-5 w-5" />
+              <>
+                <VolumeX className="h-3 w-3" />
+                Voice replies off — replies appear in chat
+              </>
             )}
-          </Button>
+          </div>
         )}
-        <Input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Message your Companion"
-          disabled={sending}
-          className="h-11"
-          inputMode="text"
-          autoComplete="off"
-        />
-        {sending ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="secondary"
-            className="h-11 w-11 shrink-0"
-            aria-label="Stop"
-            onClick={handleStop}
-          >
-            <Square className="h-4 w-4" />
-          </Button>
-        ) : (
-          <Button
-            type="submit"
-            size="icon"
-            className="h-11 w-11 shrink-0"
-            aria-label="Send"
-            disabled={!input.trim()}
-          >
-            <Send className="h-4 w-4" />
-          </Button>
-        )}
-      </form>
+
+        {/* Composer */}
+        <form data-companion-composer onSubmit={handleSend} className="mt-1.5 flex items-end gap-2">
+          {localPrefs.voiceInputEnabled && (
+            <Button
+              type="button"
+              variant={micOn ? "default" : "outline"}
+              size="icon"
+              className={cn(
+                "h-11 w-11 shrink-0 transition",
+                micOn &&
+                  "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
+              )}
+              aria-label={
+                !live.active
+                  ? "Start voice conversation"
+                  : live.mode === "handsfree" || live.status === "connecting"
+                    ? "End voice conversation"
+                    : micOn
+                      ? "Finish speaking"
+                      : "Talk again"
+              }
+              aria-pressed={live.active}
+              disabled={sending}
+              onClick={() => void handleMicTap()}
+            >
+              {live.status === "connecting" ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </Button>
+          )}
+          <Input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type a message"
+            disabled={sending}
+            className="h-11"
+            inputMode="text"
+            autoComplete="off"
+          />
+          {sending ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="secondary"
+              className="h-11 w-11 shrink-0"
+              aria-label="Stop"
+              onClick={handleStop}
+            >
+              <Square className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              size="icon"
+              className="h-11 w-11 shrink-0"
+              aria-label="Send"
+              disabled={!input.trim()}
+            >
+              <Send className="h-4 w-4" />
+            </Button>
+          )}
+        </form>
+      </div>
       {/* Always here: a message that could not be read or answered must not leave someone without help. */}
       <p className="mt-2 text-center text-xs text-muted-foreground">
         <Link to="/safety" hash="emergency" className="underline">

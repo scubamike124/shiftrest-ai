@@ -59,6 +59,8 @@ export function CookieBanner() {
   if (mode === "pill") {
     // On the app's plan screen it lay over "Manage subscription". Every other page shows it.
     if (isNativeApp() && /^\/(paywall|pricing)\/?$/.test(path)) return null;
+    // On the Companion it lay over the microphone button.
+    if (/^\/companion\/?$/.test(path)) return null;
     return (
       <button
         type="button"

@@ -121,7 +121,7 @@ test("the Companion always shows the way to crisis help, whoever is signed in an
   for (const f of ["src/routes/companion.tsx", "src/components/companion/LiveCompanion.tsx"])
     assert.match(
       read(f),
-      /<\/form>\s*\{\/\*[^*]*\*\/\}\s*<p [^>]*>\s*<Link to="\/safety" hash="emergency"/,
+      /<\/form>\s*<\/div>\s*\{\/\*[^*]*\*\/\}\s*<p [^>]*>\s*<Link to="\/safety" hash="emergency"/,
       f,
     );
   assert.match(read("src/routes/safety.tsx"), /id="emergency"[\s\S]{0,900}988/);

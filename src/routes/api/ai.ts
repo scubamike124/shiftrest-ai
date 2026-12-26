@@ -439,9 +439,13 @@ export const Route = createFileRoute("/api/ai")({
             const upstream = await chatStream({
               model,
               messages: [{ role: "system", content: systemWithTime + spokenLead }, ...trimmed],
-              maxTokens: isVoice && !body.expand ? 180 : undefined,
-              // A spoken short answer should not wait for a long hidden deliberation.
-              reasoningEffort: isVoice && !body.expand ? "low" : undefined,
+              // The prompt keeps a spoken answer short. This is only the emergency stop: hidden
+              // thinking counts against it too, and with 180 it left two seconds of speech.
+              maxTokens: isVoice && !body.expand ? 1200 : undefined,
+              // A short answer should not wait for a long hidden deliberation. The light model
+              // does not think unless it is asked to, so it gets no hint at all.
+              reasoningEffort:
+                isVoice && !body.expand && model !== FAST_MODEL ? "low" : undefined,
             });
 
             const headersAt = Date.now();
@@ -467,6 +471,8 @@ export const Route = createFileRoute("/api/ai")({
               const promptChars =
                 systemWithTime.length + trimmed.reduce((n, m) => n + m.content.length, 0);
               let completed = false;
+              /** The model stopped at the token limit: the answer has no end. */
+              let cut = false;
               // A client cancel is noticed even while the provider is silent:
               // stop reading, and do not mistake the cancelled read for a finish.
               let clientGone = false;
@@ -494,11 +500,12 @@ export const Route = createFileRoute("/api/ai")({
                     if (!json || json === "[DONE]") continue;
                     try {
                       const parsed = JSON.parse(json) as {
-                        choices?: { delta?: { content?: string } }[];
+                        choices?: { delta?: { content?: string }; finish_reason?: string | null }[];
                         usage?: { prompt_tokens?: number; completion_tokens?: number };
                       };
                       const chunk = parsed.choices?.[0]?.delta?.content;
                       if (chunk) assistant += chunk;
+                      if (parsed.choices?.[0]?.finish_reason === "length") cut = true;
                       if (parsed.usage) {
                         usage = {
                           p: parsed.usage.prompt_tokens ?? 0,
@@ -531,7 +538,7 @@ export const Route = createFileRoute("/api/ai")({
                       prompt_tokens: reported ? usage!.p : estimateTextTokens(promptChars),
                       completion_tokens: reported ? usage!.c : estimateTextTokens(assistant.length),
                       latency_ms: Date.now() - started,
-                      status: completed ? "ok" : "partial",
+                      status: completed && !cut ? "ok" : "partial",
                     }, hold);
                   } catch (e) {
                     console.error("coach usage log failed", e);

@@ -14,7 +14,7 @@ const tables: Record<string, Row | null> = {
   user_prefs: {
     preferred_name: "Tester",
     assistant_name: "Aura",
-    assistant_mode: "companion",
+    assistant_mode: new URLSearchParams(location.search).has("companionOff") ? "coach" : "companion",
     memory_enabled: false,
     onboarded_at: "2026-01-01T00:00:00Z",
     voice_id: null,

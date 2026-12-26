@@ -60,6 +60,10 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
     hang: {},
     /** stall.tts = true: the voice answer starts, then stops arriving (the connection stays open). */
     stall: {},
+    /** The voice answer stops arriving for this long in the middle of every clip (ms). */
+    pauseMs: 0,
+    /** The answer ends at the length limit. */
+    cut: false,
     log: [],
     transcript: "I just got home from a long shift and I can't switch off.",
     reply: REPLY,
@@ -149,7 +153,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`);
           await sleep(state.delays.aiTokenGap);
         }
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: state.cut ? "length" : "stop" }] })}\n\n`);
         res.write("data: [DONE]\n\n");
         return res.end();
       }
@@ -187,6 +191,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
           for (let i = 0; i < total; i += step) {
             if (res.destroyed) return;
             if (state.stall.tts && i >= step * 4) return; // 400 ms of audio arrived, then silence on the wire
+            if (state.pauseMs && i === step * 6) await sleep(state.pauseMs);
             const n = Math.min(step, total - i);
             const chunk = Buffer.alloc(n * 2);
             for (let k = 0; k < n; k++) {
@@ -288,6 +293,25 @@ export async function openPage({ origin, wav, permission = "granted", gestureReq
     } catch {
       /* leave it absent */
     }
+    // How long sound really left the page (the reply voice goes through one node to the output).
+    window.__heardMs = 0;
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (to, ...rest) {
+      if (to instanceof AudioDestinationNode && this instanceof WaveShaperNode) {
+        const an = this.context.createAnalyser();
+        connect.call(this, an);
+        const d = new Float32Array(an.fftSize);
+        let last = performance.now();
+        setInterval(() => {
+          const now = performance.now();
+          an.getFloatTimeDomainData(d);
+          if (this.context.state === "running" && Math.sqrt(d.reduce((n, v) => n + v * v, 0) / d.length) > 0.02)
+            window.__heardMs += now - last;
+          last = now;
+        }, 20);
+      }
+      return connect.call(this, to, ...rest);
+    };
     window.__gumLog = [];
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = (c) => {
@@ -341,7 +365,7 @@ export async function snapshot(page) {
       deniedBanner: document.body.innerText.includes("Microphone is blocked."),
       needsTap: q('[data-testid="hands-free-needs-tap"]'),
       handsFreeOn: document.body.innerText.includes("Hands-free is on"),
-      statusLine: (document.body.innerText.match(/Listening… release to send|Transcribing…|Speaking…|Voice replies on|Voice replies off[^\n]*|Voice unavailable[^\n]*/) ?? [""])[0],
+      statusLine: (document.body.innerText.match(/Listening…|Transcribing…|Speaking…|Voice replies on|Voice replies off[^\n]*|Voice unavailable[^\n]*/) ?? [""])[0],
       toasts: [...document.querySelectorAll("[data-sonner-toast]")].map((t) => t.textContent),
       turns: rp.voiceTiming ? rp.voiceTiming.turns().length : -1,
       consent: rp.consentState ? rp.consentState() : null,

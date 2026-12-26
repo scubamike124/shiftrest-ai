@@ -17,6 +17,9 @@ service that is down.
 
     node tests/live-voice/companion.e2e.mjs <site> <database stand-in> <consent.json> 10
 
+With `LONG=1` it also plays three answers of 30 s in a row, each with a pause of 2.5 s in the middle, with
+both voices, by tap and hands-free.
+
 It proves the page, the client, the money limit and the measuring. It does not prove the real
 services, an iPhone, its microphone, loudspeaker or network.
 

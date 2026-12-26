@@ -577,11 +577,14 @@ test("store: a slow answer for the previous user is dropped", async () => {
 
 // ------------------------------------------------------------------- wiring
 
-test("paid calls trigger a re-read; the meter is on Settings and Companion; copy is accessible", () => {
+test("paid calls trigger a re-read; the meter is on Settings, the Companion has only the notice; copy is accessible", () => {
   const consent = read("src/lib/ai/consent-client.ts");
   assert.match(consent, /notifyAIUsage\(\)/, "aiFetch tells the meter a paid call just ended");
   assert.match(read("src/routes/settings.companion.tsx"), /<AllowanceMeter/);
-  assert.match(read("src/routes/companion.tsx"), /<AllowanceMeter/);
+  for (const page of ["src/routes/companion.tsx", "src/components/companion/LiveCompanion.tsx"]) {
+    assert.match(read(page), /<AllowanceNotice \/>/);
+    assert.doesNotMatch(read(page), /<AllowanceMeter|Rolling|Privacy summary|Mic only when/);
+  }
   const hook = read("src/hooks/use-ai-allowance.ts");
   assert.match(hook, /visibilitychange/, "refetch on app foreground");
   assert.match(hook, /"online"/);
@@ -590,6 +593,29 @@ test("paid calls trigger a re-read; the meter is on Settings and Companion; copy
   assert.match(comp, /aria-valuenow/);
   assert.match(comp, /aria-live="polite"/);
   assert.match(comp, /min-w-0|truncate|break-words/, "wraps at iPhone width");
+});
+
+test("the Companion says nothing about the allowance until fewer than two replies are left", () => {
+  const { allowanceNotice } = load("src/lib/ai/allowance.ts");
+  const now = Date.parse("2026-12-26T18:00:00Z");
+  const say = (snapshot, status = "ready") =>
+    allowanceNotice(
+      {
+        status,
+        snapshot: { unlimited: false, state: "ok", nextFreeAt: "2026-12-26T20:10:00.000Z", ...snapshot },
+      },
+      { now, timeZone: "UTC", locale: "en-US" },
+    );
+  assert.equal(say({ remaining: 15000 }), null);
+  assert.equal(say({ remaining: 4400 }), null);
+  assert.equal(say({ remaining: 3000, state: "low" }, "checking"), null);
+  assert.equal(say({ unlimited: true, remaining: null, state: "unlimited" }), null);
+  assert.equal(
+    say({ remaining: 4399 }),
+    "Your AI allowance is nearly used up. More is free at 8:10 PM (about 2 h 10 m).",
+  );
+  assert.match(say({ remaining: 2199, state: "low" }), /used up for now/);
+  assert.equal(say({ remaining: 0, state: "exhausted", nextFreeAt: null }), "Your AI allowance is used up for now.");
 });
 
 test("no migration, limit, role or charge code is touched by the meter", () => {

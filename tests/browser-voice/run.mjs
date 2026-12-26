@@ -177,7 +177,7 @@ const scenarios = {
         return { firstSoundMs: await firstSound() };
       });
       await step("typed message, spoken reply", async () => {
-        await page.getByPlaceholder("Message your Companion").fill("What time should I go to bed?");
+        await page.getByPlaceholder("Type a message").fill("What time should I go to bed?");
         await page.getByRole("button", { name: "Send", exact: true }).tap();
         await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
         await replyDone(page);
@@ -239,7 +239,7 @@ const scenarios = {
     const sessionType = () => page.evaluate(() => window.__audioSession.type);
     try {
       // 1. A typed message: the reply is spoken with no microphone in use.
-      await page.getByPlaceholder("Message your Companion").fill("Hello");
+      await page.getByPlaceholder("Type a message").fill("Hello");
       await page.getByRole("button", { name: "Send", exact: true }).tap();
       await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
       const duringTypedReply = await sessionType();
@@ -258,6 +258,77 @@ const scenarios = {
       const log = await page.evaluate(() => window.__audioSession.log.map((e) => e.type));
       const micUnderAuto = gum2.length >= 2 && gum2.every((g) => g.sessionType === "auto");
       return { ok: duringTypedReply === "playback" && micUnderAuto && afterSpokenReply === "auto" && afterRelease === "playback", duringTypedReply, sessionTypeAtEachMicRequest: gum2.map((g) => g.sessionType), whileMicHeldAfterReply: afterSpokenReply, afterRelease, typeChanges: log, micRequests: gum2.length, firstMicRequests: gum.length };
+    } finally {
+      await s.end();
+    }
+  },
+  /**
+   * Answers of about 30 s, several in a row, by tap and hands-free, with a voice that arrives slower
+   * than it plays or stops for 3 s in the middle of a clip. Every answer must be heard to its end.
+   */
+  async "whole-answers"() {
+    const LONG =
+      "A ninety minute nap at three works best before a night shift. Keep the room dark and cool, and set your phone aside. " +
+      "Have your last coffee before noon, because it stays in your body for hours. Eat something light when you wake up, and drink a glass of water. " +
+      "Then get ten minutes of bright light before you leave. During the shift, take a short walk every two hours. " +
+      "Wear sunglasses on the way home, and go to bed as soon as you can.";
+    const out = [];
+    for (const [name, handsFree, delays, pauseMs] of [
+      ["tap, quick", false, {}, 0],
+      ["tap, slow", false, { ttsBodyRate: 0.8 }, 0],
+      ["tap, 3 s stop in every clip", false, {}, 3000],
+      ["hands-free, slow", true, { ttsBodyRate: 0.8 }, 0],
+      ["hands-free, 3 s stop in every clip", true, {}, 3000],
+    ]) {
+      const s = await session({ wav: "short-loop.wav", reply: LONG, delays, localPrefs: { handsFreeEnabled: handsFree } });
+      s.srv.state.pauseMs = pauseMs;
+      let sent = 0;
+      try {
+        for (let i = 0; i < turnsWanted; i++) {
+          await s.page.evaluate(() => (window.__heardMs = 0));
+          if (!handsFree || i === 0) await micButton(s.page).tap();
+          await waitFor(s.page, (x) => x.speakingButton, { what: `${name} ${i + 1}: sound`, timeout: 40000 });
+          await waitFor(s.page, (x) => !x.speakingButton && !x.sendingStop, { what: `${name} ${i + 1}: end`, timeout: 150000 });
+          const heard = (await s.page.evaluate(() => window.__heardMs)) / 1000;
+          // The first answer asks for every sentence; later ones repeat most of them from memory.
+          sent ||= s.srv.state.log.filter((l) => l.kind === "tts").reduce((n, l) => n + l.seconds, 0);
+          out.push({ name, turn: i + 1, sent: Math.round(sent * 10) / 10, heard: Math.round(heard * 10) / 10, whole: sent > 24 && heard > sent * 0.95 });
+        }
+      } finally {
+        await s.end();
+      }
+    }
+    return { ok: out.every((x) => x.whole) && out.length === 5 * turnsWanted, answers: out };
+  },
+  /** An answer that reaches the length limit ends with one plain line, read and heard. */
+  async cut() {
+    const s = await session({ wav: "short-loop.wav", reply: "Keep the room dark and cool, and then you" });
+    s.srv.state.cut = true;
+    try {
+      await tapTurn(s.page);
+      const shown = await s.page.evaluate(() => document.querySelector('[role="log"]').innerText);
+      const spoken = await s.page.evaluate(() =>
+        window.__rp.events.filter((e) => e.type === "companion:speaking-text").map((e) => e.detail.text).join(" "),
+      );
+      const line = /and then you… *\s*I had to stop there\. Ask me to go on\./;
+      return { ok: line.test(shown) && /I had to stop there\. Ask me to go on\./.test(spoken), spoken };
+    } finally {
+      await s.end();
+    }
+  },
+  /** Companion Mode off: the microphone that stays open after a talk is shown and can be turned off. */
+  async release() {
+    const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY, query: "?companionOff=1&voiceDebug=1" });
+    try {
+      await s.page.evaluate(() => {
+        const real = navigator.mediaDevices.getUserMedia;
+        navigator.mediaDevices.getUserMedia = async (c) => (window.__stream = await real(c));
+      });
+      await tapTurn(s.page);
+      const state = () => s.page.evaluate(() => window.__stream.getAudioTracks()[0].readyState);
+      const before = await state();
+      await s.page.getByRole("button", { name: "Release microphone" }).tap({ timeout: 3000 });
+      return { ok: before === "live" && (await state()) === "ended", before, after: await state() };
     } finally {
       await s.end();
     }
