@@ -123,6 +123,8 @@ const OLD_MAX_MS = 4000;
 /** Text that arrives this soon after an answer, or after a tap into it, still belongs to it. */
 const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
+/** Nobody has spoken into a microphone, and been understood, this soon after it was opened. */
+const LATE_TEXT_MS = 1500;
 /** A typed message must be taken by the voice service this fast. */
 const TYPED_MS = 5000;
 /** An answer that was cancelled for it is over by then, whether the service has said so or not. */
@@ -206,6 +208,7 @@ export class LiveClient {
   /** The phone has muted the open microphone. */
   private muted = false;
   private told: MicView = "off";
+  private openedAt = 0;
   /** The track that `outgoing` names is on the connection. */
   private sending = false;
   private micTimer: ReturnType<typeof setTimeout> | null = null;
@@ -842,7 +845,8 @@ export class LiveClient {
     this.clear("noSpeech");
     this.d.onText(who, d);
     if (who === "user") {
-      if (this.mic) this.heardMic(this.mic); // it has been understood: the microphone works
+      // It has been understood: the microphone works. Not what comes so soon that it belongs to the turn before.
+      if (this.mic && Date.now() - this.openedAt > LATE_TEXT_MS) this.heardMic(this.mic);
       this.userText += d;
       if (this.old) this.oldIsOver();
       return;
@@ -990,6 +994,7 @@ export class LiveClient {
 
   private takeMic(mic: MediaStream) {
     this.mic = mic;
+    this.openedAt = Date.now();
     this.muted = false;
     for (const t of mic.getTracks()) {
       const lost = () => {

@@ -101,6 +101,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
   const nextRef = useRef<Talk | null>(null);
   const warmAt = useRef(0);
   const usedAt = useRef(0);
+  const warming = useRef(false);
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [mode, setMode] = useState<LiveMode>("tap");
   const [denied, setDenied] = useState(false);
@@ -280,14 +281,25 @@ export function useLiveVoice(handlers: LiveHandlers) {
   const keepWarm = useRef(() => {});
   keepWarm.current = () => {
     const now = Date.now();
-    if (document.visibilityState !== "visible" || clientRef.current?.active) return;
-    if (getAIConsentState().status !== "granted") return;
+    const wanted = () =>
+      document.visibilityState === "visible" &&
+      !clientRef.current?.active &&
+      getAIConsentState().status === "granted";
+    if (warming.current || !wanted()) return;
     if (now - warmAt.current < WARM_MS || now - usedAt.current > USED_MS) return;
     warmAt.current = now;
+    warming.current = true;
     void (async () => {
       const t = await token.get();
-      if (t) await fetch("/api/live", { headers: { Authorization: `Bearer ${t}` } });
-    })().catch(() => undefined); // the tap does without it
+      // The page may have been left, or the permission taken back, in the meantime.
+      if (t && wanted())
+        await fetch("/api/live", {
+          headers: { Authorization: `Bearer ${t}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+    })()
+      .catch(() => undefined) // the tap does without it
+      .finally(() => (warming.current = false));
   };
 
   /** Call directly inside the tap. */
