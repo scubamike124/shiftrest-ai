@@ -234,6 +234,12 @@ export function aiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<R
   return aiFetchWith(input, init, { interactive: true });
 }
 
+/** Same, for a tap that must not wait: a permission this page knows of is not looked up again (that reads
+ *  the session from storage). It is forgotten when the user changes, and the server checks it in any case. */
+export function aiFetchNow(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return aiFetchWith(input, init, { interactive: true, known: state.status === "granted" });
+}
+
 /** Same, for requests the app makes on its own (dashboard cards, prefetch).
  *  Those ask at most once per session; after "Not now" they are refused quietly. */
 export function aiFetchBackground(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -243,9 +249,9 @@ export function aiFetchBackground(input: RequestInfo | URL, init?: RequestInit):
 async function aiFetchWith(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
-  opts: EnsureOptions,
+  opts: EnsureOptions & { known?: boolean },
 ): Promise<Response> {
-  const allowed = await ensureAIConsent(opts);
+  const allowed = opts.known || (await ensureAIConsent(opts));
   if (!allowed) {
     notifyRefused();
     return aiConsentRefusalResponse();

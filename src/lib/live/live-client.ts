@@ -8,6 +8,7 @@
  *   tap mode      the microphone is open from the tap until the answer begins, or a second tap
  *   hands-free    the microphone stays open until the call ends
  */
+import type { HeldSpeech } from "./held-speech";
 import { VOICE_LINES, type LiveEnd } from "./live-lines";
 
 export type LiveStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting";
@@ -22,6 +23,17 @@ export type AnswerNumbers = {
   complete: boolean;
 };
 
+/** From the tap to the talk. "sent": asked the server; "answer": its answer; "media": connected. */
+export type LiveStep =
+  | "mic"
+  | "recording"
+  | "sent"
+  | "head"
+  | "answer"
+  | "ready"
+  | "media"
+  | "live";
+
 export type LiveClientDeps = {
   /** fetch with the consent rule and the signed-in token (aiFetch). */
   request(body: string, signal: AbortSignal): Promise<Response>;
@@ -34,6 +46,22 @@ export type LiveClientDeps = {
   quiet?(): boolean;
   getUserMedia(c: MediaStreamConstraints): Promise<MediaStream>;
   createPeer(): RTCPeerConnection;
+  /** The microphone was allowed on this device before: the connection need not wait for it. */
+  micKnown?(): boolean;
+  /** Keeps what is said until the talk is connected (held-speech.ts). */
+  hold?(mic: MediaStream, onRecording: () => void): HeldSpeech | null;
+  /** What is said now is kept or heard: only now may the page say so. */
+  onRecording?(): void;
+  /** How often a connection that fails before the talk has begun is made again, with the same words. */
+  retries?: number;
+  /** That connection is given up; the next one follows at once. */
+  onRetry?(end: LiveEnd): void;
+  /** A step on the way to the talk is done. */
+  onStep?(step: LiveStep): void;
+  /** The talk begins with words that were kept: this long they were on the device. */
+  onHeld?(ms: number): void;
+  /** How long the server's own steps took, in its own names. */
+  onServerSteps?(ms: Record<string, number>): void;
   onStatus(s: LiveStatus): void;
   onText(who: "user" | "assistant", delta: string): void;
   /** A typed message the voice service has not taken: the page answers it as text. */
@@ -52,6 +80,14 @@ export type LiveClientDeps = {
 
 /** Longest wait from the open microphone to a connected call. */
 export const CONNECT_TIMEOUT_MS = 15_000;
+/** The same for the connection that is made again after a failure. */
+const AGAIN_TIMEOUT_MS = 12_000;
+/** The voice service has answered, and the sound is still not connected: something is wrong with this one. */
+const MEDIA_TIMEOUT_MS = 5000;
+/** A connection that was prepared before the tap is used for this long. */
+const SPARE_MS = 10 * 60_000;
+/** A second tap this soon after the beginning is an accident. */
+const ACCIDENT_MS = 1000;
 /** Tap mode: nothing was said for this long after the call was ready. */
 export const NO_SPEECH_MS = 10_000;
 /** Tap mode: the call is kept this long after an answer, so the next tap needs no new connection. */
@@ -91,6 +127,7 @@ const MIC: MediaStreamConstraints = {
 type ServerEvent = {
   t: string;
   sdp?: string;
+  ms?: Record<string, number>;
   who?: "user" | "assistant";
   d?: string;
   /** Typed, not spoken: the page shows it already. */
@@ -109,6 +146,11 @@ const NOT_AGAIN = new Set<string>([
   "elsewhere",
 ]);
 
+/** Failures of the connection itself; another one may do better. */
+const AGAIN = new Set<string>(["connect", "network", "provider"]);
+
+type Peer = { pc: RTCPeerConnection; dc: RTCDataChannel; sender: RTCRtpSender | null };
+
 /** `stale`: text of the answer before it may still arrive. */
 type Typed = { text: string; asked: boolean; stale: boolean };
 
@@ -124,6 +166,14 @@ export class LiveClient {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private poll: ReturnType<typeof setInterval> | null = null;
   private epoch = 0;
+  private body: () => Record<string, unknown> = () => ({});
+  /** Which connection of this talk it is. */
+  private attempt = 0;
+  private spare: (Peer & { at: number; gathered: Promise<void> }) | null = null;
+  private held: HeldSpeech | null = null;
+  private liveAt = 0;
+  /** The phone has been asked for the microphone and has not answered. */
+  private micPending = false;
   private ready = false;
   /** The server will end the call for this reason as soon as the current answer is finished. */
   private closing: LiveEnd | null = null;
@@ -164,13 +214,50 @@ export class LiveClient {
     return this.mic !== null;
   }
 
+  /**
+   * Before any tap: the page's half of a connection, so that the tap need not wait for it. It is not
+   * connected to anything, asks nobody and costs nothing.
+   */
+  prepare(): void {
+    if (this.active) return;
+    this.dropSpare();
+    try {
+      const peer = this.peer(null);
+      const gathering = (async () => {
+        await peer.pc.setLocalDescription(await peer.pc.createOffer());
+        await gathered(peer.pc);
+      })();
+      const spare = { ...peer, at: Date.now(), gathered: gathering };
+      this.spare = spare;
+      gathering.catch(() => {
+        if (this.spare === spare) this.dropSpare();
+      });
+    } catch {
+      this.spare = null; // the tap makes its own
+    }
+  }
+
+  dropSpare(): void {
+    const { spare } = this;
+    this.spare = null;
+    try {
+      spare?.pc.close();
+    } catch {
+      /* closed already */
+    }
+  }
+
   /** Call directly inside the tap: the microphone and the sound output need the gesture. */
-  async start(mode: LiveMode, body: Record<string, unknown>): Promise<void> {
+  async start(
+    mode: LiveMode,
+    body: Record<string, unknown> | (() => Record<string, unknown>),
+  ): Promise<void> {
     if (this.active) return;
     const epoch = ++this.epoch;
     const mine = () => epoch === this.epoch;
     this.mode = mode;
-    this.ready = false;
+    this.body = typeof body === "function" ? body : () => body;
+    this.attempt = 0;
     this.closing = null;
     this.userText = "";
     this.replyStarted = false;
@@ -178,13 +265,16 @@ export class LiveClient {
     this.early = "";
     this.loudPolls = this.quietPolls = 0;
     this.oldTextUntil = 0;
-    this.answering = this.sounding = false;
     this.typed = this.taken = null;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
     const micP = this.d.getUserMedia(MIC); // before any await
     this.silent = this.d.silence();
+    // The iPhone may have to ask for the microphone first; then nothing else begins before the answer.
+    const early = this.d.micKnown?.() ?? false;
+    if (early) void this.connect();
     let mic: MediaStream;
+    this.micPending = true;
     try {
       mic = await micP;
     } catch (e) {
@@ -194,44 +284,101 @@ export class LiveClient {
       return;
     }
     if (!mine()) return stopAll(mic);
+    this.micPending = false;
     this.takeMic(mic);
+    this.d.onStep?.("mic");
+    this.held =
+      this.d.hold?.(mic, () => {
+        if (!mine() || this.mic !== mic) return;
+        this.d.onStep?.("recording");
+        this.d.onRecording?.();
+      }) ?? null;
+    if (!early) return this.connect();
+    void this.sender?.replaceTrack(this.outgoing()).catch(() => undefined);
+    this.maybeReady();
+  }
+
+  /** The user's sound as it is sent: what was kept first, or the microphone, or silence. */
+  private outgoing(): MediaStreamTrack | null {
+    const { held, silent, status } = this;
+    if (held) return held.track;
+    // Nothing is said into a talk nobody watches over yet.
+    if (this.d.hold && status === "connecting" && silent) return silent;
+    return this.mic?.getAudioTracks()[0] ?? silent;
+  }
+
+  /** The page's half of a connection. Without a microphone yet, its place is kept. */
+  private peer(mic: MediaStream | null): Peer {
+    const pc = this.d.createPeer();
+    const mine = () => this.pc === pc;
+    pc.addEventListener("track", (e) => {
+      if (!mine()) return;
+      this.d.audio.srcObject = e.streams[0] ?? new MediaStream([e.track]);
+      void Promise.resolve(this.d.audio.play()).catch(() => undefined);
+    });
+    pc.addEventListener("connectionstatechange", () => {
+      if (!mine()) return;
+      if (pc.connectionState === "connected") {
+        if (this.status === "connecting") this.d.onStep?.("media");
+        this.maybeReady();
+      } else if (pc.connectionState === "failed") this.finish("network");
+      else if (pc.connectionState === "disconnected")
+        this.after(4000, () => {
+          if (this.pc === pc && pc.connectionState !== "connected") this.finish("network");
+        });
+    });
+    const sender = mic
+      ? pc.addTrack(this.outgoing()!, mic)
+      : pc.addTransceiver("audio", { direction: "sendrecv" }).sender;
+    const dc = pc.createDataChannel("oai-events");
+    dc.addEventListener("message", (e) => {
+      if (mine()) this.serviceSays(String(e.data));
+    });
+    return { pc, dc, sender };
+  }
+
+  /** One connection of the talk: at the tap, and once more when it fails before anybody was heard. */
+  private async connect(): Promise<void> {
+    const n = ++this.attempt;
+    const { epoch } = this;
+    const mine = () => epoch === this.epoch && n === this.attempt;
+    this.ready = false;
+    this.answering = this.sounding = false;
     // Counted from here: the iPhone may have asked for the microphone first, and answering takes time.
-    this.after(CONNECT_TIMEOUT_MS, () => this.finish("connect"));
+    this.after(n > 1 ? AGAIN_TIMEOUT_MS : CONNECT_TIMEOUT_MS, () => {
+      if (mine() && this.status === "connecting" && !this.onlyMicMissing()) this.finish("connect");
+    });
     try {
-      const pc = this.d.createPeer();
+      const spare =
+        n === 1 && this.spare && Date.now() - this.spare.at < SPARE_MS ? this.spare : null;
+      if (spare) this.spare = null;
+      else this.dropSpare();
+      const { pc, dc, sender } = spare ?? this.peer(this.mic);
       this.pc = pc;
-      pc.addEventListener("track", (e) => {
+      this.dc = dc;
+      this.sender = sender;
+      if (spare) {
+        await spare.gathered;
         if (!mine()) return;
-        this.d.audio.srcObject = e.streams[0] ?? new MediaStream([e.track]);
-        void Promise.resolve(this.d.audio.play()).catch(() => undefined);
-      });
-      pc.addEventListener("connectionstatechange", () => {
-        if (!mine()) return;
-        if (pc.connectionState === "connected") this.maybeReady();
-        else if (pc.connectionState === "failed") this.finish("network");
-        else if (pc.connectionState === "disconnected")
-          this.after(4000, () => {
-            if (this.pc === pc && pc.connectionState !== "connected") this.finish("network");
-          });
-      });
-      this.sender = pc.addTrack(mic.getAudioTracks()[0], mic);
-      this.dc = pc.createDataChannel("oai-events");
-      this.dc.addEventListener("message", (e) => {
-        if (mine()) this.serviceSays(String(e.data));
-      });
-      await pc.setLocalDescription(await pc.createOffer());
-      await gathered(pc);
+        void sender?.replaceTrack(this.outgoing()).catch(() => undefined);
+      } else {
+        await pc.setLocalDescription(await pc.createOffer());
+        await gathered(pc);
+      }
       if (!mine()) return;
       const stream = new AbortController();
       this.stream = stream;
+      this.d.onStep?.("sent");
       const res = await this.d.request(
-        JSON.stringify({ ...body, sdp: pc.localDescription?.sdp }),
+        JSON.stringify({ ...this.body(), sdp: pc.localDescription?.sdp }),
         stream.signal,
       );
       if (!mine()) return;
+      this.d.onStep?.("head");
       if (!res.ok || !res.body) {
         const b = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
         if (!mine()) return;
+        if (res.status >= 500 && this.connectAgain("refused")) return;
         this.finish("refused", refusalLine(res.status, b));
         return;
       }
@@ -242,12 +389,27 @@ export class LiveClient {
     }
   }
 
+  /** The talk has not begun: another connection, with the same microphone and the words kept so far. */
+  private connectAgain(end: LiveEnd): boolean {
+    if (this.status !== "connecting" || this.attempt > (this.d.retries ?? 0)) return false;
+    if (this.mic ? this.mic.getTracks().some((t) => t.readyState === "ended") : !this.micPending)
+      return false;
+    this.clearTimers();
+    this.hangUp();
+    this.d.onRetry?.(end);
+    void this.connect();
+    return true;
+  }
+
   /** A tap while a call is open. */
   async tap(): Promise<void> {
-    if (this.mode === "handsfree" || this.status === "connecting") return this.finish("user");
+    // The page has a button of its own to give up. A second tap out of impatience must not begin the wait anew.
+    if (this.status === "connecting") return;
+    if (this.status === "listening" && Date.now() - this.liveAt < ACCIDENT_MS) return;
+    if (this.mode === "handsfree") return this.finish("user");
     if (this.micOpen) {
-      // "I have finished": the silence that follows lets the model answer.
-      this.closeMic();
+      // "I have finished": the silence that follows lets the model answer. What is still kept is sent first.
+      this.closeMic(true);
       if (this.status === "listening") this.set("thinking");
       return;
     }
@@ -352,10 +514,19 @@ export class LiveClient {
   }
 
   private async event(e: ServerEvent, pc: RTCPeerConnection) {
-    if (e.t === "answer") await pc.setRemoteDescription({ type: "answer", sdp: e.sdp ?? "" });
-    else if (e.t === "ready") {
+    if (e.t === "answer") {
+      this.d.onStep?.("answer");
+      if (e.ms) this.d.onServerSteps?.(e.ms);
+      await pc.setRemoteDescription({ type: "answer", sdp: e.sdp ?? "" });
+    } else if (e.t === "ready") {
+      this.d.onStep?.("ready");
       this.ready = true;
       this.maybeReady();
+      if (this.d.retries && this.status === "connecting")
+        this.after(MEDIA_TIMEOUT_MS, () => {
+          if (this.pc === pc && this.status === "connecting" && !this.onlyMicMissing())
+            this.finish("connect");
+        });
     } else if (e.t === "text" && e.who && e.d) {
       // The rest of an answer that has made way for a typed message does not belong to the next one.
       if (!e.typed && !(e.who === "assistant" && this.typed?.stale)) this.text(e.who, e.d);
@@ -409,12 +580,26 @@ export class LiveClient {
     }
   }
 
+  /** Connected, and the phone is still asking whether the microphone may be used. */
+  private onlyMicMissing() {
+    return this.micPending && this.ready && this.pc?.connectionState === "connected";
+  }
+
   private maybeReady() {
     if (!this.ready || this.pc?.connectionState !== "connected" || this.status !== "connecting")
       return;
+    if (!this.mic) return;
     this.clearTimers();
+    this.liveAt = Date.now();
+    this.d.onStep?.("live");
     this.set("listening");
-    this.waitForSpeech();
+    if (this.held?.spoke()) {
+      this.d.onHeld?.(this.held.lagMs());
+      this.held.open(() => this.sendMic());
+    } else {
+      this.sendMic();
+      this.waitForSpeech();
+    }
     this.poll = setInterval(() => void this.measure(), POLL_MS);
   }
 
@@ -580,11 +765,30 @@ export class LiveClient {
     }
   }
 
+  /** Nothing is kept any more: the microphone itself is sent from here on. */
+  private sendMic() {
+    const { held } = this;
+    if (!held && !this.d.hold) return; // it is sent already
+    // The last word was said longer ago than it was sent: the wait for the answer counts from there.
+    if (held?.spoke()) this.ownAt = Date.now() - held.quietMs();
+    this.held = null;
+    void this.sender
+      ?.replaceTrack(this.outgoing())
+      .catch(() => undefined)
+      .then(() => held?.release());
+  }
+
   /** Stops the microphone itself (the recording indicator goes off) and sends silence instead. */
-  private closeMic() {
+  private closeMic(finishFirst = false) {
     const mic = this.mic;
     if (!mic) return;
     this.mic = null;
+    if (finishFirst && this.held && this.held.lagMs() > 0) {
+      this.held.open(() => this.sendMic()); // then silence
+      return stopAll(mic);
+    }
+    this.held?.release();
+    this.held = null;
     void this.sender?.replaceTrack(this.silent).catch(() => undefined);
     stopAll(mic);
   }
@@ -599,6 +803,7 @@ export class LiveClient {
 
   private finish(end: LiveEnd, line: string | null = VOICE_LINES[end] ?? null) {
     if (this.status === "idle" && !this.pc) return;
+    if (AGAIN.has(end) && this.connectAgain(end)) return;
     const idle = ["connecting", "listening", "waiting"].includes(this.status) && !this.userText;
     this.epoch++;
     this.clearTimers();
@@ -609,28 +814,37 @@ export class LiveClient {
     this.userText = "";
     const unanswered = NOT_AGAIN.has(end) ? null : (this.typed?.text ?? null);
     this.typed = null;
+    if (this.status === "connecting" && AGAIN.has(end) && this.held?.spoke())
+      line = VOICE_LINES.connect_unheard ?? line;
     const mic = this.mic;
     this.mic = null;
+    this.held?.release();
+    this.held = null;
     if (mic) stopAll(mic);
     this.silent?.stop();
     this.silent = null;
-    this.stream?.abort();
-    this.stream = null;
-    try {
-      this.dc?.close();
-      this.pc?.close();
-    } catch {
-      /* closed already */
-    }
-    this.dc = null;
-    this.pc = null;
-    this.sender = null;
+    this.hangUp();
     this.d.audio.pause();
-    this.d.audio.srcObject = null;
     this.set("idle");
     if (said && end !== "crisis") this.d.onUserTurn(said);
     if (unanswered) this.d.onUnanswered(unanswered);
     this.d.onEnd(end, line, idle);
+  }
+
+  private hangUp() {
+    this.stream?.abort();
+    this.stream = null;
+    const { dc, pc } = this;
+    this.dc = null;
+    this.pc = null;
+    this.sender = null;
+    try {
+      dc?.close();
+      pc?.close();
+    } catch {
+      /* closed already */
+    }
+    this.d.audio.srcObject = null;
   }
 
   private set(s: LiveStatus) {
