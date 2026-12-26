@@ -9,12 +9,9 @@ import {
   Shield,
   ArrowRight,
   Check,
-  AlertTriangle,
   Car,
-  Lightbulb,
   Heart,
   Send,
-  Bell,
   Sparkles,
   Mic,
   Waves,
@@ -298,7 +295,7 @@ function HeroStack({ ctaHref }: { ctaHref: string }) {
       <div className="mt-4 w-full rounded-2xl border border-primary/30 bg-background/90 p-3.5 shadow-[var(--shadow-glow)] backdrop-blur-xl float-y lg:absolute lg:-right-6 lg:-top-6 lg:mt-0 lg:w-[44%] lg:max-w-[220px]">
         <div className="flex items-center justify-between">
           <p className="text-[9px] font-semibold uppercase tracking-[0.25em] text-indigo-glow">
-            Tonight · Tue
+            Example · Tue
           </p>
           <span className="flex h-6 w-6 items-center justify-center rounded-full border border-primary/30 bg-secondary">
             <Moon className="h-3 w-3 text-indigo-glow" />
@@ -438,9 +435,9 @@ function DashboardSection() {
     <section className="border-y border-border/60 bg-background/40 py-24 lg:py-32">
       <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
         <div className="text-center">
-          <Eyebrow>Your dashboard</Eyebrow>
+          <Eyebrow>Your dashboard · example</Eyebrow>
           <h2 className="mx-auto mt-3 max-w-2xl text-4xl leading-tight tracking-tight lg:text-5xl">
-            Personalized recommendations, refreshed every hour.
+            Personalized recommendations, built from your shifts.
           </h2>
         </div>
 
@@ -461,9 +458,7 @@ function DashboardSection() {
               >
                 22
               </p>
-              <p className="mt-1 text-xs text-primary-foreground/80">
-                /100 · stable · −3 vs yesterday
-              </p>
+              <p className="mt-1 text-xs text-primary-foreground/80">/100 · low</p>
               <div className="mt-5 h-1.5 rounded-full bg-background/30">
                 <div className="h-full w-[22%] rounded-full bg-primary-foreground" />
               </div>
@@ -475,9 +470,9 @@ function DashboardSection() {
                 Next sleep
               </p>
               <p className="mt-1 text-3xl font-semibold">8:40 AM → 4:20 PM</p>
-              <p className="text-xs text-muted-foreground">7h 40m · ends 1 cycle before commute</p>
+              <p className="text-xs text-muted-foreground">7h 40m · after a night shift</p>
               <div className="mt-4 flex gap-2 text-[11px]">
-                <ChipBtn>Blackout on</ChipBtn>
+                <ChipBtn>Blackout 7:15 AM</ChipBtn>
                 <ChipBtn>Wind-down 7:40 AM</ChipBtn>
               </div>
             </div>
@@ -485,10 +480,10 @@ function DashboardSection() {
             {/* last night */}
             <div className="lg:col-span-4 rounded-2xl border border-border bg-background/40 p-5">
               <p className="text-[10px] font-semibold uppercase tracking-widest text-indigo-glow">
-                Last night · Oura
+                Last night
               </p>
               <p className="mt-1 text-3xl font-semibold">6h 04m</p>
-              <p className="text-xs text-muted-foreground">REM low · HRV 38 · readiness 71</p>
+              <p className="text-xs text-muted-foreground">1h 36m under your target</p>
               <div className="mt-4 flex h-2 gap-0.5">
                 <div className="h-full w-[20%] rounded-l-sm bg-indigo" />
                 <div className="h-full w-[35%] bg-indigo-glow" />
@@ -503,7 +498,7 @@ function DashboardSection() {
                 <p className="text-[10px] font-semibold uppercase tracking-widest text-indigo-glow">
                   Today's recommendations
                 </p>
-                <span className="text-[10px] text-muted-foreground">Updated 2 min ago</span>
+                <span className="text-[10px] text-muted-foreground">Example</span>
               </div>
               <ul className="mt-3 divide-y divide-border/60">
                 {[
@@ -511,14 +506,14 @@ function DashboardSection() {
                   {
                     i: Coffee,
                     t: "Last caffeine 1:00 AM",
-                    s: "Your half-life ≈ 6.2h based on history.",
+                    s: "Well before your 8:40 AM sleep.",
                   },
                   {
                     i: Moon,
                     t: "Blackout window 7:15 AM",
-                    s: "Plan ends one full cycle before alarm.",
+                    s: "For the way home and until you sleep.",
                   },
-                  { i: Heart, t: "10-min HRV breathing", s: "Readiness was 71 — protect cycle 3." },
+                  { i: Heart, t: "4-7-8 breathing", s: "To unwind before you go to bed." },
                 ].map((r, i) => (
                   <li key={i} className="flex items-start gap-3 py-3">
                     <span className="mt-0.5 flex h-7 w-7 items-center justify-center rounded-lg border border-primary/30 bg-secondary/60">
@@ -566,395 +561,9 @@ function DashboardSection() {
                 })}
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
-                Predicted sleep hours · model confidence 0.84
+                Planned sleep hours · example week
               </p>
             </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================ CALENDAR CONFLICT */
-
-function CalendarConflictSection() {
-  return (
-    <section className="py-24 lg:py-32">
-      <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
-        <div className="grid items-center gap-14 lg:grid-cols-[1.05fr_1fr]">
-          <CalendarMock />
-          <div>
-            <Eyebrow>Calendar awareness</Eyebrow>
-            <h2 className="mt-3 text-4xl leading-tight tracking-tight lg:text-5xl">
-              Catches the conflict before your week does.
-            </h2>
-            <p className="mt-5 max-w-lg text-base leading-relaxed text-muted-foreground">
-              Drop in shifts from up to three employers, plus personal events and commute. RestPilot
-              flags overlap, sleep starvation, and recovery-killing combos — and offers a fix.
-            </p>
-            <ul className="mt-7 space-y-3 text-sm">
-              <li className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber" />
-                <span>
-                  <b>Conflict on Thu 16:</b> night shift ends 7:00 AM, dentist 8:30 AM. Reschedule
-                  or skip-nap?
-                </span>
-              </li>
-              <li className="flex items-start gap-3">
-                <Check className="mt-0.5 h-4 w-4 shrink-0 text-indigo-glow" />
-                <span>
-                  <b>Auto-fix:</b> moved dentist to Sat 11 AM and added a 90-min anchor sleep.
-                </span>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function CalendarMock() {
-  // 5x7 grid month
-  const startBlank = 2;
-  const total = 31;
-  const cells = Array.from({ length: 35 }, (_, i) => {
-    const day = i - startBlank + 1;
-    return day >= 1 && day <= total ? day : null;
-  });
-  const shifts: Record<number, "day" | "night" | "off" | "conflict"> = {
-    13: "day",
-    14: "night",
-    15: "night",
-    16: "conflict",
-    17: "night",
-    20: "day",
-    21: "day",
-    24: "night",
-    25: "night",
-    27: "off",
-    28: "off",
-  };
-
-  return (
-    <div className="relative">
-      <div className="pointer-events-none absolute -inset-6 rounded-[44px] bg-indigo/15 blur-3xl" />
-      <div className="relative overflow-hidden rounded-[28px] border border-border bg-card/80 p-6 shadow-[var(--shadow-card)] backdrop-blur-xl">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold uppercase tracking-widest text-indigo-glow">
-            October 2025
-          </span>
-          <span className="rounded-full border border-border bg-secondary/60 px-2 py-0.5 text-muted-foreground">
-            3 employers
-          </span>
-        </div>
-
-        <div className="mt-4 grid grid-cols-7 gap-1.5 text-[10px] text-muted-foreground">
-          {["M", "T", "W", "T", "F", "S", "S"].map((d) => (
-            <span key={d} className="text-center">
-              {d}
-            </span>
-          ))}
-        </div>
-
-        <div className="mt-1 grid grid-cols-7 gap-1.5">
-          {cells.map((d, i) => {
-            const kind = d ? shifts[d] : undefined;
-            const styles =
-              kind === "day"
-                ? "bg-indigo/30 text-foreground border-indigo/50"
-                : kind === "night"
-                  ? "bg-indigo-glow/20 text-foreground border-indigo-glow/40"
-                  : kind === "off"
-                    ? "bg-mint/15 text-foreground border-mint/30"
-                    : kind === "conflict"
-                      ? "bg-amber/25 text-foreground border-amber/60 ring-2 ring-amber/60"
-                      : "bg-background/40 text-muted-foreground border-border/50";
-            return (
-              <div
-                key={i}
-                className={`relative flex aspect-square items-start justify-end rounded-md border p-1.5 text-[11px] ${
-                  d ? styles : "border-transparent bg-transparent"
-                }`}
-              >
-                {d}
-                {kind === "conflict" && (
-                  <span className="absolute left-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber">
-                    <AlertTriangle className="h-2.5 w-2.5 text-amber-foreground" />
-                  </span>
-                )}
-                {kind && kind !== "conflict" && (
-                  <span className="absolute bottom-1 left-1 h-1 w-1 rounded-full bg-foreground/60" />
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="mt-4 rounded-xl border border-amber/50 bg-amber/10 p-3 text-xs">
-          <p className="font-semibold text-amber">Conflict · Thu Oct 16</p>
-          <p className="mt-0.5 text-foreground/80">
-            Night ends 7:00 AM · dentist 8:30 AM · sleep deficit 4.5h
-          </p>
-          <div className="mt-2 flex gap-2 text-[10px]">
-            <ChipBtn>Move appointment</ChipBtn>
-            <ChipBtn>Add anchor nap</ChipBtn>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ============================================================ COMMUTE */
-
-function CommuteSection() {
-  return (
-    <section className="border-y border-border/60 bg-background/50 py-24 lg:py-32">
-      <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
-        <div className="grid items-center gap-14 lg:grid-cols-[1fr_1.05fr]">
-          <div>
-            <Eyebrow>Commute intelligence</Eyebrow>
-            <h2 className="mt-3 text-4xl leading-tight tracking-tight lg:text-5xl">
-              Leave at the safest time, not the latest.
-            </h2>
-            <p className="mt-5 max-w-lg text-base leading-relaxed text-muted-foreground">
-              The drive home after a night shift is the most dangerous part of your day. RestPilot
-              predicts your alertness curve and tells you when to leave, when to caffeinate, and
-              when to pull over.
-            </p>
-            <ul className="mt-7 space-y-3 text-sm">
-              <li className="flex items-start gap-3">
-                <Car className="mt-0.5 h-4 w-4 text-indigo-glow" />
-                <span>Drowsiness windows mapped to your shift end</span>
-              </li>
-              <li className="flex items-start gap-3">
-                <Coffee className="mt-0.5 h-4 w-4 text-indigo-glow" />
-                <span>Espresso-nap recommendation if alertness ≤ 40%</span>
-              </li>
-              <li className="flex items-start gap-3">
-                <Bell className="mt-0.5 h-4 w-4 text-indigo-glow" />
-                <span>Leave-now notification at the optimal window</span>
-              </li>
-            </ul>
-          </div>
-          <CommuteMock />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function CommuteMock() {
-  return (
-    <div className="relative mx-auto w-full max-w-lg">
-      <div className="relative overflow-hidden rounded-[28px] border border-border bg-card/80 p-6 shadow-[var(--shadow-card)] backdrop-blur-xl">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold uppercase tracking-widest text-indigo-glow">
-            Drive home
-          </span>
-          <span className="text-muted-foreground">Fri · post-night #3</span>
-        </div>
-
-        {/* alertness curve */}
-        <div className="relative mt-5 h-32 w-full">
-          <svg viewBox="0 0 320 120" className="h-full w-full">
-            <defs>
-              <linearGradient id="al" x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor="oklch(0.72 0.16 275)" stopOpacity="0.6" />
-                <stop offset="100%" stopColor="oklch(0.72 0.16 275)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M0 30 Q 40 10, 80 30 T 160 70 T 240 90 T 320 60 L 320 120 L 0 120 Z"
-              fill="url(#al)"
-            />
-            <path
-              d="M0 30 Q 40 10, 80 30 T 160 70 T 240 90 T 320 60"
-              fill="none"
-              stroke="var(--indigo-glow)"
-              strokeWidth="2.5"
-            />
-            {/* danger band */}
-            <rect x="160" y="0" width="80" height="120" fill="var(--amber)" opacity="0.08" />
-            <circle cx="200" cy="80" r="6" fill="var(--amber)" />
-          </svg>
-          <span className="absolute left-[58%] top-3 rounded-md border border-amber/60 bg-amber/15 px-2 py-0.5 text-[10px] text-amber">
-            danger zone 6:40–7:20 AM
-          </span>
-        </div>
-
-        <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[10px]">
-          <CommuteChip label="Leave" value="6:25 AM" tone="good" />
-          <CommuteChip label="Espresso nap" value="20 min" />
-          <CommuteChip label="ETA home" value="7:10 AM" />
-        </div>
-
-        <div
-          className="mt-5 rounded-xl border border-primary/30 p-3"
-          style={{ background: "var(--gradient-cta)" }}
-        >
-          <p className="text-xs text-primary-foreground">
-            <b>Leave now:</b> alertness drops 22% in 35 min. Drive ends before the danger band.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function CommuteChip({ label, value, tone }: { label: string; value: string; tone?: "good" }) {
-  return (
-    <div
-      className={`rounded-xl border px-2 py-2 ${tone === "good" ? "border-indigo-glow/50 bg-indigo-glow/10" : "border-border bg-background/40"}`}
-    >
-      <p className="text-muted-foreground">{label}</p>
-      <p className="mt-0.5 font-semibold text-foreground">{value}</p>
-    </div>
-  );
-}
-
-/* ============================================================ BEFORE / AFTER */
-
-function BeforeAfterSection() {
-  return (
-    <section className="py-24 lg:py-32">
-      <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
-        <div className="text-center">
-          <Eyebrow>Before · After</Eyebrow>
-          <h2 className="mx-auto mt-3 max-w-2xl text-4xl leading-tight tracking-tight lg:text-5xl">
-            One rotation. Two completely different weeks.
-          </h2>
-        </div>
-
-        <div className="mt-14 grid gap-5 lg:grid-cols-2">
-          <SidePanel
-            tone="bad"
-            label="Without RestPilot"
-            stat="4h 50m"
-            statLabel="avg sleep"
-            rows={[
-              "Caffeine at 3 AM, can't fall asleep at 9",
-              "Bright phone light kills cycle 2",
-              "Random nap pushes Friday into deficit",
-              "Drives home in danger zone 3 days in a row",
-            ]}
-          />
-          <SidePanel
-            tone="good"
-            label="With RestPilot"
-            stat="7h 12m"
-            statLabel="avg sleep"
-            rows={[
-              "Last caffeine 1 AM, asleep within 14 min",
-              "Blackout + amber lights from wind-down",
-              "Anchor naps placed by debt model",
-              "Leaves at optimal alertness window each day",
-            ]}
-          />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function SidePanel({
-  tone,
-  label,
-  stat,
-  statLabel,
-  rows,
-}: {
-  tone: "good" | "bad";
-  label: string;
-  stat: string;
-  statLabel: string;
-  rows: string[];
-}) {
-  const good = tone === "good";
-  return (
-    <div
-      className={`relative overflow-hidden rounded-[28px] border p-7 ${
-        good ? "border-primary/40 bg-card/80" : "border-border/60 bg-card/40"
-      }`}
-      style={good ? { boxShadow: "var(--shadow-glow)" } : undefined}
-    >
-      <p
-        className={`text-[10px] font-semibold uppercase tracking-[0.25em] ${good ? "text-indigo-glow" : "text-muted-foreground"}`}
-      >
-        {label}
-      </p>
-      <p className="mt-3 flex items-baseline gap-2">
-        <span className="text-6xl" style={{ fontFamily: "var(--font-display)" }}>
-          {stat}
-        </span>
-        <span className="text-sm text-muted-foreground">{statLabel}</span>
-      </p>
-      <ul className="mt-5 space-y-2.5 text-sm">
-        {rows.map((r) => (
-          <li key={r} className="flex items-start gap-3">
-            {good ? (
-              <Check className="mt-0.5 h-4 w-4 shrink-0 text-indigo-glow" />
-            ) : (
-              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive/70" />
-            )}
-            <span className={good ? "text-foreground/90" : "text-muted-foreground"}>{r}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/* ============================================================ RECOVERY PLAYBOOK */
-
-function RecoveryPlaybookSection() {
-  const steps = [
-    {
-      h: "−24h",
-      t: "Pre-load",
-      b: "Push bedtime 90 min earlier. Light from 6–8 PM. Hydration target hit.",
-    },
-    {
-      h: "Shift end",
-      t: "Cool-down",
-      b: "Amber glasses on the drive. No screen blue light at home.",
-    },
-    { h: "+0h", t: "Anchor sleep", b: "4.5h block ending at cycle. Blackout + 65°F room." },
-    { h: "+8h", t: "Top-up", b: "90-min nap before commute back. Sunlight on rise." },
-    { h: "+24h", t: "Reset", b: "First full night reclaimed. Debt model back below 20." },
-  ];
-  return (
-    <section className="border-y border-border/60 bg-background/40 py-24 lg:py-32">
-      <div className="mx-auto w-full max-w-7xl px-5 lg:px-10">
-        <div className="text-center">
-          <Eyebrow>Recovery playbooks</Eyebrow>
-          <h2 className="mx-auto mt-3 max-w-2xl text-4xl leading-tight tracking-tight lg:text-5xl">
-            Step-by-step recovery, not vague advice.
-          </h2>
-        </div>
-
-        <div className="relative mt-14">
-          <div className="pointer-events-none absolute left-0 right-0 top-1/2 hidden h-px -translate-y-1/2 bg-gradient-to-r from-transparent via-primary/40 to-transparent lg:block" />
-          <div className="relative grid gap-4 lg:grid-cols-5">
-            {steps.map((s, i) => (
-              <div
-                key={i}
-                className="relative rounded-2xl border border-border/60 bg-card/70 p-5 backdrop-blur"
-              >
-                <p className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-secondary/60 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-glow">
-                  <Lightbulb className="h-3 w-3" /> {s.h}
-                </p>
-                <h3 className="mt-3 text-xl" style={{ fontFamily: "var(--font-display)" }}>
-                  {s.t}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{s.b}</p>
-                <span className="absolute right-4 top-4 text-[10px] text-muted-foreground/60">
-                  0{i + 1}
-                </span>
-              </div>
-            ))}
           </div>
         </div>
       </div>
@@ -1091,36 +700,36 @@ const dayMoments = [
     time: "8:15 AM",
     icon: Coffee,
     headline: "Hold caffeine 90 minutes",
-    body: "Cortisol is still doing its job. RestPilot recommends water and 10 minutes of east-facing sunlight first — your real energy comes from light, not the cup.",
+    body: "Cortisol is still doing its job. RestPilot suggests water and 10 minutes of east-facing sunlight first — your real energy comes from light, not the cup.",
     tag: "Caffeine timing · personalized",
   },
   {
     time: "2:30 PM",
     icon: Sun,
-    headline: "Today's light plan flipped",
-    body: "Calendar shows a night shift Thursday. RestPilot shifted today's bright-light window to 6–8 PM and queued a blackout starting at 7 AM tomorrow.",
-    tag: "Calendar aware · light shift",
+    headline: "Today's light plan moves",
+    body: "A night shift is coming up. The light plan moves bright light to 6–8 PM and blackout to 7 AM tomorrow.",
+    tag: "Shift aware · light plan",
   },
   {
     time: "5:45 PM",
     icon: Car,
-    headline: "Leave at 5:42, not 6:10",
-    body: "Traffic spiked and your alertness curve dips at 6:30. Leave now and you'll arrive rested with a 12-minute buffer before report-in.",
-    tag: "Commute · alertness model",
+    headline: "Leave by 5:42",
+    body: "Your event starts at 6:30. RestPilot takes off your usual travel time and a buffer, and can remind you when it is time to go.",
+    tag: "Commute · leave-by reminder",
   },
   {
     time: "9:00 PM",
     icon: Moon,
     headline: "Wind-down moved up 30 min",
-    body: "Tomorrow flips you onto a night rotation. RestPilot pulled wind-down to 9:00 PM, dimmed amber prompts, and queued a 4.5h anchor sleep.",
+    body: "Tomorrow flips you onto a night rotation. The plan starts wind-down at 9:00 PM and suggests a short anchor sleep before the shift.",
     tag: "Rotation-aware coach",
   },
   {
     time: "Next morning",
     icon: Heart,
-    headline: "Recovery up 14 points",
-    body: "You woke in light sleep, hit your caffeine window, and shipped the rotation flip without a deficit. Long Clock predicts a green week.",
-    tag: "Outcome",
+    headline: "A look at the week ahead",
+    body: "Long Clock lays out the next 7 days from your shifts: when to sleep, when to get light, and where recovery gets tight.",
+    tag: "Long Clock · 7 days",
     final: true,
   },
 ];
@@ -1136,11 +745,11 @@ function DayInLifeSection() {
         <div className="text-center">
           <Eyebrow>A day with RestPilot</Eyebrow>
           <h2 className="mx-auto mt-3 max-w-3xl text-4xl leading-tight tracking-tight lg:text-5xl">
-            Six small decisions. One genuinely better day.
+            Small decisions. One better day.
           </h2>
           <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-muted-foreground">
-            This is Tuesday for an ICU nurse on a 2/2/3 rotation. Every moment is a real decision
-            the AI makes on her behalf.
+            An example: Tuesday for an ICU nurse on a 2/2/3 rotation, with the kind of advice
+            RestPilot gives. The decisions stay with the nurse.
           </p>
         </div>
 
@@ -1200,9 +809,9 @@ function DayInLifeSection() {
         </div>
 
         <div className="mx-auto mt-14 grid max-w-4xl gap-3 sm:grid-cols-3">
-          <Stat label="Sleep recovered" value="+2h 22m" tone="good" />
-          <Stat label="Readiness score" value="71 → 85" tone="good" />
-          <Stat label="Decisions automated" value="14 today" />
+          <Stat label="Bright light" value="6–8 PM" tone="good" />
+          <Stat label="Leave by" value="5:42 PM" tone="good" />
+          <Stat label="Wind-down" value="9:00 PM" />
         </div>
       </div>
     </section>
@@ -1231,17 +840,17 @@ function CompanionShowcaseSection({ ctaHref }: { ctaHref: string }) {
     {
       icon: Waves,
       title: "Sleep sounds & mixes",
-      body: "Rain, jet, ocean — start by voice, save your perfect mix.",
+      body: "Rain, ocean, fan — start by voice, save your perfect mix.",
     },
     {
       icon: MessageCircle,
       title: "Nightly guidance",
-      body: "Checks in before bed and again at wake — never preachy.",
+      body: "Ask before bed or when you wake. Answers that fit your shifts — never preachy.",
     },
     {
       icon: Repeat,
       title: "Routines & reminders",
-      body: "‘Goodnight’ runs your full wind-down. One word, one tap.",
+      body: "‘Goodnight’ starts your wind-down sounds with a 45-minute timer. One word, one tap.",
     },
     {
       icon: Lock,
@@ -1265,8 +874,8 @@ function CompanionShowcaseSection({ ctaHref }: { ctaHref: string }) {
             <em className="not-italic text-indigo-glow">Always one tap away.</em>
           </h2>
           <p className="mt-5 text-base leading-relaxed text-muted-foreground">
-            Aura lives in the corner of every screen. Tap to talk — by voice or text — for sleep,
-            sounds, alarms, recovery, and nightly check-ins built around your real shifts.
+            Open Aura from the menu on your phone or the corner of the screen on a computer. Ask by
+            voice or text about sleep, sounds, reminders, and recovery around your real shifts.
           </p>
         </div>
 
@@ -1281,7 +890,7 @@ function CompanionShowcaseSection({ ctaHref }: { ctaHref: string }) {
           >
             <div className="pointer-events-none absolute left-1/2 top-1/3 -z-10 h-72 w-72 -translate-x-1/2 rounded-full bg-indigo-glow/30 blur-3xl" />
             <p className="text-[10px] font-semibold uppercase tracking-[0.3em] text-indigo-glow">
-              Tap the avatar — anywhere in the app
+              Tap the avatar to talk
             </p>
             <div className="my-8">
               <OrbBadge state="idle" size="lg" />

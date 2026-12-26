@@ -30,7 +30,7 @@ export const Route = createFileRoute("/legal/security")({
         </li>
         <li>
           <strong>Authentication:</strong> sessions use industry-standard
-          token authentication. Optional social sign-in via Google.
+          token authentication. Optional sign-in with Google or Apple.
         </li>
         <li>
           <strong>Row-level security:</strong> per-user database isolation is
@@ -41,8 +41,8 @@ export const Route = createFileRoute("/legal/security")({
           secrets) are never shipped to the browser.
         </li>
         <li>
-          <strong>Backups:</strong> automated backups are retained for a
-          rolling 30-day window.
+          <strong>Backups:</strong> automated backups are made by our
+          infrastructure provider.
         </li>
       </ul>
 

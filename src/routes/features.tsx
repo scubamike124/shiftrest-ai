@@ -54,7 +54,7 @@ const groups = [
       {
         icon: MessageCircle,
         title: "Daily AI brief",
-        body: "Every time you open the app, you get a tailored brief: what to do today, what to avoid, what's coming tomorrow.",
+        body: "Tap Refresh and the AI writes a brief from your shifts: what to do today, what to avoid, what's coming tomorrow.",
       },
       {
         icon: Activity,
@@ -75,7 +75,7 @@ const groups = [
       {
         icon: Sun,
         title: "Multi-employer aware",
-        body: "Two jobs? Three? RestPilot keeps them straight and warns when they collide.",
+        body: "Two jobs? Three? Keep them in one schedule. Your coach also takes short gaps between two jobs into account.",
       },
     ],
   },
@@ -91,7 +91,7 @@ const groups = [
       {
         icon: Moon,
         title: "Recovery playbooks",
-        body: "Step-by-step protocols for jet lag, rotation flips, post-night recovery, and pre-stretch prep.",
+        body: "Ready-made plans for common patterns: night blocks, 2-2-3, forward rotation, 24/48, and coming off nights.",
       },
     ],
   },
