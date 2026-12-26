@@ -97,9 +97,16 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
       }
     return all;
   };
+  // Three times that are never mixed: what is said is kept from the first one on.
+  const NAMES = {
+    recording: "tap to recording",
+    ready: "tap to connected",
+    answer: "end of the question to the first sound",
+    words: "ms of words heard by the voice service",
+  };
   const show = (name, all) =>
-    ["recording", "ready", "answer", "words"].forEach((k) =>
-      console.log(`   ${name} | ${k}: ${line(all.map((r) => r[k]))}`),
+    Object.entries(NAMES).forEach(([k, what]) =>
+      console.log(`   ${name} | ${what}: ${line(all.map((r) => r[k]))}`),
     );
   const only = process.env.SCENE;
   const scene = async (name, work) => {
@@ -115,9 +122,11 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
 
   let whole = 0; // the whole question, when nothing of it is lost
   await scene("site", async () => {
-    // 300 ms for every question to the database: about what the live site needed on 26 December.
+    // 300 ms for every answer of the database reproduces the 5 s of 26 December; DB=100 is nearer to what was
+    // measured on the live site for one answer.
+    const db = +(process.env.DB ?? 300);
     const { p, c, errors } = await open({ handsFree: true });
-    await slow(300);
+    await slow(db);
     await watch(p, 250);
     await p.waitForTimeout(3000);
     const n = count || 20;
@@ -135,13 +144,14 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
       String(later.map((r) => r.noMic)),
     );
     const ready = later.map((r) => r.ready).sort((a, b) => a - b);
+    const middle = ready[ready.length >> 1];
     console.log(
-      `   goal 1500 ms: ${ready.filter((x) => x <= 1500).length} of ${ready.length} talks, ${line(ready)}`,
+      `TARGET tap to connected in 1500 ms: ${middle <= 1500 ? "MET" : "MISSED"}, ${line(ready)}, ${ready.filter((x) => x <= 1500).length} of ${ready.length} talks`,
     );
     // The bound of the test: with these stand-ins the start before took 4.8 s.
     expect(
-      "ready within 2.2 s, the worst one within 3",
-      ready[ready.length >> 1] <= 2200 && Math.max(...ready) <= 3000,
+      "regression limit, not the target: connected within 2.2 s, the worst one within 3",
+      middle <= 2200 && Math.max(...ready) <= 3000,
       line(ready),
     );
     await fresh();
