@@ -57,21 +57,28 @@ export async function voiceTimeLeft(
   userId: string,
   now = Date.now(),
 ): Promise<VoiceTime> {
-  const test = await isTest(admin, userId);
-  const access = test ? ({ state: "premium" } as const) : await getAppAccess(admin, userId);
+  const [test, own, { data, error }] = await Promise.all([
+    isTest(admin, userId),
+    getAppAccess(admin, userId).catch(() => null),
+    admin
+      .from("ai_log")
+      .select("latency_ms,created_at")
+      .eq("user_id", userId)
+      .in("intent", INTENTS)
+      .gt("created_at", new Date(now - WINDOW_MS).toISOString())
+      .gt("latency_ms", 0)
+      .limit(1000),
+  ]);
+  const access = test ? ({ state: "premium" } as const) : own;
+  if (!access) throw new Error("The account's access could not be read");
   if (access.state === "none")
     return { seconds: 0, limit: "access", plan: "none", reason: access.reason };
-  const since = access.state === "free" ? Date.parse(access.startedAt) : now - WINDOW_MS;
-  const { data, error } = await admin
-    .from("ai_log")
-    .select("latency_ms")
-    .eq("user_id", userId)
-    .in("intent", INTENTS)
-    .gt("created_at", new Date(since).toISOString())
-    .gt("latency_ms", 0)
-    .limit(1000);
   if (error || !data || data.length >= 1000) throw new Error("voice_minutes_unavailable");
-  const used = (data as { latency_ms: number }[]).reduce((n, r) => n + r.latency_ms, 0) / 1000;
+  const since = access.state === "free" ? Date.parse(access.startedAt) : now - WINDOW_MS;
+  const used =
+    (data as { latency_ms: number; created_at: string }[])
+      .filter((r) => Date.parse(r.created_at) > since)
+      .reduce((n, r) => n + r.latency_ms, 0) / 1000;
   const plan = test ? "test" : access.state;
   const minutes = Math.max(0, Math.floor(VOICE_MINUTES[access.state] * 60 - used));
   const open =
@@ -181,7 +188,14 @@ async function openRows(admin: SupabaseClient, whose: Whose): Promise<OpenRow[]>
  * that ran it may have been stopped at any moment, so nothing is asked of it; if it still runs, it notices
  * at its next sign of life. `idle`: the page says that no answer was on its way.
  */
-async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = false) {
+async function endRow(
+  admin: SupabaseClient,
+  r: OpenRow,
+  why: string,
+  idle = false,
+  /** Goes on after the answer: a new call does not wait until the voice service has hung up the old one. */
+  background?: (work: Promise<unknown>) => void,
+) {
   const n = note(r);
   const engine: LiveEngine = n.engine === "gateway" ? "gateway" : "direct";
   const end = Math.min(Date.now(), (n.seen ?? n.began ?? 0) + SEEN_MS);
@@ -207,9 +221,29 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
       connected: !!n.began,
     }),
   });
-  // A new call may be waiting for this one: not for long.
-  if (mine && n.pid)
-    await Promise.race([hangUp(engine, n.pid), new Promise((ok) => setTimeout(ok, 2000))]);
+  if (!mine || !n.pid) return;
+  const over = hangUp(engine, n.pid);
+  if (background) return background(over);
+  await Promise.race([over, new Promise((ok) => setTimeout(ok, 2000))]);
+}
+
+const lost = (r: OpenRow) => !((note(r).until ?? 0) > Date.now());
+
+/** What `openVoiceCall` has to know, asked for in one go and before anything is decided. */
+export type Books = {
+  /** The account's running calls. */
+  own: Promise<OpenRow[]>;
+  tests: Promise<OpenRow[]>;
+  time: Promise<VoiceTime>;
+};
+export function readBooks(admin: SupabaseClient, userId: string): Books {
+  const books = {
+    own: openRows(admin, { userId }),
+    tests: openRows(admin, "tests"),
+    time: voiceTimeLeft(admin, userId),
+  };
+  for (const p of Object.values(books)) p.catch(() => undefined);
+  return books;
 }
 
 /**
@@ -217,9 +251,14 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
  * the account, or of all tests or all customers, who share a sum of money.
  */
 export async function endLostCalls(admin: SupabaseClient, whose: Whose): Promise<void> {
-  for (const r of await openRows(admin, whose))
-    if (!((note(r).until ?? 0) > Date.now())) await endRow(admin, r, "lost");
+  for (const r of await openRows(admin, whose)) if (lost(r)) await endRow(admin, r, "lost");
 }
+
+/** The same as `affordable`, only read: nobody is told, and nothing is ended. */
+export const seemsAffordable = async (admin: SupabaseClient, test: boolean, more: number) =>
+  test
+    ? (await spentUsd(admin)) + more <= BUDGET_USD
+    : (await customersSpentUsd(admin)) + more <= CUSTOMER_DAILY_USD;
 
 /** Is there money for `more` dollars? Of all tests, or of all customers today. Throws when it is not known. */
 export async function affordable(admin: SupabaseClient, test: boolean, more = 0): Promise<boolean> {
@@ -288,12 +327,19 @@ export async function openVoiceCall(
   model: string,
   firstUsd: number,
   id: string = crypto.randomUUID(),
+  books: Books = readBooks(admin, userId),
+  background?: (work: Promise<unknown>) => void,
 ): Promise<VoiceCall | "replaced" | "budget" | "off" | { none: VoiceTime }> {
-  for (const r of await openRows(admin, { userId })) await endRow(admin, r, "next_call");
-  const time = await voiceTimeLeft(admin, userId);
+  const [own, tests, first] = await Promise.all([books.own, books.tests, books.time]);
+  // The account's own, and for a tester the lost ones of all tests, who share a sum of money.
+  const others = first.plan === "test" ? tests.filter((r) => r.user_id !== userId && lost(r)) : [];
+  await Promise.all([
+    ...own.map((r) => endRow(admin, r, "next_call", false, background)),
+    ...others.map((r) => endRow(admin, r, "lost", false, background)),
+  ]);
+  const time = own.length ? await voiceTimeLeft(admin, userId) : first; // what they had booked is free again
   if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return { none: time };
   const test = time.plan === "test";
-  if (test) await endLostCalls(admin, "tests");
   /** Customers are not told of money: the live voice makes way for the usual one. */
   const noMoney = test ? "budget" : "off";
   const firstSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, time.seconds);
@@ -354,15 +400,16 @@ export async function openVoiceCall(
     });
   };
   try {
-    const all = await openRows(admin, { userId });
+    const [all, fits] = await Promise.all([openRows(admin, { userId }), affordable(admin, test)]);
     const mine = all.find((r) => r.id === id);
     const order = (r: OpenRow) => `${new Date(r.created_at).toISOString()} ${r.id}`;
     if (!mine || all.some((r) => order(r) > order(mine))) {
       await book(0, 0, true, { refused: "replaced" });
       return "replaced";
     }
-    for (const r of all) if (r.id !== id) await endRow(admin, r, "next_call");
-    if (!(await affordable(admin, test))) {
+    const older = all.filter((r) => r.id !== id);
+    for (const r of older) await endRow(admin, r, "next_call", false, background);
+    if (!(fits || (older.length > 0 && (await affordable(admin, test))))) {
       await book(0, 0, true, { refused: "budget" });
       return noMoney;
     }

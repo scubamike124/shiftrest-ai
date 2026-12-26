@@ -817,14 +817,17 @@ test("live voice: only the conversation and the voice check start a call, each a
   const refuse = src.indexOf("if (spent > BUDGET_USD)");
   assert.ok(refuse > 0 && refuse < src.indexOf("connectEngine(engine"));
   const call = stripComments(read("src/lib/live/start-call.server.ts"));
+  // Consent first. The booking and the voice service run side by side, but a money or time limit that is
+  // known to be reached stops it, and the page gets no answer before the call is booked.
   const at = [
-    "await requireAIConsent(userId)",
+    "const refused = await consentP",
     "openVoiceCall(",
-    'if (typeof opened === "string")',
+    "if (short && !isCall(await bookP))",
     "connectEngine(opts.engine",
-    "book: async (seconds, over, reason) =>",
-  ].map((m) => call.indexOf(m));
-  assert.ok(at.every((i, n) => i > (at[n - 1] ?? 0)), `permission and minutes first: ${at}`);
+    'if (typeof opened === "string")',
+    "pageStream(request)",
+  ].map((m) => call.indexOf(m, call.indexOf("export async function startLiveCall")));
+  assert.ok(at.every((i, n) => i > (at[n - 1] ?? 0)), `permission and the books first: ${at}`);
 });
 
 test("the scan ignores comments (a commented-out gate does not count)", () => {

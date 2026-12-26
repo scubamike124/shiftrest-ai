@@ -208,16 +208,11 @@ export async function connectRealtime(opts: {
   if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
   const hangup = () => hangUpRealtime(opts.apiKey, callId);
 
-  let socket: Socket;
-  try {
-    socket = await openSocket(`${API}?call_id=${callId}`, headers);
-  } catch (e) {
-    await hangup(); // a call this server cannot control must not go on
-    throw e;
-  }
+  let socket: Socket | null = null;
   const queue: Record<string, unknown>[] = [];
   const heard = new Set<string>();
   let over = false;
+  let closing = false;
   let wake: () => void = () => {};
   const push = (events: Record<string, unknown>[]) => {
     queue.push(...events);
@@ -227,51 +222,73 @@ export async function connectRealtime(opts: {
     over = true;
     wake();
   };
-  socket.listen("message", (data) => {
-    let e: Event;
+  const shut = () => {
     try {
-      e = JSON.parse(String(data)) as Event;
+      socket?.close();
     } catch {
-      return; // not an event
+      /* closed already */
     }
-    push(translate(e, heard));
-    const r = e.response;
-    if (e.type !== "response.done" || r?.metadata?.line) return;
-    if (r?.status !== "incomplete" || r.status_details?.reason !== "max_output_tokens") return;
-    // The answer has reached its limit in the middle of a sentence: never without a word about it.
-    // Without the conversation as input this costs next to nothing.
-    push([{ type: "session.output_transcript.delta", delta: "… " }]);
-    try {
-      socket.send(
-        JSON.stringify({
-          type: "response.create",
-          response: {
-            instructions: `Say exactly this and nothing else: "${CUT_LINE}"`,
-            input: [],
-            max_output_tokens: 300,
-            metadata: { line: "cut" },
-          },
-        }),
-      );
-    } catch {
-      /* the call has just ended */
-    }
-  });
-  socket.listen("close", finish);
-  socket.listen("error", finish);
-  for (const m of opts.input)
-    socket.send(
-      JSON.stringify({
-        type: "conversation.item.create",
-        item: {
-          type: "message",
-          role: m.role,
-          content: [{ type: m.role === "user" ? "input_text" : "output_text", text: m.content }],
-        },
-      }),
-    );
-  // Attached after the call exists, so `session.created` may have been sent before.
-  queue.unshift({ type: "session.started" });
+  };
+  // The page gets the answer at once and connects its sound while the control connection is being opened.
+  // It sends no word before `session.started`, which is said only when this server has the call in hand.
+  void openSocket(`${API}?call_id=${callId}`, headers).then(
+    (s) => {
+      socket = s;
+      if (over || closing) return shut();
+      s.listen("message", (data) => {
+        let e: Event;
+        try {
+          e = JSON.parse(String(data)) as Event;
+        } catch {
+          return; // not an event
+        }
+        push(translate(e, heard));
+        const r = e.response;
+        if (e.type !== "response.done" || r?.metadata?.line) return;
+        if (r?.status !== "incomplete" || r.status_details?.reason !== "max_output_tokens") return;
+        // The answer has reached its limit in the middle of a sentence: never without a word about it.
+        // Without the conversation as input this costs next to nothing.
+        push([{ type: "session.output_transcript.delta", delta: "… " }]);
+        try {
+          s.send(
+            JSON.stringify({
+              type: "response.create",
+              response: {
+                instructions: `Say exactly this and nothing else: "${CUT_LINE}"`,
+                input: [],
+                max_output_tokens: 300,
+                metadata: { line: "cut" },
+              },
+            }),
+          );
+        } catch {
+          /* the call has just ended */
+        }
+      });
+      s.listen("close", finish);
+      s.listen("error", finish);
+      for (const m of opts.input)
+        s.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: {
+              type: "message",
+              role: m.role,
+              content: [
+                { type: m.role === "user" ? "input_text" : "output_text", text: m.content },
+              ],
+            },
+          }),
+        );
+      // Attached after the call exists, so `session.created` may have been sent before.
+      push([{ type: "session.started" }]);
+    },
+    async (e: RealtimeStartError) => {
+      console.error("[live] no control of the call", e.code, e.httpStatus);
+      await hangup(); // a call this server cannot control must not go on
+      finish();
+    },
+  );
 
   return {
     created: { session: { id: callId }, transport: { sdp: text } },
@@ -279,12 +296,9 @@ export async function connectRealtime(opts: {
     async send() {},
     async close() {
       if (over) return;
+      closing = true;
       await hangup();
-      try {
-        socket.close();
-      } catch {
-        /* closed already */
-      }
+      shut();
       finish();
     },
     async *[Symbol.asyncIterator]() {
