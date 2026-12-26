@@ -27,17 +27,38 @@ export function partsOf(text: string, max = PART_CHARS): string[] {
   return rest ? [...parts, rest] : parts;
 }
 
+/** The connection, unless the listener has left before it is there; then it is closed when it comes. */
+async function unlessLeft(opening: ReturnType<typeof openSocket>, signal?: AbortSignal) {
+  let leave = () => {};
+  const left = new Promise<never>((_, no) => {
+    leave = () => no(new Error("read_aloud_stopped"));
+    if (signal?.aborted) leave();
+    else signal?.addEventListener("abort", leave, { once: true });
+  });
+  try {
+    return await Promise.race([opening, left]);
+  } catch (e) {
+    void opening.then(
+      (s) => s.close(),
+      () => undefined,
+    );
+    throw e;
+  } finally {
+    signal?.removeEventListener("abort", leave);
+  }
+}
+
 /** Resolves with raw samples (24 kHz, 16 bit) as soon as the first ones are there; throws before that. */
 export async function readAloud(
   key: string,
   o: { input: string; voice: string; speed: number; instructions: string },
   signal?: AbortSignal,
 ): Promise<Response> {
-  signal?.throwIfAborted();
   const base = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
-  const socket = await openSocket(`${base}/realtime?model=${REALTIME_MODEL}`, {
-    Authorization: `Bearer ${key}`,
-  });
+  const socket = await unlessLeft(
+    openSocket(`${base}/realtime?model=${REALTIME_MODEL}`, { Authorization: `Bearer ${key}` }),
+    signal,
+  );
   const parts = partsOf(o.input);
   let out!: ReadableStreamDefaultController<Uint8Array>;
   let over = false;
@@ -46,6 +67,7 @@ export async function readAloud(
   let ready!: () => void;
   let failed!: (e: Error) => void;
   const first = new Promise<void>((yes, no) => ((ready = yes), (failed = no)));
+  first.catch(() => undefined); // it may fail before anybody waits for it
   const end = (error?: string) => {
     if (over) return;
     over = true;
@@ -71,7 +93,13 @@ export async function readAloud(
     // The listener has left: nothing more is generated or billed.
     cancel: stop,
   });
-  const send = (event: object) => socket.send(JSON.stringify(event));
+  const send = (event: object) => {
+    try {
+      if (!over) socket.send(JSON.stringify(event));
+    } catch {
+      end("read_aloud_not_sent");
+    }
+  };
   const next = () => {
     const text = parts.shift();
     if (!text) return end();
