@@ -31,6 +31,7 @@ export type LiveEndReason =
   | "time_limit"
   | "crisis"
   | "consent"
+  | "elsewhere" // the page has closed it already, or the account talks in a newer call
   | "provider"; // the voice service ended it or failed
 
 /** What the page receives, one JSON object per line. */
@@ -56,7 +57,13 @@ export type LiveCallDeps = {
    * Save the call's time, in seconds from its start: each block before it begins, and with `over` the
    * connected time at the end (0 when it never connected). When a block cannot be saved the call ends.
    */
-  book(seconds: number, over: boolean, reason?: LiveEndReason): Promise<"saved" | "budget">;
+  book(
+    seconds: number,
+    over: boolean,
+    reason?: LiveEndReason,
+  ): Promise<"saved" | "budget" | "ended">;
+  /** A sign of life for the books; false when the call has been ended there from outside. */
+  alive?(): Promise<boolean>;
   /** The call has reached its limit in money. */
   tooExpensive?(): boolean;
   /** Returns false once the page is gone. */
@@ -134,6 +141,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       lastBeatAt = now();
       // The page's own connection stands for the browser: it closes it when its media stops.
       void control.send({ type: "gateway.heartbeat" }).catch(() => undefined);
+      if ((await deps.alive?.().catch(() => true)) === false) return end("elsewhere");
     }
     if (startedAt === null) {
       // Nobody can talk in a call that does not begin, but it may cost money.
@@ -164,7 +172,9 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
       }
       if (next > 0 && reason === null) {
         try {
-          if ((await deps.book(blockEnd + next, false)) === "budget") {
+          const answer = await deps.book(blockEnd + next, false);
+          if (answer === "ended") return end("elsewhere");
+          if (answer === "budget") {
             next = 0;
             limit = "budget";
           }

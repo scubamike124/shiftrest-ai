@@ -272,11 +272,14 @@ export function LiveCompanion() {
       else if (end === "mic_failed" || end === "mic_lost") track({ event: "mic_error" });
       else if (end === "provider" || end === "network" || end === "connect" || end === "refused")
         track({ event: "voice_turn_failed", stage: "ai" });
-      if (line && end !== "mic_denied") toast(line, MIC_TOAST);
+      // A pause is nothing that has gone wrong: it is said where the microphone is, and stays there.
+      if (end === "idle") setPaused(line);
+      else if (line && end !== "mic_denied") toast(line, MIC_TOAST);
     },
     quiet: () => !repliesAudibleNow(),
   });
   const micOn = live.status === "listening";
+  const [paused, setPaused] = useState<string | null>(null);
   // Testers compare the two voice services by ear. A is the cheaper one.
   const [voice, setVoice] = useState<"A" | "B">(() =>
     localStorage.getItem(TEST_VOICE) === "B" ? "B" : "A",
@@ -648,6 +651,7 @@ export function LiveCompanion() {
 
   /** The mic button and the picture. Everything up to live.start() stays inside the tap. */
   async function handleMicTap() {
+    setPaused(null);
     followRef.current = false;
     micTapRef.current = true;
     if (live.active) {
@@ -841,6 +845,7 @@ export function LiveCompanion() {
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
     followRef.current = !microphone && !crisis;
+    setPaused(null);
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1723,7 +1728,7 @@ export function LiveCompanion() {
         )}
 
         {/* Voice-replies status badge */}
-        {(companionOn || live.active) && (
+        {(companionOn || live.active || paused) && (
           <div
             className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
             role="status"
@@ -1751,6 +1756,8 @@ export function LiveCompanion() {
                         ? "Speaking…"
                         : "Tap the mic to go on"}
               </>
+            ) : paused ? (
+              paused
             ) : voiceStatus === "speaking" ? (
               <>
                 <Volume2 className="h-3 w-3 text-primary animate-pulse" />

@@ -320,38 +320,112 @@ test("no word that was said is stored, only numbers and codes", async () => {
   assert.ok(s.admin.rows.every((r) => r.prompt_tokens === 0 && r.completion_tokens === 0));
 });
 
-test("one call per account: of six started at the same moment at most one runs, and the minutes hold", async () => {
+test("one call per account: of six started at the same moment the newest runs, and the minutes hold", async () => {
   const admin = fakeDb({ rows: [block(1, 27 * 60)], slow: 5 });
   const calls = await Promise.all(
     Array.from({ length: 6 }, () => startCall({ admin, hold: true })),
   );
   const running = calls.filter((c) => c.res.status === 200);
-  assert.ok(running.length <= 1, `${running.length} running`);
-  for (const c of calls.filter((c) => c.res.status !== 200)) {
-    assert.match((await c.res.json()).code, /^live_voice_(busy|minutes)$/);
-    assert.equal(c.engine.length, 0, "the voice service was not asked");
-  }
+  assert.equal(running.length, 1);
+  assert.equal(admin.rows.filter((r) => r.status === "open").length, 1);
+  assert.equal([...admin.provider.values()].filter((s) => s === "running").length, 1);
+  for (const c of calls.filter((c) => c.res.status !== 200))
+    assert.match((await c.res.json()).code, /^live_voice_(replaced|minutes)$/);
   assert.ok(admin.rows.reduce((n, r) => n + r.latency_ms, 0) <= 30 * 60_000);
+  await running[0].res.body.cancel();
 });
 
-test("a second call waits for the first to end; one that a stopped server left behind does not block for ever", async () => {
+// The first evening on an iPhone: four talks stayed "running" in the books, because the hosting had stopped
+// their server when the page ended them, and the owner was told to be talking somewhere else.
+const A = "00000000-0000-4000-8000-00000000000a";
+const B = "00000000-0000-4000-8000-00000000000b";
+
+test("the server is stopped right after the call has begun: the page's word ends it, with the real figures", async () => {
+  let at = Date.now();
+  const now = () => at;
   const admin = fakeDb({});
-  const first = await startCall({ admin, hold: true });
-  assert.equal(first.res.status, 200);
+  const server = {};
+  const one = await startCall({ admin, server, now, call: A, hold: true });
+  assert.equal(one.res.status, 200);
   assert.deepEqual([admin.rows[0].latency_ms, admin.rows[0].status], [60_000, "open"]);
-  const no = await startCall({ admin });
-  assert.deepEqual([no.res.status, (await no.res.json()).code], [409, "live_voice_busy"]);
-  await first.res.body.cancel(); // the page has gone
-  const second = await startCall({ admin, hold: true });
-  assert.equal(second.res.status, 200);
-  await second.res.body.cancel();
-  const left = {
+  server.gone = true;
+  at += 12_000;
+  await startCall({ admin, now, report: { call: A, engine: "direct", idle: true } });
+  const [row] = admin.rows;
+  assert.deepEqual([row.status, row.latency_ms], ["ok", 12_000], "not the minute that was booked");
+  assert.ok(facts(row).usd < 0.001, `${facts(row).usd}: nobody has talked`);
+  assert.equal(admin.provider.get("rtc_1"), "ended");
+  const two = await startCall({ admin, now, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  await two.res.body.cancel();
+});
+
+test("nobody has ended the last call: the same account simply starts again, and the last one is ended", async () => {
+  let at = Date.now();
+  const now = () => at;
+  const admin = fakeDb({});
+  const server = {};
+  await startCall({ admin, server, now, call: A, hold: true, events: [started, usedUp(500)] });
+  await new Promise((r) => setTimeout(r, 20)); // the cost of the answer is in the books at once
+  server.gone = true;
+  at += 5000;
+  const two = await startCall({ admin, now, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  const [old, mine] = admin.rows;
+  assert.deepEqual([old.status, old.latency_ms, mine.status], ["ok", 5000, "open"]);
+  // One answer of 0.01, and one that may have been on its way.
+  assert.ok(Math.abs(facts(old).usd - 0.0602) < 0.001, `${facts(old).usd}`);
+  assert.deepEqual([...admin.provider.values()], ["ended", "running"]);
+  await two.res.body.cancel();
+});
+
+test("a server that still runs notices that its call was ended, and does not write over it", async () => {
+  const admin = fakeDb({});
+  const one = await startCall({ admin, call: A, hold: true });
+  const two = await startCall({ admin, call: B, hold: true });
+  assert.equal(two.res.status, 200);
+  assert.match(await one.res.text(), /"t":"end"/);
+  assert.equal(facts(admin.rows[0]).reason, "next_call");
+  await two.res.body.cancel();
+
+  let known = true;
+  const c = makeStandIn({ seconds: 600, alive: async () => known });
+  c.say({ type: "session.started" });
+  for (let i = 0; i < 15; i++) await c.second();
+  assert.equal(c.closed, 0);
+  known = false;
+  for (let i = 0; i < 11; i++) await c.second();
+  assert.equal((await c.result).reason, "elsewhere", "Voice B cannot be ended from outside");
+});
+
+test("stopped while it was still connecting, or ended by the page before that: no minute and no money is lost", async () => {
+  const left = (over) => ({
     ...block(0, 60, 0.12),
+    id: A,
     status: "open",
-    id: "old",
-    error: JSON.stringify({ usd: 0.12, until: Date.now() - 1 }),
-  };
-  assert.equal((await startCall({ rows: [left] })).res.status, 200);
+    error: JSON.stringify({ engine: "direct", usd: 0.12, until: Date.now() + 100_000, ...over }),
+  });
+  const s = await startCall({ rows: [left()], call: B, hold: true });
+  assert.equal(s.res.status, 200);
+  assert.deepEqual([s.admin.rows[0].latency_ms, facts(s.admin.rows[0]).usd], [0, 0]);
+  await s.res.body.cancel();
+
+  const admin = fakeDb({});
+  await startCall({ admin, report: { call: A, engine: "direct" } });
+  const late = await startCall({ admin, call: A });
+  assert.deepEqual([late.res.status, late.engine.length], [503, 0], "the page has gone already");
+  assert.equal(admin.rows.length, 1);
+
+  const other = { ...left({ until: Date.now() - 1 }), user_id: "somebody else" };
+  const full = [check(0.8), other];
+  assert.equal((await startCall({ rows: full, only: "ready" })).ready, true);
+  assert.equal(facts(other).usd, 0, "what a lost call had booked is free again");
+});
+
+test("nobody can end the call of another account", async () => {
+  const rows = [{ ...block(0, 60, 0.12), id: A, status: "open", user_id: "somebody else" }];
+  await startCall({ rows, report: { call: A, engine: "direct" } });
+  assert.equal(rows[0].status, "open");
 });
 
 test("a started call carries the present safety rules and context, and no earlier crisis message", async () => {

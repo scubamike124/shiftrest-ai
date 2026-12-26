@@ -12,6 +12,7 @@ export function makeStandIn({
   saves = () => true,
   expensive,
   money = () => false,
+  alive,
 }) {
   const { runLiveCall } = makeLoader(
     {},
@@ -53,6 +54,7 @@ export function makeStandIn({
       return "saved";
     },
     tooExpensive: expensive,
+    alive,
     consent: async () => consent,
     now: () => now,
     setInterval: (fn) => ((tick = fn), 1),
@@ -94,6 +96,7 @@ export function fakeDb({
             if (k === "insert")
               return async (r) => {
                 await wait();
+                if (r.id && rows.some((x) => x.id === r.id)) return { error: { code: "23505" } };
                 const row = { created_at: new Date().toISOString(), ...r };
                 inserted.push({ table, ...r });
                 if (table === "ai_log") rows.push(row);
@@ -141,22 +144,31 @@ export async function startCall({
   engineName = "direct",
   refuse = null,
   only = null,
+  call,
+  /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
+  server = {},
+  report,
   ...db
 }) {
   const engine = [];
   admin ??= fakeDb(db);
+  /** The calls at the voice service. They go on when a server is stopped. */
+  const provider = (admin.provider ??= Object.assign(new Map(), { stop: {} }));
+  const never = new Proxy({}, { get: (_t, k) => (k === "then" ? () => {} : () => never) });
+  const books = { ...admin, from: (t) => (server.gone ? never : admin.from(t)) };
+  const clock = typeof now === "function" ? now : () => now ?? Date.now();
   class Clock extends Date {
     constructor(...a) {
-      super(...(a.length ? a : [now ?? Date.now()]));
+      super(...(a.length ? a : [clock()]));
     }
     static now() {
-      return now ?? Date.now();
+      return clock();
     }
   }
   const load = makeLoader(
     {
-      "@/integrations/supabase/client.server": { supabaseAdmin: admin },
-      "@supabase/supabase-js": { createClient: () => admin },
+      "@/integrations/supabase/client.server": { supabaseAdmin: books },
+      "@supabase/supabase-js": { createClient: () => books },
       "@/lib/ops/alert.server": { notifyOwnerAsync() {} },
       "@/lib/ai/memory-extractor.server": { extractAndStoreMemories: async () => {} },
       ws: { WebSocket: class {} },
@@ -175,15 +187,19 @@ export async function startCall({
       },
       "./realtime-control.server": {
         REALTIME_MODEL: "stand-in",
+        hangUpRealtime: async (_key, id) => provider.stop[id]?.(),
         connectRealtime: async (o) => {
           engine.push(o);
           if (refuse) throw refuse;
           let stop;
           const over = new Promise((r) => (stop = r));
+          const id = `rtc_${provider.size + 1}`;
+          provider.set(id, "running");
+          const close = (provider.stop[id] = () => (provider.set(id, "ended"), stop()));
           return {
-            created: { session: { id: "s" }, transport: { sdp: "v=0" } },
+            created: { session: { id }, transport: { sdp: "v=0" } },
             send: async () => {},
-            close: async () => stop(),
+            close: async () => close(),
             async *[Symbol.asyncIterator]() {
               yield* events;
               if (hold) await over;
@@ -204,7 +220,10 @@ export async function startCall({
       Intl,
       setTimeout,
       clearTimeout,
-      setInterval,
+      setInterval: (fn, ms) => {
+        const t = setInterval(() => (server.gone ? clearInterval(t) : fn()), ms);
+        return t;
+      },
       clearInterval,
       console: { error() {}, info() {}, warn() {}, log() {} },
       Date: Clock,
@@ -214,11 +233,13 @@ export async function startCall({
     },
   );
   const mod = load("src/lib/live/start-call.server.ts");
+  if (report)
+    return load("src/lib/live/voice-minutes.server.ts").endReportedCall(books, USER, report);
   if (only === "ready") return { ready: await mod.voiceReady(admin, USER) };
   const res = await mod.startLiveCall(
     new Request("https://x.test/api/live", {
       method: "POST",
-      body: JSON.stringify({ sdp: "v=0\r\n", messages }),
+      body: JSON.stringify({ sdp: "v=0\r\n", messages, call }),
     }),
     USER,
     { engine: engineName },

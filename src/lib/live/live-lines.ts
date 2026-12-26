@@ -16,13 +16,15 @@ export type LiveEnd =
   | "mic_denied"
   | "mic_failed"
   | "mic_lost"
+  | "elsewhere"
   | "hidden";
 
 export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
   no_speech: "I didn't hear anything. Tap the mic and try again.",
   minutes: "Your voice minutes are used up. You can keep typing.",
   budget: "The $1.00 for voice tests is used up. You can keep typing.",
-  idle: "I stopped listening because it was quiet. Tap the mic to talk again.",
+  idle: "I paused because it was quiet. Tap to talk again.",
+  elsewhere: "We went on talking on your other screen. Tap to talk here again.",
   time_limit: "That was a long talk, so I paused. Tap the mic to go on.",
   consent:
     "Talking is off because you withdrew AI data sharing. You can turn it on in Profile, Privacy.",

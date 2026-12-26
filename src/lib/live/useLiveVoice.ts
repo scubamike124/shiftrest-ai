@@ -56,29 +56,37 @@ export function useLiveVoice(handlers: LiveHandlers) {
       // onEnd, however the call ends.
       microphoneWanted();
       let silence: ReturnType<typeof silentStream> = null;
-      let callId: string | null = null;
+      // The page names its call, so that it can end it whatever has become of the server's answer.
+      const callId = crypto.randomUUID();
+      let token: string | undefined;
+      let asked = false;
+      const beganAt = Date.now();
+      let connectMs: number | null = null;
       const answers: AnswerNumbers[] = [];
-      /** Numbers only: how fast and how whole the answers were. */
-      const save = (end: LiveEnd) => {
-        if (!callId) return;
+      /** Ends the call in the books, and at the voice service. Numbers only: how fast and whole it was. */
+      const report = (end: LiveEnd, idle: boolean) => {
+        if (!asked) return;
         const body = JSON.stringify({
           call: callId,
           page: "companion",
           engine,
           mode: m,
           end,
+          idle,
+          connectMs,
           turns: answers.slice(-40),
         });
-        void accessToken()
-          .then((token) =>
-            fetch("/api/live", {
-              method: "PUT",
-              keepalive: true,
-              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-              body,
-            }),
-          )
-          .catch(() => undefined);
+        // Sent in this very moment (the page may be going away), and once more if it did not arrive.
+        const send = () =>
+          fetch("/api/live", {
+            method: "PUT",
+            keepalive: true,
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body,
+          }).then((r) => {
+            if (r.status >= 500) throw new Error();
+          });
+        void send().catch(() => setTimeout(() => void send().catch(() => undefined), 1500));
       };
       const client = new LiveClient({
         audio,
@@ -93,8 +101,9 @@ export function useLiveVoice(handlers: LiveHandlers) {
             : Promise.reject(new Error("no microphone")),
         createPeer: () => new RTCPeerConnection(),
         request: async (body, signal) => {
-          const token = await accessToken();
-          const res = await aiFetch("/api/live", {
+          token = await accessToken();
+          asked = true;
+          return aiFetch("/api/live", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -104,24 +113,26 @@ export function useLiveVoice(handlers: LiveHandlers) {
             body,
             signal,
           });
-          callId = res.headers.get("x-live-call");
-          return res;
         },
-        onStatus: setStatus,
+        onStatus: (s) => {
+          if (s === "listening") connectMs ??= Date.now() - beganAt;
+          setStatus(s);
+        },
         onText: (who, d) => h.current.onText(who, d),
         onUserTurn: (t) => h.current.onUserTurn(t),
         onAnswer: (a) => answers.push(a),
         onCrisis: () => h.current.onCrisis(),
-        onEnd: (end, line) => {
+        onEnd: (end, line, idle) => {
           silence?.release();
           microphoneReleased();
-          save(end);
+          report(end, idle);
           if (end === "mic_denied") setDenied(true);
           h.current.onEnd(end, line);
         },
       });
       clientRef.current = client;
       void client.start(m, {
+        call: callId,
         messages,
         localTime: new Date().toISOString(),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
