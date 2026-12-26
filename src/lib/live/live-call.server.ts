@@ -115,11 +115,14 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
   let work: Promise<void> = Promise.resolve();
 
   const elapsed = () => (startedAt === null ? 0 : (now() - startedAt) / 1000);
+  /** The call at the provider is ended in any case, also when only its control connection has. */
+  let closed: Promise<void> | null = null;
+  const close = () => (closed ??= control.close().catch(() => undefined));
   const end = (why: LiveEndReason) => {
     if (reason !== null) return;
     reason = why;
     void settle();
-    void control.close().catch(() => undefined);
+    void close();
   };
   /** Once, as soon as the call is ending: closing can take long, and the next call must not wait for it. */
   const settle = () => {
@@ -298,6 +301,7 @@ export async function runLiveCall(deps: LiveCallDeps): Promise<LiveCallResult> {
     await work.catch(() => undefined);
     await settle().saved;
     emit({ t: "end", reason });
+    await close();
   }
   return {
     seconds: settle().seconds,

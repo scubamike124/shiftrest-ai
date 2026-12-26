@@ -183,14 +183,10 @@ async function endRow(
 const lost = (r: OpenRow) => !((note(r).until ?? 0) > Date.now());
 
 /** What `openVoiceCall` has to know, read in one go and before anything is decided. */
-export type Books = { open: OpenRow[]; time: VoiceTime; spent: number };
+export type Books = { open: OpenRow[]; time: VoiceTime };
 export async function readBooks(admin: SupabaseClient, userId: string): Promise<Books> {
-  const [open, time, spent] = await Promise.all([
-    openRows(admin),
-    voiceTimeLeft(admin, userId),
-    spentUsd(admin),
-  ]);
-  return { open, time, spent };
+  const [open, time] = await Promise.all([openRows(admin), voiceTimeLeft(admin, userId)]);
+  return { open, time };
 }
 
 /** Calls nobody has heard of for two minutes: what was booked for them and not used comes back. */
@@ -209,12 +205,13 @@ export async function endReportedCall(
   admin: SupabaseClient,
   userId: string,
   report: { call?: unknown; engine?: unknown; idle?: unknown },
+  background?: (work: Promise<unknown>) => void,
 ): Promise<void> {
   const id = report.call;
   if (!isCallId(id)) return;
   const end = async () => {
     const r = (await openRows(admin, userId)).find((x) => x.id === id);
-    if (r) await endRow(admin, r, "page", report.idle === true);
+    if (r) await endRow(admin, r, "page", report.idle === true, background);
     return !!r;
   };
   if (await end()) return;

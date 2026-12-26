@@ -53,14 +53,15 @@ export const Route = createFileRoute("/api/live")({
         const { saveCheckResult } = await import("@/lib/live/voice-check.server");
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { endReportedCall } = await import("@/lib/live/voice-minutes.server");
+        const { keepAlive } = await import("@/lib/api/keep-alive.server");
         const report = (await request
           .clone()
           .json()
           .catch(() => ({}))) as Record<string, unknown>;
         // An end that cannot be saved is made up for by the next call; the numbers are kept all the same.
-        await endReportedCall(supabaseAdmin as never, userId, report ?? {}).catch(() =>
-          console.error("[live] the reported end was not saved"),
-        );
+        await endReportedCall(supabaseAdmin as never, userId, report ?? {}, (work) =>
+          keepAlive(request, work),
+        ).catch(() => console.error("[live] the reported end was not saved"));
         return saveCheckResult(request, userId, supabaseAdmin as never);
       },
     },

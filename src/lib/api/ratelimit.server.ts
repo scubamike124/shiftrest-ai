@@ -7,7 +7,8 @@
 //
 // Failure mode: any DB/config error is logged but NEVER blocks the request.
 // This limiter is a safety net on top of `has_ai_budget`, not a hard gate —
-// if the counter itself fails we prefer to serve the user.
+// if the counter itself fails we prefer to serve the user. A caller that opens a
+// paid connection asks for `failClosed`: then it is refused (503) instead.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AI_REFUSAL, RATE_LIMITED_MESSAGE } from "@/lib/ai/refusal";
@@ -31,7 +32,21 @@ export interface RateLimitOptions {
   limit: number;
   /** Window size in seconds. */
   windowSec: number;
+  /** Refuse when the counter cannot be asked. */
+  failClosed?: boolean;
 }
+
+const unknown = (opts: RateLimitOptions): Response | null =>
+  opts.failClosed
+    ? new Response(
+        JSON.stringify({
+          error: "Voice is temporarily unavailable. Please try again in a moment.",
+          code: AI_REFUSAL.BUDGET_UNAVAILABLE,
+          retryable: true,
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } },
+      )
+    : null;
 
 /**
  * Check + increment. If the caller has exceeded `limit` within `windowSec`,
@@ -46,7 +61,7 @@ export async function enforceRateLimit(
   opts: RateLimitOptions,
 ): Promise<Response | null> {
   const supa = admin();
-  if (!supa) return null; // fail-open on config gap
+  if (!supa) return unknown(opts); // fail-open on config gap
 
   const now = Date.now();
   const windowMs = opts.windowSec * 1000;
@@ -63,15 +78,16 @@ export async function enforceRateLimit(
     });
     if (error) {
       console.warn("[ratelimit] rpc error", opts.bucket, error.message);
-      return null;
+      return unknown(opts);
     }
     count = typeof data === "number" ? data : Number(data);
   } catch (e) {
     console.warn("[ratelimit] rpc threw", opts.bucket, e);
-    return null;
+    return unknown(opts);
   }
 
-  if (!Number.isFinite(count) || count <= opts.limit) return null;
+  if (!Number.isFinite(count)) return unknown(opts);
+  if (count <= opts.limit) return null;
 
   const resetInSec = Math.max(1, Math.ceil((windowStartMs + windowMs - now) / 1000));
   return new Response(

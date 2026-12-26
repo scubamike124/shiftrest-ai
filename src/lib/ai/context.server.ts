@@ -79,8 +79,9 @@ export async function fetchRelevantMemories(
   userId: string,
   limit = 25,
   intent = "coach",
+  later?: (write: () => Promise<void>) => void,
 ): Promise<MemoryRow[]> {
-  const ranked = await fetchRankedMemories(admin, userId, { intent, limit });
+  const ranked = await fetchRankedMemories(admin, userId, { intent, limit, later });
   return ranked.map((r) => ({
     id: r.id,
     content: r.content,
@@ -213,6 +214,8 @@ export async function buildSystemPrompt(opts: {
   expand?: boolean;
   /** Reasoning hint derived from the latest user turn (coach intent only). */
   intentHint?: import("./intent-hint.server").IntentHint;
+  /** Nothing is written while the prompt is being built; what is to be written is handed over here. */
+  later?: (write: () => Promise<void>) => void;
 }): Promise<string> {
   const surface = opts.surface ?? "text";
   const { languageDirective } = await import("@/lib/ai/prompts.server");
@@ -259,6 +262,7 @@ export async function buildSystemPrompt(opts: {
           userId,
           isVoiceCoach ? 5 : opts.intent === "coach" ? 25 : 12,
           opts.intent ?? "coach",
+          opts.later,
         )
           .then(formatMemoryBlock)
           .catch((e) => {
