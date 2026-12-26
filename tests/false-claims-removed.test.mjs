@@ -44,3 +44,28 @@ test("no page offers a wearable connection or a wake-up that does not exist, or 
       f,
     );
 });
+
+test("the marketing pages promise only what the app does, and call sample figures an example", () => {
+  const page = (f) => read(`src/routes/${f}.tsx`).replace(/\s+/g, " ");
+  const home = page("index");
+  // No drowsiness or alertness forecast, live traffic, conflict check or moved appointments.
+  assert.doesNotMatch(
+    home,
+    /alertness|drowsiness|danger zone|pull over|traffic spiked|espresso|dentist|auto-fix|flags overlap/i,
+  );
+  assert.doesNotMatch(
+    home,
+    /refreshed every hour|half-life|confidence 0|Decisions automated|Sleep recovered|on her behalf/i,
+  );
+  assert.doesNotMatch(home, /Oura/);
+  assert.doesNotMatch(home, /corner of every screen|anywhere in the app|Checks in before bed|jet, ocean/i);
+  for (const sample of [/Your dashboard · example/, /An example: Tuesday/, /example week/, /Example · Tue/])
+    assert.match(home, sample);
+  assert.doesNotMatch(
+    page("features"),
+    /Every time you open the app|warns when they collide|jet lag|pre-stretch/i,
+  );
+  assert.doesNotMatch(page("contact"), /one business day/i);
+  assert.doesNotMatch(page("for-sale"), /TTS \(ElevenLabs\)/);
+  assert.doesNotMatch(page("legal.security"), /30-day window/);
+});
