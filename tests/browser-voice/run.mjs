@@ -177,7 +177,7 @@ const scenarios = {
         return { firstSoundMs: await firstSound() };
       });
       await step("typed message, spoken reply", async () => {
-        await page.getByPlaceholder("Message your Companion").fill("What time should I go to bed?");
+        await page.getByPlaceholder("Type a message").fill("What time should I go to bed?");
         await page.getByRole("button", { name: "Send", exact: true }).tap();
         await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
         await replyDone(page);
@@ -239,7 +239,7 @@ const scenarios = {
     const sessionType = () => page.evaluate(() => window.__audioSession.type);
     try {
       // 1. A typed message: the reply is spoken with no microphone in use.
-      await page.getByPlaceholder("Message your Companion").fill("Hello");
+      await page.getByPlaceholder("Type a message").fill("Hello");
       await page.getByRole("button", { name: "Send", exact: true }).tap();
       await waitFor(page, (x) => x.speakingButton, { what: "reply sound", timeout: 20000 });
       const duringTypedReply = await sessionType();
@@ -299,6 +299,39 @@ const scenarios = {
       }
     }
     return { ok: out.every((x) => x.whole) && out.length === 5 * turnsWanted, answers: out };
+  },
+  /** An answer that reaches the length limit ends with one plain line, read and heard. */
+  async cut() {
+    const s = await session({ wav: "short-loop.wav", reply: "Keep the room dark and cool, and then you" });
+    s.srv.state.cut = true;
+    try {
+      await tapTurn(s.page);
+      const shown = await s.page.evaluate(() => document.querySelector('[role="log"]').innerText);
+      const spoken = await s.page.evaluate(() =>
+        window.__rp.events.filter((e) => e.type === "companion:speaking-text").map((e) => e.detail.text).join(" "),
+      );
+      const line = /and then you… *\s*I had to stop there\. Ask me to go on\./;
+      return { ok: line.test(shown) && /I had to stop there\. Ask me to go on\./.test(spoken), spoken };
+    } finally {
+      await s.end();
+    }
+  },
+  /** Companion Mode off: the microphone that stays open after a talk is shown and can be turned off. */
+  async release() {
+    const s = await session({ wav: "short-loop.wav", reply: SHORT_REPLY, query: "?companionOff=1&voiceDebug=1" });
+    try {
+      await s.page.evaluate(() => {
+        const real = navigator.mediaDevices.getUserMedia;
+        navigator.mediaDevices.getUserMedia = async (c) => (window.__stream = await real(c));
+      });
+      await tapTurn(s.page);
+      const state = () => s.page.evaluate(() => window.__stream.getAudioTracks()[0].readyState);
+      const before = await state();
+      await s.page.getByRole("button", { name: "Release microphone" }).tap({ timeout: 3000 });
+      return { ok: before === "live" && (await state()) === "ended", before, after: await state() };
+    } finally {
+      await s.end();
+    }
   },
   /** Microphone permission refused, then allowed: the big "Tap to talk" picture must work again. */
   async denied() {

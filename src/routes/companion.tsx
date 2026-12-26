@@ -94,7 +94,7 @@ import {
   ttsBadgeLabel,
   ttsReasonMessage,
 } from "@/lib/companion/tts-fetch";
-import { EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
+import { CUT_REPLY_LINE, EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
 import {
   consentTapOutcome,
@@ -328,6 +328,8 @@ function CompanionPage() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  /** The message box stays in view, so a typed question brings its growing answer into view as well. */
+  const followRef = useRef(false);
 
   // Mic for voice input → fills the composer.
   // silenceMs (2200) is the UPPER BOUND of the quiet window: natural mid-sentence
@@ -584,6 +586,7 @@ function CompanionPage() {
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+    if (followRef.current) listRef.current?.scrollIntoView({ block: "end" });
   }, [messages, sending]);
 
   // One-time greeting on entry. We render greeting text immediately but DO
@@ -1213,6 +1216,7 @@ function CompanionPage() {
   }
 
   async function handleMicTap() {
+    followRef.current = false;
     micTapRef.current = true;
     // Do not spend the first tap probing a disabled realtime session.
     if (import.meta.env.VITE_REALTIME_VOICE_ENABLED !== "1" || rt.voiceUnavailable ||
@@ -1397,9 +1401,7 @@ function CompanionPage() {
     if (sending) return;
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
-    // The message box stays in view, so a typed question brings its answer into view as well.
-    if (!microphone && !crisis)
-      requestAnimationFrame(() => listRef.current?.scrollIntoView?.({ block: "end" }));
+    followRef.current = !microphone && !crisis;
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1625,6 +1627,7 @@ function CompanionPage() {
       const decoder = new TextDecoder();
       let buffer = "";
       let assistant = "";
+      let cut = false;
       let done = false;
 
       while (!done) {
@@ -1670,11 +1673,18 @@ function CompanionPage() {
             // Start synthesis at the model's stop frame, even if usage or [DONE]
             // is delayed. Keep reading for accounting. A second flush is empty.
             const final = choice?.finish_reason === "stop";
+            if (choice?.finish_reason === "length") cut = true;
             if (delta || final) speakChunks(chunker.push(delta ?? "", final));
           } catch {
             /* noop */
           }
         }
+      }
+      // Stopped at the length limit in the middle of a sentence: never without a word about it.
+      if (cut && !isEmptyReply(assistant)) {
+        assistant += CUT_REPLY_LINE;
+        setMessages([...baseMessages, { role: "assistant", content: assistant }]);
+        speakChunks(chunker.push(CUT_REPLY_LINE));
       }
       // Flush whatever is left of the reply (the last, possibly short, sentence).
       speakChunks(chunker.flush());
@@ -2220,16 +2230,6 @@ function CompanionPage() {
           </div>
         )}
 
-        {companionOn && messages.length >= 2 && messages.length <= 6 && (
-          <div className="sticky top-[env(safe-area-inset-top,0px)] z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
-            <CompanionQuickGrid
-              compact
-              disabled={sending}
-              onAction={(id) => handleQuickAction(id)}
-            />
-          </div>
-        )}
-
         {messages.map((m, i) => (
           <div
             key={i}
@@ -2281,6 +2281,18 @@ function CompanionPage() {
           </div>
         ))}
       </div>
+
+      {/* Below the conversation, not over it. */}
+      {companionOn && messages.length >= 2 && messages.length <= 6 && (
+        <div className="-mx-4 mt-2">
+          <CompanionQuickGrid
+            compact
+            className="mx-0 px-4"
+            disabled={sending}
+            onAction={(id) => handleQuickAction(id)}
+          />
+        </div>
+      )}
 
       {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
       {localPrefs.voiceInputEnabled && (
@@ -2352,7 +2364,7 @@ function CompanionPage() {
       {/* Always in view above the tab bar, however long the page is: the microphone and its state. */}
       <div className={COMPANION_DOCK}>
         {/* Voice-replies status badge */}
-        {(companionOn || micState === "listening" || transcribing) && (
+        {(companionOn || micReserved || micState === "listening" || transcribing) && (
           <div
             className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground"
             role="status"
@@ -2445,7 +2457,7 @@ function CompanionPage() {
           <Input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Message your Companion"
+            placeholder="Type a message"
             disabled={sending}
             className="h-11"
             inputMode="text"

@@ -55,7 +55,6 @@ test("no sticky/fixed top-0 element ignores the inset", () => {
     });
   }
   assert.deepEqual(bad, []);
-  assert.match(read("src/routes/companion.tsx"), /sticky top-\[env\(safe-area-inset-top,0px\)\]/);
   assert.match(read("src/routes/coach.tsx"), /sticky top-\[env\(safe-area-inset-top,0px\)\]/);
 });
 

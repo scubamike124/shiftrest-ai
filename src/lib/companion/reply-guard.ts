@@ -10,3 +10,6 @@ export const EMPTY_REPLY_MESSAGE =
 export function isEmptyReply(text: string | null | undefined): boolean {
   return !text || text.trim().length === 0;
 }
+
+/** Added to an answer that the length limit has stopped in the middle, on the screen and aloud. */
+export const CUT_REPLY_LINE = "…\n\nI had to stop there. Ask me to go on.";
