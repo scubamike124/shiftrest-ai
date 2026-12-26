@@ -71,7 +71,10 @@ export function startError(e: unknown) {
     code: String(err.code ?? err.name ?? "unknown").slice(0, 80),
     status: err.httpStatus ?? null,
     ran:
-      err.ran ?? (err.httpStatus && err.httpStatus >= 400 ? ("no" as const) : ("unknown" as const)),
+      err.ran ??
+      (err.httpStatus && err.httpStatus >= 400 && err.httpStatus < 500
+        ? ("no" as const)
+        : ("unknown" as const)),
     message: String(err.remoteMessage ?? err.message ?? "").slice(0, 300),
   };
 }

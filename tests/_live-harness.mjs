@@ -183,6 +183,8 @@ export async function startCall({
   engineMs = 0,
   /** Or until this has happened. */
   until = null,
+  /** Does the voice service confirm that a call is hung up? */
+  sure = true,
   /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
   server = {},
   report,
@@ -241,7 +243,7 @@ export async function startCall({
           return {
             created: { session: { id }, transport: { sdp: "v=0" } },
             send: async () => {},
-            close: async () => close(),
+            close: async () => (close(), sure),
             async *[Symbol.asyncIterator]() {
               yield* events;
               if (hold) await over;

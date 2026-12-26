@@ -148,6 +148,7 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {}
     request: async (body, signal) => {
       log.push("asked server");
       signal.addEventListener("abort", () => (out.aborted = true));
+      if (answer === "never") return new Promise(() => {});
       if (answer) return Response.json(answer.body, { status: answer.status });
       const stream = new ReadableStream({
         start(c) {
@@ -1073,7 +1074,6 @@ test("a connection that fails is made once more, with the same microphone and th
   for (const fail of [
     (r) => r.pcs[0].state("failed"),
     (r) => r.server({ t: "end", reason: "provider" }),
-    (r) => r.pass(15_100), // the server does not answer
   ]) {
     const h = holding();
     h.spoken = true;
@@ -1104,11 +1104,29 @@ test("a second failure ends it: it says plainly that the words were not heard", 
   const r = rig({ more: { hold: h.hold, retries: 1 } });
   void r.client.start("handsfree", {});
   await r.flush();
-  await r.pass(30_000);
+  r.pcs[0].state("failed");
+  await r.flush();
+  await r.server({ t: "end", reason: "provider" });
   assert.equal(r.pcs.length, 2, "once more, not for ever");
-  assert.equal(r.out.ends[0][0], "connect");
+  assert.equal(r.out.ends[0][0], "provider");
   assert.match(r.out.ends[0][1], /didn't hear you.*type your message/);
   closedAll(r);
+  // After an unknown result the user decides: each try may have made a call that costs money.
+  const unknown = { code: "live_voice_refused", error: "The voice service refused (502)." };
+  for (const [name, answer, pcs] of [
+    ["nobody answers", "never", 1],
+    ["the server does not know", { status: 502, body: { ...unknown, retryable: false } }, 1],
+    ["the hosting answers", { status: 502, body: {} }, 1],
+    ["certainly refused", { status: 502, body: { ...unknown, retryable: true } }, 2],
+  ]) {
+    const u = rig({ answer, more: { retries: 1 } });
+    void u.client.start("handsfree", {});
+    await u.flush();
+    await u.pass(15_100);
+    assert.deepEqual([u.pcs.length, u.out.ends.length], [pcs, 1], name);
+    assert.ok(u.out.ends[0][1].length > 20, name);
+    closedAll(u);
+  }
   // What the server has decided is not asked again.
   const no = rig({
     answer: { status: 429, body: { code: "live_voice_minutes", error: "Used up." } },
@@ -1221,7 +1239,7 @@ test("nothing but zeros: it waits and opens the microphone once more; broken is 
     await r.flush();
     await connected(r);
     await r.pass(1600);
-    assert.equal(silent.at(-1), true);
+    assert.equal(silent.at(-1), "waiting");
     await r.pass(1500);
     assert.deepEqual(
       r.mics.map((m) => m.live),
@@ -1247,8 +1265,18 @@ test("nothing but zeros: it waits and opens the microphone once more; broken is 
     ["no_speech", "I didn't hear anything. Tap the mic and try again."],
   ]);
   closedAll(quiet);
+  // Only the page hears nothing: the voice service does, and that is enough.
+  const deaf = await begin("handsfree", false);
+  assert.equal(deaf.pcs[0].sending, deaf.mics[1]);
+  await deaf.server({ t: "text", who: "user", d: "Can I nap?" });
+  assert.equal(deaf.client.status, "listening");
+  await deaf.pass(20_000);
+  assert.deepEqual([deaf.out.ends.length, silent.at(-1)], [0, false]);
+  deaf.client.end();
+  closedAll(deaf);
   const free = await begin("handsfree", false);
   await free.pass(12_000);
+  assert.equal(silent.at(-1), "nothing", "the page says what else can be done");
   assert.deepEqual([free.client.status, free.out.ends.length], ["connecting", 0]);
   await free.server({ t: "end", reason: "idle" }); // the server's limit
   closedAll(free);
@@ -1341,13 +1369,21 @@ test("the page's own sound stands still, as after a phone call: a working microp
   ]) {
     let running = false;
     const h = holding();
+    const silent = [];
+    let recording = 0;
     let heard;
     const hold = (mic, onRecording) => {
       heard = onRecording;
       return h.hold(mic, () => {});
     };
     const r = rig({
-      more: { hold, listens: () => running, wake: async () => (running = wakes) },
+      more: {
+        hold,
+        listens: () => running,
+        wake: async () => (running = wakes),
+        onSilent: (x) => silent.push(x),
+        onRecording: () => recording++,
+      },
     });
     void r.client.start("handsfree", {});
     await r.flush();
@@ -1360,6 +1396,14 @@ test("the page's own sound stands still, as after a phone call: a working microp
     assert.equal(r.client.status, "listening", name);
     assert.equal(r.pcs[0].sending, r.mics[0], name);
     assert.equal(r.out.ends.length, 0);
+    if (!on) {
+      // An open track is no proof: the talk goes on, and the page says neither "listening" nor "broken".
+      assert.deepEqual([silent, recording], [["waiting"], 0]);
+      await r.pass(10_100);
+      assert.deepEqual([silent.at(-1), recording, r.client.status], ["nothing", 0, "listening"]);
+      await r.speak(300); // the connection measures a level
+      assert.deepEqual([silent.at(-1), recording], [false, 1]);
+    }
     r.client.end();
     closedAll(r);
   }
@@ -1406,6 +1450,22 @@ test("the microphone is asked for twice, or not wanted any more when it comes: n
     await r.pass(1000);
     assert.deepEqual([r.mics.length, live(r)], [2, 0], name);
   }
+  // An answer begins while the microphone is being opened once more: nothing cuts it off later.
+  const e = ears();
+  const late = rig({ micAfter: 300, more: { hears: e.hears } });
+  void late.client.start("tap", {});
+  await late.pass(300);
+  e.on[0]();
+  await connected(late);
+  await late.server({ t: "text", who: "user", d: "Can I nap?" });
+  await late.reply();
+  void late.client.tap();
+  await late.pass(3400);
+  await late.server({ t: "text", who: "user", d: "Now?" });
+  await late.server({ t: "text", who: "assistant", d: "Yes, twenty minutes are enough." });
+  late.loud(true);
+  await late.pass(9000);
+  assert.deepEqual([late.out.ends, live(late)], [[], 0]);
   // The same at the start, and when the microphone is opened once more.
   const start = rig({ micAfter: 300, more: { retries: 1, micKnown: () => true } });
   void start.client.start("tap", {});
@@ -1421,6 +1481,36 @@ test("the microphone is asked for twice, or not wanted any more when it comes: n
   zeros.client.end();
   await zeros.pass(1000);
   assert.deepEqual([zeros.mics.length, live(zeros)], [2, 0]);
+});
+
+test("the server is kept awake with what a start needs: on opening, coming back and touching, and not for ever", () => {
+  const start = read("src/lib/live/start-call.server.ts");
+  const modules = (t) => new Set([...t.matchAll(/import\("([^"]+)"\)/g)].map((m) => m[1]));
+  const at = start.indexOf("export async function warmUp");
+  const warm = modules(start.slice(at, start.indexOf("\n}\n", at)));
+  const needed = modules(start.slice(start.indexOf("async function loadContext"), at));
+  const from = start.indexOf("export async function startLiveCall");
+  for (const m of modules(start.slice(from, start.indexOf("const call = runLiveCall", from))))
+    needed.add(m);
+  // The database client is loaded by the route itself; the owner's alert is for a start that has failed.
+  for (const m of ["@/integrations/supabase/client.server", "@/lib/ops/alert.server"])
+    needed.delete(m);
+  assert.ok(needed.size >= 6);
+  for (const m of needed) assert.ok(warm.has(m), `${m} is loaded only at the tap`);
+  const route = read("src/routes/api/live.ts");
+  const get = route.slice(route.indexOf("GET: async"), route.indexOf("POST: async"));
+  assert.match(get, /await warmUp\(\);/);
+  assert.doesNotMatch(get, /insert|update|enforceRateLimit|startLiveCall|connectEngine/);
+  const hook = read("src/lib/live/useLiveVoice.ts");
+  assert.match(hook, /const WARM_MS = 45_000;/);
+  assert.match(hook, /setInterval\(\(\) => keepWarm\.current\(\), WARM_MS \+ 500\)/);
+  assert.match(hook, /visibilityState !== "visible" \|\| clientRef\.current\?\.active\) return;/);
+  assert.match(
+    hook,
+    /now - warmAt\.current < WARM_MS \|\| now - usedAt\.current > USED_MS\) return;/,
+  );
+  assert.match(hook, /addEventListener\("pointerdown", used/);
+  assert.match(hook, /addEventListener\("visibilitychange", again\)/);
 });
 
 test("the microphone is on the screen in every moment, red only when it is on, with its own Cancel", () => {
