@@ -298,6 +298,8 @@ export function LiveCompanion({
       // in a message over the page.
       if (end !== "mic_denied") setPaused(line);
       const send = unansweredRef.current;
+      // Headphones taken off: what is still to be answered must not come from the speaker.
+      onlyWrittenRef.current = end === "sound" && send !== null;
       unansweredRef.current = null;
       if (!USUAL_VOICE_AFTER.has(end)) return;
       const all = messagesSnapshotRef.current;
@@ -313,6 +315,9 @@ export function LiveCompanion({
   const access = useMyAccess();
   /** The same, for the page that takes over in this very moment. */
   const unansweredRef = useRef<string | null>(null);
+  /** Is the next answer, and this turn's, only to be read? */
+  const onlyWrittenRef = useRef(false);
+  const silentTurnRef = useRef(false);
   /** A typed message that a talk could not take; it is answered as text. */
   const [resend, setResend] = useState<string | null>(null);
 
@@ -740,6 +745,7 @@ export function LiveCompanion({
   // Slice 10 — assistant TTS helper. Delegates to the centralized speak()
   // gate which enforces voice prefs, quiet hours, and cancel-prior policy.
   async function speakIfEnabled(text: string, opts: { deviceOnly?: boolean } = {}) {
+    if (silentTurnRef.current && !opts.deviceOnly) return;
     const seq = ++speakSeqRef.current;
     speechOutstandingRef.current = true;
     await speak(text, {
@@ -859,7 +865,13 @@ export function LiveCompanion({
     }
   }
 
-  async function handleSend(e?: React.FormEvent, override?: string, microphone = false) {
+  async function handleSend(
+    e?: React.FormEvent,
+    override?: string,
+    microphone = false,
+    silent = false,
+  ) {
+    silentTurnRef.current = silent;
     const fromForm = !!e;
     e?.preventDefault();
     const text = (override ?? input).trim();
@@ -1083,6 +1095,7 @@ export function LiveCompanion({
       // list markers and "header:" patterns don't become one-line clips.
       const chunker = new StreamingChunker();
       const speakChunks = (chunks: SpeechChunk[]) => {
+        if (silent) return;
         for (const c of chunks) {
           const segment = bulletsToProse(c.text).trim();
           if (segment) {
@@ -1216,8 +1229,10 @@ export function LiveCompanion({
   useEffect(() => {
     if (resend === null) return;
     setResend(null);
+    unansweredRef.current = null; // answered here: not once more by the usual voice
     const draft = input;
-    void handleSend(undefined, resend);
+    void handleSend(undefined, resend, false, onlyWrittenRef.current);
+    onlyWrittenRef.current = false;
     setInput(draft); // sending empties the message box; the next message may be half written
   }, [resend]); // eslint-disable-line react-hooks/exhaustive-deps
 

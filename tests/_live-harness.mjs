@@ -103,6 +103,7 @@ export function fakeDb({
     from(table) {
       const filters = [];
       let change = null;
+      let slice = [0, Infinity];
       const q = new Proxy(
         {},
         {
@@ -128,7 +129,8 @@ export function fakeDb({
                 if (rowsFail && table === "ai_log") return { data: null, error: {} };
                 const hit =
                   table === "ai_log" ? rows.filter((r) => filters.every((f) => f(r))) : [];
-                if (!change) return { data: hit.map((r) => ({ ...r })), error: null };
+                if (!change)
+                  return { data: hit.slice(...slice).map((r) => ({ ...r })), error: null };
                 if (!saves(change)) return { data: null, error: { message: "down" } };
                 hit.forEach((r) => Object.assign(r, change));
                 return { data: hit, error: null };
@@ -137,6 +139,8 @@ export function fakeDb({
             }
             if (k === "in") return (c, v) => (filters.push((r) => v.includes(r[c])), q);
             if (k === "eq") return (c, v) => (filters.push((r) => r[c] === v), q);
+            if (k === "neq") return (c, v) => (filters.push((r) => r[c] !== v), q);
+            if (k === "range") return (a, b) => ((slice = [a, b + 1]), q);
             if (k === "gt") return (c, v) => (filters.push((r) => r[c] > v), q);
             return () => q;
           },

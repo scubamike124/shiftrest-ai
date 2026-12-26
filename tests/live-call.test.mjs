@@ -662,6 +662,12 @@ test("the talks of all customers together have a limit for the day; then everybo
     /isn't available right now\. Tap the mic and we go on with the usual voice/,
   );
   assert.equal(facts(no.admin.rows.at(-1)).usd, 0, "nothing stays booked");
+  // Read to the last page; pages that say they are over before any talk has begun are no money, and no
+  // number of them switches the voice off.
+  const many = (n, usd, more) => Array.from({ length: n }, () => talk(usd, more));
+  assert.equal(await ready(many(2500, CUSTOMER_DAILY_USD / 2500)), false);
+  assert.equal(await ready(many(2500, CUSTOMER_DAILY_USD / 5000)), true);
+  assert.equal(await ready(many(12_000, 0, { model: "none" })), true);
   // Yesterday's money, and what the tests cost, do not count; what cannot be read starts nothing.
   const old = { created_at: new Date(Date.now() - 25 * 3_600_000).toISOString() };
   assert.equal(await ready([talk(CUSTOMER_DAILY_USD, old), check(0.99)]), true);

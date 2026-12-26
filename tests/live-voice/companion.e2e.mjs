@@ -657,8 +657,42 @@ await access({ state: "premium" });
         .evaluateAll((all) => all.some((x) => x.value === "And one more th"))) &&
       asked.filter((a) => a === "text answer").length === 1,
   );
-  prov.state.opts = opts;
   await c.close();
+  // A message that was answered already is not sent once more when no later talk is possible.
+  const again = await open({ handsFree: true });
+  const page = again.p;
+  await mic(page, "Start voice conversation");
+  await heardWhole(page);
+  await page.getByPlaceholder("Type a message").fill("Hello?");
+  await page.getByRole("button", { name: "Send", exact: true }).tap();
+  await page.getByText("Written answer.").first().waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(6000);
+  await mic(page, "Start voice conversation");
+  await heardWhole(page);
+  prov.drop();
+  await page.locator("[data-companion-composer]").waitFor({ state: "detached", timeout: 15_000 });
+  await page.waitForTimeout(3000);
+  check(
+    "a later talk breaks off: the message answered before, in writing and aloud, is not sent again",
+    again.asked.filter((a) => a === "text answer").length === 1 &&
+      again.asked.some((u) => u.includes("/api/tts")),
+  );
+  await again.c.close();
+  // Headphones taken off while a typed message waits: answered, but only to be read.
+  const off = await open({ handsFree: true, headphones: true });
+  await mic(off.p, "Start voice conversation");
+  await heardWhole(off.p);
+  await off.p.getByPlaceholder("Type a message").fill("Hello?");
+  await off.p.getByRole("button", { name: "Send", exact: true }).tap();
+  await off.p.evaluate(() => window.probe.unplug());
+  await off.p.getByText("Written answer.").first().waitFor({ timeout: 15_000 });
+  await off.p.waitForTimeout(2000);
+  check(
+    "headphones taken off while a typed message waits: answered in writing, not aloud",
+    !off.asked.some((u) => u.includes("/api/tts")),
+  );
+  prov.state.opts = opts;
+  await off.c.close();
 }
 {
   const { p, c } = await open({ handsFree: true, headphones: true });

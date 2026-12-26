@@ -50,8 +50,10 @@ export async function customersSpentUsd(admin: Pick<SupabaseClient, "from">): Pr
       .from("ai_log")
       .select("error")
       .eq("intent", CUSTOMER_VOICE_INTENT)
+      .neq("model", "none") // ended before it began (endReportedCall): any number of them, and no money
       .gt("created_at", since)
       .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
       .range(page * PAGE, page * PAGE + PAGE - 1);
     if (error || !data) throw new Error("budget_unknown");
     usd += sumUsd(data as Row[]);
