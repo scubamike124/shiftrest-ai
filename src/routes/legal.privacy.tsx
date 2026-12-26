@@ -375,7 +375,7 @@ export const Route = createFileRoute("/legal/privacy")({
           </tr>
           <tr>
             <td>Backups</td>
-            <td>Rolling 30 days</td>
+            <td>Kept and removed on our hosting provider's schedule</td>
           </tr>
         </tbody>
       </table>
@@ -404,9 +404,9 @@ export const Route = createFileRoute("/legal/privacy")({
         most of these rights directly from{" "}
         <Link to="/profile">Profile</Link>: download your data, manage AI
         memory, or delete your account. Account deletion is permanent: your
-        account and the data stored with it are removed at once, and copies in
-        backups are overwritten within 30 days. What stays afterwards is
-        listed in section 8: the one-way codes of the free 24 hours, App Store
+        account and the data stored with it are removed at once. Copies in our
+        hosting provider's backups are removed on the provider's schedule. What
+        stays afterwards is listed in section 8: the one-way codes of the free 24 hours, App Store
         purchase records without your account, records at our payment provider,
         and a log of the emails sent to your address. Deleting your account
         does not cancel an App Store subscription.

@@ -177,7 +177,7 @@ export const deleteAccountFn = createServerFn({ method: "POST" })
         "log of emails sent to the account's address",
         "one-way codes that show the free 24 hours were used (24 months)",
         "App Store subscription records, without the account",
-        "backups, until overwritten (30 days)",
+        "copies in the hosting provider's backups, removed on the provider's schedule",
       ],
     };
   });

@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { WebOnly } from "@/components/native/WebOnly";
-import { webCheckoutEnabled } from "@/lib/billing-flags";
 
 export const Route = createFileRoute("/science")({
   head: () => ({
@@ -260,8 +259,8 @@ function SciencePage() {
               Step 1
             </p>
             <p className="mt-2 text-sm text-foreground/90">
-              We read your rotation, your sleep and wake times, and any
-              wearable signals you connect (Oura, Fitbit, Apple Health).
+              We read your rotation, your sleep and wake times, and your
+              sleep from Apple Health if you connect it in the iPhone app.
             </p>
           </li>
           <li className="rounded-2xl border border-border/50 bg-background/40 p-5">
