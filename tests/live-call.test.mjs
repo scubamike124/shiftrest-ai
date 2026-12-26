@@ -403,7 +403,13 @@ test("stopped while it was still connecting, or ended by the page before that: n
     ...block(0, 60, 0.12),
     id: A,
     status: "open",
-    error: JSON.stringify({ engine: "direct", usd: 0.12, until: Date.now() + 100_000, ...over }),
+    error: JSON.stringify({
+      v: 2,
+      engine: "direct",
+      usd: 0.12,
+      until: Date.now() + 100_000,
+      ...over,
+    }),
   });
   const s = await startCall({ rows: [left()], call: B, hold: true });
   assert.equal(s.res.status, 200);
@@ -420,6 +426,36 @@ test("stopped while it was still connecting, or ended by the page before that: n
   const full = [check(0.8), other];
   assert.equal((await startCall({ rows: full, only: "ready" })).ready, true);
   assert.equal(facts(other).usd, 0, "what a lost call had booked is free again");
+});
+
+test("a call left open by the version before: its minutes come back, its booked cost stays counted", async () => {
+  const old = {
+    ...block(0, 180),
+    id: A,
+    status: "open",
+    error: JSON.stringify({ engine: "direct", usd: 0.19, until: Date.now() - 1 }),
+  };
+  await startCall({ rows: [old], only: "ready" });
+  assert.deepEqual([old.status, old.latency_ms, facts(old).usd], ["ok", 0, 0.19]);
+});
+
+test("a call ended from outside never counts less than the voice service has reported", async () => {
+  const row = {
+    ...block(0, 60),
+    id: A,
+    status: "open",
+    error: JSON.stringify({
+      v: 2,
+      engine: "direct",
+      usd: 0.12,
+      used: 0.15,
+      began: Date.now() - 5000,
+      seen: Date.now(),
+      until: Date.now() + 100_000,
+    }),
+  };
+  await startCall({ rows: [row], report: { call: A, engine: "direct", idle: true } });
+  assert.equal(facts(row).usd, 0.15);
 });
 
 test("nobody can end the call of another account", async () => {

@@ -52,6 +52,8 @@ const SEEN_MS = 2 * LIVE_LIMITS.HEARTBEAT_SECONDS * 1000;
 
 /** What the row of a running call says in `error`, as JSON. */
 type OpenNote = {
+  /** Not there in calls of the version before, whose beginning was not written down. */
+  v: 2;
   engine: LiveEngine;
   /** Booked: the most the call can cost until its next booking. */
   usd: number;
@@ -141,7 +143,8 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
   const n = note(r);
   const engine: LiveEngine = n.engine === "gateway" ? "gateway" : "direct";
   const end = Math.min(Date.now(), (n.seen ?? n.began ?? 0) + SEEN_MS);
-  // Never accepted by the provider: nobody has talked.
+  // Never accepted by the provider: nobody has talked. Of an old call the time is given back, but its
+  // cost stays counted, because it may have been a real talk.
   const seconds = n.began ? Math.min(r.latency_ms, Math.max(0, end - n.began)) / 1000 : 0;
   const usd =
     engine === "gateway"
@@ -151,17 +154,20 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
           (idle ? 0 : UNSEEN_ANSWER_USD) +
           (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60
         : 0;
+  const counted = n.v ? Math.max(n.used ?? 0, Math.min(n.usd ?? 0, usd)) : (n.usd ?? 0);
   const mine = await change(admin, r.id, {
     latency_ms: Math.round(seconds * 1000),
     status: "ok",
     error: JSON.stringify({
       engine,
-      usd: Number(Math.min(n.usd ?? 0, usd).toFixed(6)),
+      usd: Number(counted.toFixed(6)),
       reason: why,
       connected: !!n.began,
     }),
   });
-  if (mine && n.pid) await hangUp(engine, n.pid);
+  // A new call may be waiting for this one: not for long.
+  if (mine && n.pid)
+    await Promise.race([hangUp(engine, n.pid), new Promise((ok) => setTimeout(ok, 2000))]);
 }
 
 /** Calls nobody has heard of for two minutes: what was booked for them and not used comes back. */
@@ -226,7 +232,12 @@ export async function openVoiceCall(
   const time = await voiceTimeLeft(admin, userId);
   if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return "minutes";
   const firstSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, time.seconds);
-  const now: OpenNote = { engine, usd: Number(firstUsd.toFixed(6)), until: Date.now() + OPEN_MS };
+  const now: OpenNote = {
+    v: 2,
+    engine,
+    usd: Number(firstUsd.toFixed(6)),
+    until: Date.now() + OPEN_MS,
+  };
   let seconds = firstSeconds;
   const open = () => ({
     latency_ms: Math.round(seconds * 1000),

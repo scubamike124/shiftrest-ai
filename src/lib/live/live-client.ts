@@ -67,7 +67,7 @@ const OLD_MAX_MS = 4000;
 const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
 /** Fast speech. The first answer on an iPhone took 45 ms a character, heard to its end. */
-export const MS_PER_CHAR = 30;
+export const MS_PER_CHAR = 38;
 const QUIET_LEVEL = 0.003;
 const VOICE_LEVEL = 0.01;
 /** Sound that lasts for this many polls is an answer; less can be a short "mm-hm". */

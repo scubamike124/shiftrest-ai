@@ -50,6 +50,11 @@ const SAY = {
   budget: "The $1.00 for voice tests is used up. You can keep typing.",
   replaced: "This talk was ended because a newer one has started. Tap to talk again.",
 } as const;
+const NOT_NOW = {
+  error: "Voice is temporarily unavailable. Please try again in a moment.",
+  code: AI_REFUSAL.BUDGET_UNAVAILABLE,
+  retryable: true,
+};
 export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
 const KEY_NAMES: Record<LiveEngine, string> = {
   direct: "OPENAI_API_KEY",
@@ -193,11 +198,7 @@ export async function startLiveCall(
   };
   if (promptR.status === "rejected" || opened === undefined) {
     await release(0, { refused: "not_ready" });
-    return json(503, {
-      error: "Voice is temporarily unavailable. Please try again in a moment.",
-      code: AI_REFUSAL.BUDGET_UNAVAILABLE,
-      retryable: true,
-    });
+    return json(503, NOT_NOW);
   }
   if (typeof opened === "string")
     return json(opened === "replaced" ? 409 : 429, {
@@ -259,13 +260,16 @@ export async function startLiveCall(
 
   const startMs = Date.now() - startedAt;
   // From here on the row knows the call at the provider, so that it can be ended without this server.
-  if (!(await voiceCall.began(control.created.session.id).catch(() => false))) {
+  const known = await voiceCall.began(control.created.session.id).catch(() => null);
+  if (!known) {
     keepAlive(
       request,
       control.close().catch(() => undefined),
     );
     await release(direct ? 0 : bookedUsd("gateway", 0, 0), { refused: "replaced" });
-    return json(409, { error: SAY.replaced, code: "live_voice_replaced" });
+    return known === null
+      ? json(503, NOT_NOW)
+      : json(409, { error: SAY.replaced, code: "live_voice_replaced" });
   }
   const page = pageStream(request);
   const usage: (RealtimeUsage & { status?: string })[] = [];
