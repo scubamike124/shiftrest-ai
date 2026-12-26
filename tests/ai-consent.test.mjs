@@ -764,6 +764,8 @@ const PROVIDER_RE =
 // card and crisis guardrail make no provider call at all.
 const BUDGET_ALLOW = new Set([
   "src/lib/ai/gateway.server.ts",
+  // The way around the gateway: called by the gated routes only, with a limit of its own (ai-fallback.test.mjs).
+  "src/lib/ai/direct.server.ts",
   "src/lib/ai/memory-extractor.server.ts",
   "src/lib/realtime/useOpenAIRealtime.ts",
   // Live voice: the test below holds its only caller to its own limit.

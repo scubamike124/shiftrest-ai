@@ -234,23 +234,42 @@ export const Route = createFileRoute("/api/tts")({
           const upstreamStartedAt = Date.now();
           const preparedMs = upstreamStartedAt - startedAt;
           try {
-            const callGateway = (format: "pcm" | "mp3") =>
-              fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${apiKey}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  model: "openai/gpt-4o-mini-tts",
+            const { gatewayOrDirect, DIRECT_USD } = await import("@/lib/ai/direct.server");
+            const callGateway = async (format: "pcm" | "mp3") => {
+              const say = (model: string) =>
+                JSON.stringify({
+                  model,
                   input,
                   voice: merged.voiceId,
                   response_format: format,
                   speed: merged.speed,
                   instructions,
-                }),
-                signal: ctrl.signal,
-              });
+                });
+              // OpenAI directly when the gateway is down: the same model and the same voice.
+              const answer = await gatewayOrDirect(
+                (signal) =>
+                  fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
+                    method: "POST",
+                    headers: {
+                      Authorization: `Bearer ${apiKey}`,
+                      "Content-Type": "application/json",
+                    },
+                    body: say("openai/gpt-4o-mini-tts"),
+                    signal,
+                  }),
+                {
+                  userId: auth.userId,
+                  service: "tts",
+                  model: "gpt-4o-mini-tts",
+                  usd: DIRECT_USD.speech(input.length),
+                  path: "/audio/speech",
+                  body: say("gpt-4o-mini-tts"),
+                  signal: ctrl.signal,
+                  gatewayMs: 6000,
+                },
+              );
+              return answer.res;
+            };
             // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
             // right here (nothing was generated or billed), and remembered for a while.
             const result = await callTtsUpstream({

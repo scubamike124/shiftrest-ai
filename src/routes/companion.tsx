@@ -267,7 +267,11 @@ function Companion() {
         else localStorage.removeItem(LIVE_BEFORE);
         setLive(on);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        // Not known: the page everybody has. The phone may be in other hands than last time.
+        localStorage.removeItem(LIVE_BEFORE);
+        setLive(false);
+      });
   }, [role]);
   if (!live) return <CompanionPage />;
   return (

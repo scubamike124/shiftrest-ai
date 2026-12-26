@@ -22,7 +22,6 @@ const page = () => {
       playing.osc.stop();
       playing = null;
       window.event(id, "done");
-      tell("response.done");
     };
     const speak = (o, what) => {
       const osc = ctx.createOscillator(),
@@ -37,6 +36,7 @@ const page = () => {
         g.gain.setValueAtTime(0.2, at + o.holeMs / 1000);
       }
       window.event(id, what);
+      tell("response.done"); // made long before it has been spoken
       playing = { osc, end: setTimeout(finish, o.answerMs) };
     };
     pc.ondatachannel = (e) => {
@@ -45,7 +45,7 @@ const page = () => {
         const c = JSON.parse(m.data);
         const o = window.behave ?? opts;
         if (c.type === "conversation.item.create") window.event(id, "typed", c.item);
-        else if (c.type === "response.cancel") finish();
+        else if (c.type === "output_audio_buffer.clear") finish();
         else if (c.type === "response.create" && !o.deaf) {
           tell("response.created");
           setTimeout(() => speak(o, "answer-typed"), o.thinkMs);

@@ -13,7 +13,7 @@ export type LegalDoc = {
 export const LEGAL_EFFECTIVE = "2026-06-27";
 
 /** The day the revised documents are published. ON THE PUBLISHING DAY CHANGE ONLY THIS LINE. */
-export const LEGAL_REVISED = "2026-12-25";
+export const LEGAL_REVISED = "2026-12-26";
 
 export const LEGAL_DOCS: LegalDoc[] = [
   {

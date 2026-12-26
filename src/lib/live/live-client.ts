@@ -98,6 +98,9 @@ type ServerEvent = {
   reason?: LiveEnd;
 };
 
+/** `stale`: text of the answer before it may still arrive. */
+type Typed = { text: string; asked: boolean; stale: boolean };
+
 export class LiveClient {
   status: LiveStatus = "idle";
   private mode: LiveMode = "tap";
@@ -127,7 +130,9 @@ export class LiveClient {
   /** The voice service is making an answer; it tells so on the data channel. */
   private answering = false;
   /** A typed message on its way; `asked` once its answer has been asked for. */
-  private typed: { text: string; asked: boolean; stale: boolean } | null = null;
+  private typed: Typed | null = null;
+  /** The one that the answer just begun seemed to be for. */
+  private taken: Typed | null = null;
   /** For the numbers of an answer: when the user was last heard, and when the answer. */
   private ownAt: number | null = null;
   private soundAt: number | null = null;
@@ -161,7 +166,7 @@ export class LiveClient {
     this.loudPolls = this.quietPolls = 0;
     this.oldTextUntil = 0;
     this.answering = false;
-    this.typed = null;
+    this.typed = this.taken = null;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
     const micP = this.d.getUserMedia(MIC); // before any await
@@ -280,7 +285,7 @@ export class LiveClient {
     this.oldIsOver();
     this.replyStarted = false;
     this.early = this.userText = "";
-    const typed = { text, asked: false, stale: this.answering };
+    const typed: Typed = { text, asked: false, stale: this.answering };
     this.typed = typed;
     this.command({
       type: "conversation.item.create",
@@ -291,9 +296,11 @@ export class LiveClient {
         content: [{ type: "input_text", text }],
       },
     });
+    // An answer is made faster than it is spoken: what is made already goes on sounding by itself.
+    if (this.answering || this.status === "speaking")
+      this.command({ type: "output_audio_buffer.clear" });
     if (this.answering) {
       this.command({ type: "response.cancel" });
-      this.command({ type: "output_audio_buffer.clear" });
       this.after(CANCEL_MS, () => this.askForAnswer(typed));
     } else this.askForAnswer(typed);
     this.after(TYPED_MS, () => {
@@ -352,7 +359,7 @@ export class LiveClient {
     } else if (e.t === "end") this.finish(e.reason ?? "provider");
   }
 
-  private askForAnswer(typed: { asked: boolean }) {
+  private askForAnswer(typed: Typed) {
     if (this.typed !== typed || typed.asked) return;
     typed.asked = true;
     this.command({ type: "response.create" });
@@ -360,18 +367,30 @@ export class LiveClient {
 
   /** What the voice service says on the data channel; only the beginning and end of an answer matter. */
   private serviceSays(data: string) {
-    let type: unknown;
+    let e: { type?: unknown; error?: { code?: unknown } | null };
     try {
-      type = (JSON.parse(data) as { type?: unknown }).type;
+      e = JSON.parse(data);
     } catch {
       return;
     }
+    const { type } = e;
     if (type === "response.created") {
       this.answering = true;
-      if (this.typed?.asked) this.typed = null;
+      if (this.typed?.asked) {
+        this.taken = this.typed;
+        this.typed = null;
+      }
     } else if (type === "response.done") {
       this.answering = false;
+      this.taken = null;
       if (this.typed) this.askForAnswer(this.typed);
+    } else if (e.error?.code === "conversation_already_has_active_response") {
+      // The service had begun an answer to something spoken in the same moment: asked again after it.
+      const typed = (this.typed ??= this.taken);
+      this.taken = null;
+      if (!typed) return;
+      typed.asked = false;
+      if (!this.answering) this.after(CANCEL_MS, () => this.askForAnswer(typed));
     }
   }
 
