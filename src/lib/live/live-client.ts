@@ -100,6 +100,17 @@ type ServerEvent = {
   reason?: LiveEnd;
 };
 
+/** After these a typed message that was not taken is not sent again: somebody has decided so. */
+const NOT_AGAIN = new Set<string>([
+  "user",
+  "crisis",
+  "consent",
+  "access",
+  "hidden",
+  "refused",
+  "elsewhere",
+]);
+
 /** `stale`: text of the answer before it may still arrive. */
 type Typed = { text: string; asked: boolean; stale: boolean };
 
@@ -606,6 +617,8 @@ export class LiveClient {
     if (this.replyStarted) this.answered();
     const said = this.userText.trim();
     this.userText = "";
+    const unanswered = NOT_AGAIN.has(end) ? null : (this.typed?.text ?? null);
+    this.typed = null;
     const mic = this.mic;
     this.mic = null;
     if (mic) stopAll(mic);
@@ -626,6 +639,7 @@ export class LiveClient {
     this.d.audio.srcObject = null;
     this.set("idle");
     if (said && end !== "crisis") this.d.onUserTurn(said);
+    if (unanswered) this.d.onUnanswered(unanswered);
     this.d.onEnd(end, line, idle);
   }
 
