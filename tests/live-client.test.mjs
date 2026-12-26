@@ -1586,6 +1586,43 @@ test("'hearing' only while the microphone is open and proven, whatever happened 
   }
 });
 
+test("not 'hearing' while another connection is made and nothing can be kept; two quick taps try once", async () => {
+  const seen = [];
+  const e = ears();
+  const more = { retries: 1, hold: () => null, hears: e.hears, onMic: (m) => seen.push(m) };
+  const r = rig({ more });
+  void r.client.start("handsfree", {});
+  await r.flush();
+  e.on[0]();
+  await r.server({ t: "answer", sdp: "v=0" });
+  await r.server({ t: "ready" });
+  await r.flush();
+  assert.equal(seen.at(-1), "hearing");
+  r.pcs[0].state("failed");
+  await r.flush();
+  assert.deepEqual([r.pcs.length, seen.at(-1)], [2, "off"]);
+  await connected(r, 1);
+  assert.equal(seen.at(-1), "hearing");
+  r.client.end();
+  closedAll(r);
+
+  const t = rig({
+    micAfter: 100,
+    more: { ...more, listens: () => false, wake: async () => false },
+  });
+  void t.client.start("handsfree", {});
+  await t.pass(100);
+  await connected(t);
+  await t.pass(10_100);
+  assert.deepEqual([t.client.status, seen.at(-1)], ["listening", "nothing"]);
+  void t.client.tap();
+  await t.client.tap();
+  await t.pass(200);
+  assert.deepEqual([t.out.ends.length, t.mics.length, t.mics[1].live], [0, 2, true]);
+  t.client.end();
+  closedAll(t);
+});
+
 test("the server is kept awake with what a start needs: on opening, coming back and touching, and not for ever", () => {
   const start = read("src/lib/live/start-call.server.ts");
   const modules = (t) => new Set([...t.matchAll(/import\("([^"]+)"\)/g)].map((m) => m[1]));

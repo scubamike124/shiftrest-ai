@@ -1772,10 +1772,10 @@ export function LiveCompanion() {
                 {connecting || live.status === "listening"
                   ? micLine(live.mic, connecting, live.slow)
                   : live.status === "thinking"
-                      ? "Thinking…"
-                      : live.status === "speaking"
-                        ? "Speaking…"
-                        : "Tap the mic to go on"}
+                    ? "Thinking…"
+                    : live.status === "speaking"
+                      ? "Speaking…"
+                      : "Tap the mic to go on"}
                 {connecting && (
                   <button
                     type="button"

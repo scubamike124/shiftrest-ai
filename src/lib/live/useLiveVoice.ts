@@ -207,7 +207,10 @@ export function useLiveVoice(handlers: LiveHandlers) {
         report(end, true);
         // The next connection is measured on its own, from the same tap; the microphone stays as it is.
         const { mic: opened, recording: rec } = steps;
-        steps = { ...(opened !== undefined && { mic: opened }), ...(rec !== undefined && { recording: rec }) };
+        steps = {
+          ...(opened !== undefined && { mic: opened }),
+          ...(rec !== undefined && { recording: rec }),
+        };
         server = {};
         tries++;
       },
