@@ -52,6 +52,8 @@ const OLD_MAX_MS = 4000;
 /** Text that arrives this soon after an answer, or after a tap into it, still belongs to it. */
 const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
+/** A pause of the sound this soon after the microphone has opened or closed comes from that. */
+const MIC_CHANGE_MS = 1500;
 const QUIET_LEVEL = 0.003;
 const VOICE_LEVEL = 0.01;
 /** Sound that lasts for this many polls is an answer; less can be a short "mm-hm". */
@@ -100,6 +102,7 @@ export class LiveClient {
   private earlyAt = 0;
   private loudPolls = 0;
   private quietPolls = 0;
+  private micChangedAt = 0;
   private noSpeech: ReturnType<typeof setTimeout> | null = null;
   private keepOpen: ReturnType<typeof setTimeout> | null = null;
 
@@ -275,6 +278,7 @@ export class LiveClient {
     if (!this.ready || this.pc?.connectionState !== "connected" || this.status !== "connecting")
       return;
     this.clearTimers();
+    this.micChangedAt = Date.now(); // the sound starts with the connection
     this.set("listening");
     this.waitForSpeech();
     this.poll = setInterval(() => void this.measure(), POLL_MS);
@@ -345,10 +349,13 @@ export class LiveClient {
       return;
     }
     if (pc !== this.pc) return;
-    // iOS can pause the sound when the microphone opens or closes: the answer must go on.
-    if (this.d.audio.paused && this.d.audio.srcObject)
-      void Promise.resolve(this.d.audio.play()).catch(() => undefined);
     const now = Date.now();
+    if (this.d.audio.paused && this.d.audio.srcObject) {
+      // iOS can pause the sound when the microphone opens or closes: the answer must go on. Any
+      // other pause is meant (headphones taken off): it must not go on from the speaker.
+      if (now - this.micChangedAt > MIC_CHANGE_MS) return this.finish("sound");
+      void Promise.resolve(this.d.audio.play()).catch(() => undefined);
+    }
     if (level > QUIET_LEVEL) this.lastSoundAt = Math.max(this.lastSoundAt, now);
     if (this.old) {
       if (own !== null && own > VOICE_LEVEL) this.old.spokenAt ??= now;
@@ -395,6 +402,7 @@ export class LiveClient {
 
   private takeMic(mic: MediaStream) {
     this.mic = mic;
+    this.micChangedAt = Date.now();
     for (const t of mic.getTracks()) {
       const lost = () => {
         if (this.mic === mic) this.finish("mic_lost");
@@ -414,6 +422,7 @@ export class LiveClient {
     const mic = this.mic;
     if (!mic) return;
     this.mic = null;
+    this.micChangedAt = Date.now();
     void this.sender?.replaceTrack(this.silent).catch(() => undefined);
     stopAll(mic);
   }

@@ -16,6 +16,7 @@ export type LiveEnd =
   | "mic_denied"
   | "mic_failed"
   | "mic_lost"
+  | "sound" // the phone has stopped the sound, or the headphones are gone
   | "hidden";
 
 export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
@@ -35,4 +36,5 @@ export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
     "The microphone is off for RestPilot. Turn it on in your settings, or type your message.",
   mic_failed: "The microphone didn't start. Tap to try again, or type your message.",
   mic_lost: "Your phone took the microphone away. Tap the mic to go on.",
+  sound: "I stopped because the sound was interrupted. Tap the mic to go on.",
 };

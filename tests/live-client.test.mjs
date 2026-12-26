@@ -555,7 +555,7 @@ test("an answer with a pause of two seconds goes on: the call does not end in it
   assert.equal(r.client.status, "waiting");
 });
 
-test("the phone pauses the sound in the middle of an answer: it goes on", async () => {
+test("the phone pauses the sound because the microphone has just closed: the answer goes on", async () => {
   const r = rig();
   await r.open("tap");
   await r.server({ t: "text", who: "user", d: "When should I nap?" });
@@ -565,6 +565,62 @@ test("the phone pauses the sound in the middle of an answer: it goes on", async 
   r.audio.pause();
   await r.pass(500);
   assert.equal(r.audio.paused, false);
+  assert.deepEqual(r.out.ends, []);
+});
+
+test("the phone pauses the sound later (headphones taken off): the answer stops and does not come from the speaker", async () => {
+  for (const mode of ["tap", "handsfree"]) {
+    const r = rig();
+    await r.open(mode);
+    await r.server({ t: "text", who: "user", d: "When should I nap?" });
+    await r.server({ t: "text", who: "assistant", d: "A long answer" });
+    r.loud(true);
+    await r.pass(4000);
+    let again = 0;
+    const play = r.audio.play;
+    r.audio.play = () => (again++, play());
+    r.audio.pause();
+    await r.pass(1000);
+    assert.equal(again, 0, mode);
+    assert.equal(r.out.ends[0]?.[0], "sound", mode);
+    assert.match(r.out.ends[0][1], /sound was interrupted/);
+    closedAll(r);
+  }
+});
+
+test("headphones that disappear are noticed also when the phone does not pause the sound; new ones are fine", async () => {
+  const { watchHeadphones } = makeLoader()("src/lib/live/headphones.ts");
+  let changed;
+  let off = false;
+  let list = ["audioinput", "videoinput"];
+  const media = {
+    enumerateDevices: async () => list.map((kind) => ({ kind })),
+    addEventListener: (_n, f) => (changed = f),
+    removeEventListener: () => (off = true),
+  };
+  const wait = () => new Promise((r) => setImmediate(r));
+  let lost = 0;
+  const w = watchHeadphones(media, () => lost++);
+  await w.look();
+  list = ["audioinput", "audioinput", "videoinput"];
+  changed();
+  await wait();
+  assert.equal(lost, 0, "put on");
+  list = ["audioinput", "audioinput"];
+  changed();
+  await wait();
+  assert.equal(lost, 0, "a camera is not a headphone");
+  list = ["audioinput"];
+  changed();
+  await wait();
+  assert.equal(lost, 1, "taken off");
+  w.stop();
+  assert.ok(off);
+  await watchHeadphones(undefined, () => lost++).look(); // a browser without it
+  assert.match(
+    read("src/lib/live/useLiveVoice.ts"),
+    /watchHeadphones\(navigator\.mediaDevices, \(\) => client\.end\("sound"\)\)/,
+  );
 });
 
 test("the page around it: ends on leaving, gives the audio session and the sleep sounds back, asks AI permission first", () => {

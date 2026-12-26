@@ -7,6 +7,8 @@
 import type { LiveControl } from "./live-call.server";
 
 export const REALTIME_MODEL = "gpt-realtime-2.1-mini";
+/** The same words as in the chat (reply-guard.ts). */
+const CUT_LINE = "I had to stop there. Ask me to go on.";
 const API = `${process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}/realtime`;
 
 export class RealtimeStartError extends Error {
@@ -64,7 +66,12 @@ type Event = {
   item_id?: string;
   usage?: unknown;
   error?: { code?: string; type?: string };
-  response?: { status?: string; usage?: unknown };
+  response?: {
+    status?: string;
+    status_details?: { reason?: string };
+    metadata?: { line?: string } | null;
+    usage?: unknown;
+  };
 };
 
 /** OpenAI Realtime events in the words of the gateway engine; [] for the ones nobody needs. */
@@ -201,11 +208,30 @@ export async function connectRealtime(opts: {
     wake();
   };
   socket.listen("message", (data) => {
+    let e: Event;
     try {
-      push(translate(JSON.parse(String(data)) as Event, heard));
+      e = JSON.parse(String(data)) as Event;
     } catch {
-      /* not an event */
+      return; // not an event
     }
+    push(translate(e, heard));
+    const r = e.response;
+    if (e.type !== "response.done" || r?.metadata?.line) return;
+    if (r?.status !== "incomplete" || r.status_details?.reason !== "max_output_tokens") return;
+    // The answer has reached its limit in the middle of a sentence: never without a word about it.
+    // Without the conversation as input this costs next to nothing.
+    push([{ type: "session.output_transcript.delta", delta: "… " }]);
+    socket.send(
+      JSON.stringify({
+        type: "response.create",
+        response: {
+          instructions: `Say exactly this and nothing else: "${CUT_LINE}"`,
+          input: [],
+          max_output_tokens: 300,
+          metadata: { line: "cut" },
+        },
+      }),
+    );
   });
   socket.listen("close", finish);
   socket.listen("error", finish);

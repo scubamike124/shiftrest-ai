@@ -10,6 +10,7 @@ import {
 } from "@/lib/voice/audio-session";
 import { mixer } from "@/lib/sounds/mixer";
 import { LiveClient, type LiveMode, type LiveStatus } from "./live-client";
+import { watchHeadphones } from "./headphones";
 import type { LiveEnd } from "./live-lines";
 import { steadyStream } from "./steady-stream";
 
@@ -79,11 +80,15 @@ export function useLiveVoice(handlers: LiveHandlers) {
           signal,
         });
       },
-      onStatus: setStatus,
+      onStatus: (s) => {
+        setStatus(s);
+        if (s === "listening") void headphones.look();
+      },
       onText: (who, d) => h.current.onText(who, d),
       onUserTurn: (t) => h.current.onUserTurn(t),
       onCrisis: () => h.current.onCrisis(),
       onEnd: (end, line) => {
+        headphones.stop();
         silence?.release();
         microphoneReleased();
         void mixer.resumeAfterCall();
@@ -91,6 +96,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
         h.current.onEnd(end, line);
       },
     });
+    const headphones = watchHeadphones(navigator.mediaDevices, () => client.end("sound"));
     clientRef.current = client;
     void client.start(m, {
       messages,

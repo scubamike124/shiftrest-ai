@@ -109,12 +109,18 @@ test("an answer that is cut at the limit is not logged as a good one", async () 
 
 function realtime(answers) {
   const sent = [];
+  const commands = [];
+  let heard = () => {};
   class Ws {
     once(type, h) {
       if (type === "open") setImmediate(h);
     }
-    on() {}
-    send() {}
+    on(type, h) {
+      if (type === "message") heard = h;
+    }
+    send(d) {
+      commands.push(JSON.parse(d));
+    }
     close() {}
   }
   const { connectRealtime } = makeLoader(
@@ -131,6 +137,8 @@ function realtime(answers) {
   )("src/lib/live/realtime-control.server.ts");
   return {
     sent,
+    commands,
+    event: (e) => heard(JSON.stringify(e)),
     start: () =>
       connectRealtime({
         apiKey: "k",
@@ -167,4 +175,28 @@ test("a voice service that does not know the thinking hint still starts the call
   const other = realtime([() => Response.json({ error: { code: "bad_sdp" } }, { status: 400 })]);
   await assert.rejects(other.start());
   assert.equal(other.sent.length, 1, "nothing else is asked twice");
+});
+
+test("voice A says so when its answer has reached the limit, once, and only then", async () => {
+  const r = realtime([accepted]);
+  const control = await r.start();
+  const done = (status, reason, metadata) =>
+    r.event({
+      type: "response.done",
+      response: { status, status_details: { reason }, metadata, usage: {} },
+    });
+  done("completed");
+  done("cancelled", "turn_detected");
+  done("incomplete", "content_filter");
+  assert.deepEqual(r.commands, []);
+  done("incomplete", "max_output_tokens");
+  assert.equal(r.commands.length, 1);
+  const { type, response } = r.commands[0];
+  assert.equal(type, "response.create");
+  assert.match(response.instructions, /"I had to stop there\. Ask me to go on\."/);
+  assert.deepEqual(response.input, [], "without the conversation: that costs next to nothing");
+  done("incomplete", "max_output_tokens", response.metadata);
+  assert.equal(r.commands.length, 1, "never a second time for the line itself");
+  r.event({ type: "response.output_audio_transcript.delta", delta: "Then you could" });
+  assert.ok(control);
 });

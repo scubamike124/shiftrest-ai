@@ -255,6 +255,32 @@ for (const late of [0, 1500]) {
   await c.close();
 }
 prov.state.textLateMs = 500;
+for (const how of ["the phone pauses the sound", "an audio device disappears"]) {
+  const { opts } = prov.state;
+  prov.state.opts = { ...opts, answerMs: 12_000 };
+  const { p, c } = await open({ handsFree: true });
+  await mic(p, "Start voice conversation");
+  await says(p, "Listening…");
+  await p.evaluate(() => window.probe.ask());
+  await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  await p.waitForTimeout(3000);
+  await p.evaluate((pause) => {
+    if (pause) return [...document.querySelectorAll("audio")].find((x) => x.srcObject).pause();
+    navigator.mediaDevices.enumerateDevices = async () => [{ kind: "audioinput" }];
+    navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+  }, how.includes("pauses"));
+  await p.waitForTimeout(700);
+  const at = await p.evaluate(() => window.probe.quietAt);
+  await p.waitForTimeout(3000);
+  check(
+    `${how} in the middle of an answer: it stops, says so and does not come back`,
+    (await p.evaluate(() => window.probe.quietAt)) === at &&
+      (await p.evaluate(() => window.probe.mics.every((t) => t.readyState === "ended"))) &&
+      (await p.getByText("the sound was interrupted").first().isVisible()),
+  );
+  await c.close();
+  prov.state.opts = opts;
+}
 {
   const { p, c } = await open({ handsFree: true });
   await mic(p, "Start voice conversation");
