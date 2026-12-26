@@ -1265,9 +1265,15 @@ test("nothing but zeros: it waits and opens the microphone once more; broken is 
     ["no_speech", "I didn't hear anything. Tap the mic and try again."],
   ]);
   closedAll(quiet);
+  // Text that comes at once belongs to the turn before; it proves nothing about this microphone.
+  const soon = await begin("handsfree", false);
+  await soon.server({ t: "text", who: "user", d: "Late words" });
+  assert.notEqual(silent.at(-1), "hearing");
+  soon.client.end();
   // Only the page hears nothing: the voice service does, and that is enough.
   const deaf = await begin("handsfree", false);
   assert.equal(deaf.pcs[0].sending, deaf.mics[1]);
+  await deaf.pass(1600);
   await deaf.server({ t: "text", who: "user", d: "Can I nap?" });
   assert.equal(deaf.client.status, "listening");
   await deaf.pass(20_000);
@@ -1644,7 +1650,11 @@ test("the server is kept awake with what a start needs: on opening, coming back 
   const hook = read("src/lib/live/useLiveVoice.ts");
   assert.match(hook, /const WARM_MS = 45_000;/);
   assert.match(hook, /setInterval\(\(\) => keepWarm\.current\(\), WARM_MS \+ 500\)/);
-  assert.match(hook, /visibilityState !== "visible" \|\| clientRef\.current\?\.active\) return;/);
+  assert.match(hook, /if \(warming\.current \|\| !wanted\(\)\) return;/);
+  assert.match(
+    hook,
+    /const t = await token\.get\(\);[^;]*?if \(t && wanted\(\)\)\s*await fetch\("\/api\/live"/,
+  );
   assert.match(
     hook,
     /now - warmAt\.current < WARM_MS \|\| now - usedAt\.current > USED_MS\) return;/,
