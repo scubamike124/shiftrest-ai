@@ -560,6 +560,7 @@ export class LiveClient {
     const { epoch } = this;
     const mine = () => epoch === this.epoch && n === this.attempt;
     this.ready = this.sending = false;
+    this.tell();
     this.answering = this.sounding = false;
     // Counted from here: the iPhone may have asked for the microphone first, and answering takes time.
     this.after(n > 1 ? AGAIN_TIMEOUT_MS : CONNECT_TIMEOUT_MS, () => {
@@ -633,6 +634,7 @@ export class LiveClient {
   /** A tap while a call is open. */
   async tap(): Promise<void> {
     // "I haven't heard anything yet, tap to try again": the microphone is opened anew, the talk stays.
+    if (this.micPending) return; // it is being opened already
     if (this.view() === "nothing" && this.mic) {
       this.doubt("waiting");
       this.startHint();
@@ -648,7 +650,7 @@ export class LiveClient {
       if (this.status === "listening") this.set("thinking");
       return;
     }
-    if (this.closing || this.micPending) return; // it is being opened already
+    if (this.closing) return;
     // Talk again, or talk over the answer: it falls silent at once. Only the old answer: the
     // sound is back before the next one, so that its first words are heard.
     this.closeMic();
