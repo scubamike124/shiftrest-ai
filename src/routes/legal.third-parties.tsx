@@ -42,8 +42,9 @@ const ACTIVE: Row[] = [
   {
     name: "OpenAI (directly and via the Lovable AI Gateway)",
     purpose:
-      "Speech-to-text, text-to-speech and live voice conversations. Only after you allow AI features.",
-    shared: "Your voice recordings, the text read aloud to you, your preferred name, your voice settings",
+      "Speech-to-text, text-to-speech, live voice conversations, and AI text generation when Google Gemini is not available. Only after you allow AI features.",
+    shared:
+      "Your voice recordings, the text read aloud to you, your preferred name, your voice settings; when Google Gemini is not available also your coach messages and the context added to them (as for Google Gemini)",
     policy: "https://openai.com/policies/privacy-policy",
   },
   {

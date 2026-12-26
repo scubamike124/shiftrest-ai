@@ -19,11 +19,17 @@ export const FALLBACK_INTENT = "ai_fallback";
 export const DIRECT_USD = {
   /** gpt-4o-mini-tts: about 900 characters and USD 0.015 a minute. */
   speech: (chars: number) => chars * 0.000017,
+  /** gpt-4.1-mini: USD 0.40 and 1.60 per million tokens; an answer has 400 or, without a limit, 800. */
+  chat: (chars: number, limited: boolean) =>
+    (chars / 4) * 0.0000004 + (limited ? 400 : 800) * 0.0000016,
   /** gpt-4o-mini-transcribe: USD 0.003 a minute; 16 kHz WAV, 32,000 bytes a second. */
   transcription: (bytes: number) => Math.max(0.0001, (bytes / 32_000 / 60) * 0.003),
 };
 
-const API = `${process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1"}`;
+/** Writes as fast as the model it stands in for, and does not think first. */
+export const DIRECT_CHAT_MODEL = "gpt-4.1-mini";
+
+const api = () => process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
 /** After "no credits" the gateway is not asked again for this long, so that nobody waits for it. */
 const CREDITS_PAUSE_MS = 60_000;
 const WINDOW_MS = 24 * 3_600_000;
@@ -156,7 +162,7 @@ export async function gatewayOrDirect(
   }
   if (await book(f.userId, f.model, f.usd)) {
     try {
-      const res = await fetch(`${API}${f.path}`, {
+      const res = await fetch(`${api()}${f.path}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${key}`,

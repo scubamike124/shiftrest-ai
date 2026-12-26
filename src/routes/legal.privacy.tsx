@@ -240,8 +240,11 @@ export const Route = createFileRoute("/legal/privacy")({
         <li>
           <strong>OpenAI</strong> (directly, and through the Lovable AI
           Gateway): your voice recordings, the text read aloud to you, your
-          preferred name and your voice settings. Used for speech-to-text,
-          spoken replies and briefings, and live voice conversations.
+          preferred name and your voice settings. When Google Gemini is not
+          available, OpenAI also receives your coach messages and the context
+          named above, and writes the reply instead. Used for speech-to-text,
+          spoken replies and briefings, live voice conversations, and as a
+          stand-in for Google Gemini.
         </li>
         <li>
           <strong>ElevenLabs:</strong> the text of companion replies being read

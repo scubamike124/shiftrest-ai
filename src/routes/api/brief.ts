@@ -150,6 +150,7 @@ export const Route = createFileRoute("/api/brief")({
           console.log(`[brief] provider_start user=${userId ?? "-"} lang=${language}`);
           const providerT0 = Date.now();
           const result = await chatJSON({
+            userId: userId ?? undefined,
             messages: [
               { role: "system", content: system },
               { role: "user", content: plan },

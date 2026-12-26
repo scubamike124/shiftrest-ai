@@ -3,7 +3,16 @@
 // the same checks and within one small sum a day for all accounts. Real route handlers, stand-in providers.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fakeDb, loadRoute, jsonRequest, settle, sttRequest, USER } from "./_ai-route-harness.mjs";
+import {
+  coachBody,
+  fakeDb,
+  loadRoute,
+  jsonRequest,
+  read,
+  settle,
+  sttRequest,
+  USER,
+} from "./_ai-route-harness.mjs";
 
 const ENV = { OPENAI_API_KEY: "openai-example" };
 
@@ -155,4 +164,73 @@ test("without a key of our own, or when OpenAI fails too, the answer is the one 
   const b = loadRoute("tts", { db: ledger(), spy: both, env: ENV });
   const res = await b.post({ request: ROUTES.tts() });
   assert.deepEqual([res.status, res.headers.get("x-tts-reason")], [503, "credits"]);
+});
+
+// ---- chat --------------------------------------------------------------------
+
+const answer = (text) =>
+  new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  );
+/** The gateway fails; OpenAI writes. */
+function writers({ gateway = 402 } = {}) {
+  const calls = [];
+  return {
+    calls,
+    fetch: async (url, init) => {
+      const direct = String(url) === "https://api.openai.com/v1/chat/completions";
+      calls.push({ direct, body: JSON.parse(init.body) });
+      if (direct) return answer("Nap at three.");
+      if (gateway === "gone") throw new TypeError("fetch failed");
+      return Response.json({ error: { message: "no" } }, { status: gateway });
+    },
+  };
+}
+
+test("typed coaching: OpenAI answers with the same messages and safety rules, on the account's allowance", async () => {
+  for (const gateway of [402, 503, "gone"])
+    for (const extra of [{}, { surface: "text" }, { microphone: true }]) {
+      const db = ledger();
+      const spy = writers({ gateway });
+      const h = loadRoute("ai", { db, spy, env: ENV });
+      const res = await h.post({ request: jsonRequest(coachBody("When should I nap?", extra)) });
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /Nap at three/);
+      await settle();
+      const [a, b] = spy.calls;
+      assert.equal(b.direct, true);
+      assert.deepEqual(b.body.messages, a.body.messages);
+      assert.equal(b.body.model, "gpt-4.1-mini");
+      assert.equal("reasoning_effort" in b.body, false);
+      assert.equal(b.body.max_tokens, a.body.max_tokens);
+      assert.equal(booked(db).length, 1);
+      assert.ok(db.aiLog.some((r) => r.intent === "coach" && r.status === "ok"));
+      assert.ok(db.debited > 0);
+    }
+});
+
+test("a crisis message goes to nobody, and without the present permission nothing does", async () => {
+  for (const [text, setup] of [
+    ["I want to kill myself", {}],
+    ["When should I nap?", { consent: { ai_data_sharing: "2026-11-15" } }],
+  ]) {
+    const spy = writers();
+    const h = loadRoute("ai", { db: ledger(setup), spy, env: ENV });
+    await (await h.post({ request: jsonRequest(coachBody(text)) })).text();
+    assert.equal(spy.calls.length, 0);
+  }
+});
+
+test("the permission and the privacy pages say that OpenAI stands in for Google Gemini", () => {
+  for (const f of [
+    "src/lib/ai/consent.ts",
+    "src/routes/legal.privacy.tsx",
+    "src/routes/legal.third-parties.tsx",
+  ])
+    assert.match(
+      read(f).replace(/\s+/g, " "),
+      /[Ww]hen Google Gemini is not available,? (OpenAI )?also (receives )?your coach messages/,
+      f,
+    );
 });
