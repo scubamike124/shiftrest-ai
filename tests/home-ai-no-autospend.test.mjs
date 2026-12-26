@@ -388,6 +388,7 @@ test("no other page fetches an AI route on mount: every call site is user-trigge
     "src/components/companion/LiveCompanion.tsx": "send / first tap greeting",
     "src/routes/swap.tsx": "'Analyze' button",
     "src/routes/lab.avatar-poc.simli.tsx": "lab page, button",
+    "src/routes/_authenticated/lab.pilot-realtime.tsx": "voice check (testers), button",
   };
   const found = [];
   const walkDir = (d) => {
