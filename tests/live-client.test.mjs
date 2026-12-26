@@ -1214,7 +1214,7 @@ const connected = async (r, n = 0) => {
 test("listening is said only when sound comes from the microphone and goes out", async () => {
   const e = ears();
   const silent = [];
-  const r = rig({ more: { hears: e.hears, retries: 1, onSilent: (s) => silent.push(s) } });
+  const r = rig({ more: { hears: e.hears, retries: 1, onMic: (s) => silent.push(s) } });
   void r.client.start("handsfree", {});
   await r.flush();
   await connected(r);
@@ -1232,7 +1232,7 @@ test("listening is said only when sound comes from the microphone and goes out",
 test("nothing but zeros: it waits and opens the microphone once more; broken is said only of a muted one", async () => {
   const e = ears();
   const silent = [];
-  const make = () => rig({ more: { hears: e.hears, retries: 1, onSilent: (s) => silent.push(s) } });
+  const make = () => rig({ more: { hears: e.hears, retries: 1, onMic: (s) => silent.push(s) } });
   const begin = async (mode, muted) => {
     const r = make();
     void r.client.start(mode, {});
@@ -1271,12 +1271,17 @@ test("nothing but zeros: it waits and opens the microphone once more; broken is 
   await deaf.server({ t: "text", who: "user", d: "Can I nap?" });
   assert.equal(deaf.client.status, "listening");
   await deaf.pass(20_000);
-  assert.deepEqual([deaf.out.ends.length, silent.at(-1)], [0, false]);
+  assert.deepEqual([deaf.out.ends.length, silent.at(-1)], [0, "hearing"]);
   deaf.client.end();
   closedAll(deaf);
   const free = await begin("handsfree", false);
   await free.pass(12_000);
   assert.equal(silent.at(-1), "nothing", "the page says what else can be done");
+  await free.client.tap(); // and that it does: the microphone is opened anew, in the same talk
+  assert.deepEqual([free.mics.length, free.mics[2].live, silent.at(-1)], [3, true, "waiting"]);
+  assert.deepEqual([free.client.status, free.pcs.length], ["connecting", 1]);
+  await free.pass(12_000);
+  assert.equal(silent.at(-1), "nothing", "and again");
   assert.deepEqual([free.client.status, free.out.ends.length], ["connecting", 0]);
   await free.server({ t: "end", reason: "idle" }); // the server's limit
   closedAll(free);
@@ -1291,7 +1296,7 @@ test("nothing but zeros: it waits and opens the microphone once more; broken is 
   e.on[1]();
   await t.flush();
   assert.deepEqual([t.client.status, t.pcs[0].sending], ["listening", t.mics[1]]);
-  assert.equal(silent.at(-1), false);
+  assert.equal(silent.at(-1), "hearing");
 
   // Talk again in the same call: the same rule.
   const a = make();
@@ -1370,7 +1375,6 @@ test("the page's own sound stands still, as after a phone call: a working microp
     let running = false;
     const h = holding();
     const silent = [];
-    let recording = 0;
     let heard;
     const hold = (mic, onRecording) => {
       heard = onRecording;
@@ -1381,8 +1385,7 @@ test("the page's own sound stands still, as after a phone call: a working microp
         hold,
         listens: () => running,
         wake: async () => (running = wakes),
-        onSilent: (x) => silent.push(x),
-        onRecording: () => recording++,
+        onMic: (x) => silent.push(x),
       },
     });
     void r.client.start("handsfree", {});
@@ -1398,11 +1401,25 @@ test("the page's own sound stands still, as after a phone call: a working microp
     assert.equal(r.out.ends.length, 0);
     if (!on) {
       // An open track is no proof: the talk goes on, and the page says neither "listening" nor "broken".
-      assert.deepEqual([silent, recording], [["waiting"], 0]);
+      assert.deepEqual(silent, ["waiting"]);
       await r.pass(10_100);
-      assert.deepEqual([silent.at(-1), recording, r.client.status], ["nothing", 0, "listening"]);
+      assert.deepEqual([silent.at(-1), r.client.status], ["nothing", "listening"]);
+      // A typed question is answered, and the talk listens again: that is no proof either.
+      assert.equal(r.client.say("And coffee?"), true);
+      assert.equal(silent.at(-1), "off");
+      r.pcs[0].says("response.created");
+      await r.server({ t: "text", who: "user", d: "And coffee?", typed: true });
+      await r.reply("Two hours before bed is early enough.");
+      r.pcs[0].says("response.done");
+      assert.deepEqual([r.client.status, silent.at(-1)], ["listening", "waiting"]);
+      await r.pass(10_100);
+      assert.equal(silent.at(-1), "nothing");
+      await r.client.tap(); // tries again, and does not end the talk
+      assert.deepEqual([r.out.ends.length, r.mics.length, silent.at(-1)], [0, 2, "waiting"]);
+      assert.equal(r.pcs[0].sending, r.mics[1]);
       await r.speak(300); // the connection measures a level
-      assert.deepEqual([silent.at(-1), recording], [false, 1]);
+      assert.equal(silent.at(-1), "hearing");
+      assert.equal(silent.filter((x) => x === "hearing").length, 1);
     }
     r.client.end();
     closedAll(r);
@@ -1483,6 +1500,92 @@ test("the microphone is asked for twice, or not wanted any more when it comes: n
   assert.deepEqual([zeros.mics.length, live(zeros)], [2, 0]);
 });
 
+test("'hearing' only while the microphone is open and proven, whatever happened before it", async () => {
+  // Every way back to the user's turn, with a microphone that works and with one that gives nothing.
+  for (const works of [true, false]) {
+    const seen = [];
+    const e = ears();
+    const r = rig({
+      more: {
+        retries: 1,
+        hears: (mic, onSound) => {
+          if (works) setImmediate(onSound);
+          return e.hears(mic, onSound);
+        },
+        onMic: (m) => {
+          seen.push(m);
+          // Checked in every single moment it is said.
+          if (m === "hearing")
+            assert.ok(works && r.mics.some((x) => x.live && !x.muted), `${seen}`);
+        },
+      },
+    });
+    const now = () => seen.at(-1) ?? "off";
+    const turn = works ? "hearing" : "waiting";
+    const listens = async (name) => {
+      await r.flush();
+      if (!works) await r.pass(1600);
+      assert.equal(now(), turn, `${name}, ${works}`);
+    };
+    // A start whose first connection fails.
+    void r.client.start("handsfree", {});
+    await r.flush();
+    r.pcs[0].state("failed");
+    await r.flush();
+    assert.equal(r.pcs.length, 2);
+    await connected(r, 1);
+    await listens("after another connection");
+    if (!works) {
+      r.client.end();
+      assert.equal(now(), "off");
+      continue;
+    }
+    const answered = async () => {
+      r.pcs.at(-1).says("response.created");
+      await r.server({ t: "text", who: "assistant", d: "Two hours before bed is enough." });
+      assert.equal(now(), "off", "not while an answer is spoken");
+      await r.reply("Good night.");
+      r.pcs.at(-1).says("response.done");
+      await r.flush();
+    };
+    await r.server({ t: "text", who: "user", d: "Coffee?" });
+    await answered();
+    await listens("after an answer");
+    assert.equal(r.client.say("And tea?"), true);
+    assert.equal(now(), "off");
+    await answered();
+    await listens("after a typed question");
+    // The phone mutes it for a moment, for example for Siri.
+    r.mics.at(-1).muted = true;
+    r.mics.at(-1).fire("mute");
+    assert.equal(now(), "waiting");
+    r.mics.at(-1).muted = false;
+    r.mics.at(-1).fire("unmute");
+    assert.equal(now(), "hearing");
+    r.client.end("hidden"); // the app goes to the background
+    assert.equal(now(), "off");
+    // Back again, and tap to talk: talk again, and talk over an answer.
+    void r.client.start("tap", {});
+    await r.flush();
+    await connected(r, 2);
+    await listens("back from the background");
+    await r.server({ t: "text", who: "user", d: "Can I nap?" });
+    await answered();
+    assert.equal(now(), "off", "it waits for a tap");
+    await r.client.tap();
+    await listens("talk again");
+    await r.server({ t: "text", who: "user", d: "When?" });
+    r.pcs[2].says("response.created");
+    await r.server({ t: "text", who: "assistant", d: "Between one and three in the" });
+    assert.equal(now(), "off");
+    await r.client.tap();
+    await listens("talking over an answer");
+    r.client.end();
+    assert.equal(now(), "off");
+    closedAll(r);
+  }
+});
+
 test("the server is kept awake with what a start needs: on opening, coming back and touching, and not for ever", () => {
   const start = read("src/lib/live/start-call.server.ts");
   const modules = (t) => new Set([...t.matchAll(/import\("([^"]+)"\)/g)].map((m) => m[1]));
@@ -1511,6 +1614,9 @@ test("the server is kept awake with what a start needs: on opening, coming back 
   );
   assert.match(hook, /addEventListener\("pointerdown", used/);
   assert.match(hook, /addEventListener\("visibilitychange", again\)/);
+  // The page prepares itself again every nine minutes; that is not somebody using it.
+  assert.match(hook, /setInterval\(\(\) => getReady\.current\(false\), STAY_READY_MS\)/);
+  assert.match(hook, /if \(used\) usedAt\.current = Date\.now\(\);/);
 });
 
 test("the microphone is on the screen in every moment, red only when it is on, with its own Cancel", () => {
@@ -1523,16 +1629,17 @@ test("the microphone is on the screen in every moment, red only when it is on, w
   assert.match(button, />\s*(\{\/\*[^*]*\*\/\}\s*)?<Mic className="[^"]*" \/>\s*<\/Button>/);
   assert.doesNotMatch(button, /Loader2|animate-spin/);
   assert.match(button, /micOn &&\s*"bg-rose-500/);
-  assert.match(
-    src,
-    /const micOn = !live\.silent && \(live\.status === "listening" \|\| \(connecting && live\.recording\)\);/,
-  );
+  assert.match(src, /const micOn = live\.mic === "hearing";/);
   assert.doesNotMatch(src, /Connecting…/);
   const words = src.slice(
-    src.indexOf("function connectingLine"),
+    src.indexOf("function micLine"),
     src.indexOf("/**\n * The Companion with a live"),
   );
-  assert.match(words, /if \(recording\)\s*return slow[\s\S]*: "Listening, go ahead";/);
+  assert.match(
+    words,
+    /if \(mic === "hearing"\) \{\s*if \(!connecting\) return "Listening…";[\s\S]*"Listening, go ahead";\s*\}/,
+  );
+  assert.equal(src.match(/"Listening…"/g).length, 1, "said in one place only");
   assert.match(
     src,
     /\{connecting && \(\s*<button[^>]*?onClick=\{\(\) => live\.end\(\)\}[\s\S]*?Cancel/,

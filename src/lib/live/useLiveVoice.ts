@@ -16,6 +16,7 @@ import {
   type LiveMode,
   type LiveStatus,
   type LiveStep,
+  type MicView,
 } from "./live-client";
 import { LiveReports } from "./live-reports";
 import type { LiveEnd } from "./live-lines";
@@ -103,11 +104,9 @@ export function useLiveVoice(handlers: LiveHandlers) {
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [mode, setMode] = useState<LiveMode>("tap");
   const [denied, setDenied] = useState(false);
-  /** While connecting: what is said now is kept. */
-  const [recording, setRecording] = useState(false);
+  /** What is certain about the microphone (live-client.ts); red and "listening" only for "hearing". */
+  const [mic, setMic] = useState<MicView>("off");
   const [slow, setSlow] = useState(false);
-  /** The microphone is open, and nothing shows that it works: not yet, or for long. */
-  const [silent, setSilent] = useState<false | "waiting" | "nothing">(false);
 
   /** One talk: its client, and what is measured of it. Made before the tap, so that the tap starts it at once. */
   const makeTalk = useCallback((): Talk | null => {
@@ -177,8 +176,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
         ]);
         return ctx.state === "running";
       },
-      onRecording: () => setRecording(true),
-      onSilent: setSilent,
+      onMic: setMic,
       quiet: () => h.current.quiet(),
       getUserMedia: (c) =>
         navigator.mediaDevices?.getUserMedia
@@ -208,8 +206,8 @@ export function useLiveVoice(handlers: LiveHandlers) {
       onRetry: (end) => {
         report(end, true);
         // The next connection is measured on its own, from the same tap; the microphone stays as it is.
-        const { mic, recording: rec } = steps;
-        steps = { ...(mic !== undefined && { mic }), ...(rec !== undefined && { recording: rec }) };
+        const { mic: opened, recording: rec } = steps;
+        steps = { ...(opened !== undefined && { mic: opened }), ...(rec !== undefined && { recording: rec }) };
         server = {};
         tries++;
       },
@@ -217,9 +215,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
         if (s !== "connecting") {
           clearTimeout(slowTimer);
           setSlow(false);
-          setRecording(false);
         }
-        if (s !== "connecting" && s !== "listening") setSilent(false);
         setStatus(s);
       },
       onText: (who, d) => h.current.onText(who, d),
@@ -262,15 +258,16 @@ export function useLiveVoice(handlers: LiveHandlers) {
    * What can be done before the tap: the page's half of the connection, the token, and a server that is
    * awake. Nothing here opens the microphone, reaches the voice service, or books a minute.
    */
-  const getReady = useRef(() => {});
-  getReady.current = () => {
+  const getReady = useRef((_used?: boolean) => {});
+  /** `used`: somebody is here (the page was opened, is back on the screen, or a talk has ended). */
+  getReady.current = (used = true) => {
     if (document.visibilityState !== "visible" || clientRef.current?.active) return;
     const { status: consent, userId } = getAIConsentState();
     if (consent !== "granted" || !userId) return;
     nextRef.current?.client.dropSpare();
     nextRef.current = makeTalk();
     nextRef.current?.client.prepare();
-    usedAt.current = Date.now();
+    if (used) usedAt.current = Date.now();
     void (async () => {
       if (await token.get()) void reports().flush(userId);
     })().catch(() => undefined);
@@ -321,7 +318,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
     const offConsent = subscribeAIConsent(again);
     document.addEventListener("visibilitychange", again);
     window.addEventListener("online", again);
-    const often = setInterval(again, STAY_READY_MS); // a page that stays open
+    const often = setInterval(() => getReady.current(false), STAY_READY_MS); // a page that stays open
     const warm = setInterval(() => keepWarm.current(), WARM_MS + 500);
     const used = () => {
       usedAt.current = Date.now();
@@ -372,9 +369,8 @@ export function useLiveVoice(handlers: LiveHandlers) {
     status,
     mode,
     denied,
-    recording,
+    mic,
     slow,
-    silent,
     active: status !== "idle",
     audioElement,
     start,
