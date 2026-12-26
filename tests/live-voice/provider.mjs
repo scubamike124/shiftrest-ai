@@ -174,7 +174,8 @@ export async function startProvider(browser, { port, thinkMs = 700, answerMs = 2
       const hang = /\/v1\/realtime\/calls\/(rtc_\d+)\/hangup/.exec(u.pathname);
       if (hang) {
         log.push({ what: "hangup", id: hang[1] });
-        await p.evaluate((i) => window.hang(i), hang[1]);
+        // The last hang-up can arrive when the test has closed the browser.
+        await p.evaluate((i) => window.hang(i), hang[1]).catch(() => undefined);
         return void r.writeHead(200).end("{}");
       }
       r.writeHead(404).end();

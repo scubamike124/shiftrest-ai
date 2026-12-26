@@ -18,6 +18,8 @@ export const LIVE_LIMITS = {
   BLOCK_SECONDS: 60,
   /** The next block is booked this long before the current one ends. */
   RESERVE_AHEAD_SECONDS: 10,
+  /** The provider has this long to accept a call; less than the page waits (live-client.ts). */
+  CONNECT_SECONDS: 11,
   /** A call that has not begun after this long is ended. */
   START_SECONDS: 20,
   /** What one call may cost, by the provider's own count or the clock. */
@@ -39,6 +41,9 @@ export const LIVE_LIMITS = {
 } as const;
 
 export const GPT_LIVE_USD_PER_MINUTE = 0.05;
+
+/** More than one answer costs that was begun and cut off before anything of it was reported. */
+export const UNSEEN_ANSWER_USD = 0.05;
 
 /** USD per million tokens, gpt-realtime-2.1-mini, and its transcription per minute of speech. */
 export const REALTIME_MINI_USD_PER_M = {

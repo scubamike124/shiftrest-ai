@@ -26,10 +26,11 @@ import {
   LIVE_LIMITS,
   realtimeUsd,
   TRANSCRIPTION_USD_PER_MINUTE,
+  UNSEEN_ANSWER_USD,
   type LiveEngine,
   type RealtimeUsage,
 } from "./live-pricing";
-import { openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
+import { endLostCalls, isCallId, openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
 import { liveVoice } from "./live-voices";
 import { BUDGET_USD, spentUsd } from "./voice-money.server";
 
@@ -47,16 +48,13 @@ const LIVE_RULES = `LIVE CALL
 const SAY = {
   minutes: "The 30 test minutes of the last 30 days are used up. You can keep typing.",
   budget: "The $1.00 for voice tests is used up. You can keep typing.",
-  busy: "You are already talking to your Companion somewhere else. End that talk first, or try again in a moment.",
+  replaced: "This talk was ended because a newer one has started. Tap to talk again.",
 } as const;
 export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
 const KEY_NAMES: Record<LiveEngine, string> = {
   direct: "OPENAI_API_KEY",
   gateway: "LOVABLE_API_KEY",
 };
-
-/** More than one answer costs that was begun and cut off before anything of it was reported. */
-const UNSEEN_ANSWER_USD = 0.05;
 
 /** The most the time up to `seconds` can cost, counted from what has been reported so far. */
 function bookedUsd(engine: LiveEngine, seconds: number, reported: number): number {
@@ -88,6 +86,7 @@ const json = (status: number, body: Record<string, unknown>) =>
  * key), the Companion of before comes back. Throws when it cannot be known.
  */
 export async function voiceReady(admin: SupabaseClient, userId: string): Promise<boolean> {
+  await endLostCalls(admin); // what they had booked is free again
   const [spent, time] = await Promise.all([spentUsd(admin), voiceTimeLeft(admin, userId)]);
   return (
     time.seconds >= LIVE_LIMITS.SHORTEST_CALL_SECONDS &&
@@ -112,7 +111,13 @@ export async function startLiveCall(
 
   const raw = await request.text();
   if (raw.length > MAX_BODY) return json(413, { error: "Request too large" });
-  let body: { sdp?: unknown; messages?: unknown; localTime?: string; timezone?: string };
+  let body: {
+    sdp?: unknown;
+    call?: unknown;
+    messages?: unknown;
+    localTime?: string;
+    timezone?: string;
+  };
   try {
     body = JSON.parse(raw);
   } catch {
@@ -175,6 +180,7 @@ export async function startLiveCall(
       opts.engine,
       engineModel(opts.engine),
       bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0),
+      isCallId(body.call) ? body.call : undefined,
     ),
   ]);
   const opened = callR.status === "fulfilled" ? callR.value : undefined;
@@ -194,7 +200,7 @@ export async function startLiveCall(
     });
   }
   if (typeof opened === "string")
-    return json(opened === "busy" ? 409 : 429, {
+    return json(opened === "replaced" ? 409 : 429, {
       error: SAY[opened],
       code: `live_voice_${opened}`,
     });
@@ -203,6 +209,7 @@ export async function startLiveCall(
 
   const startedAt = Date.now();
   let control: LiveControl;
+  const giveUp = new AbortController();
   let late: ReturnType<typeof setTimeout> | undefined;
   const connecting = connectEngine(opts.engine, {
     apiKey,
@@ -217,15 +224,16 @@ export async function startLiveCall(
         ? prompt.voiceId!
         : "marin",
     safetyId: await sha256(userId),
+    signal: giveUp.signal,
   });
   try {
     control = await Promise.race([
       connecting,
       new Promise<never>((_, reject) => {
-        late = setTimeout(
-          () => reject(Object.assign(new Error(), { code: "connect_timeout" })),
-          LIVE_LIMITS.START_SECONDS * 1000,
-        );
+        late = setTimeout(() => {
+          giveUp.abort();
+          reject(Object.assign(new Error(), { code: "connect_timeout" }));
+        }, LIVE_LIMITS.CONNECT_SECONDS * 1000);
       }),
     ]);
   } catch (e) {
@@ -250,6 +258,15 @@ export async function startLiveCall(
   }
 
   const startMs = Date.now() - startedAt;
+  // From here on the row knows the call at the provider, so that it can be ended without this server.
+  if (!(await voiceCall.began(control.created.session.id).catch(() => false))) {
+    keepAlive(
+      request,
+      control.close().catch(() => undefined),
+    );
+    await release(direct ? 0 : bookedUsd("gateway", 0, 0), { refused: "replaced" });
+    return json(409, { error: SAY.replaced, code: "live_voice_replaced" });
+  }
   const page = pageStream(request);
   const usage: (RealtimeUsage & { status?: string })[] = [];
   const states: string[] = [];
@@ -298,6 +315,7 @@ export async function startLiveCall(
       if (answer === "saved") booked = usd;
       return answer;
     },
+    alive: () => voiceCall.alive(reported()),
     // The answer may still be finished; past what is booked nothing may.
     tooExpensive: () =>
       (direct ? reported() : bookedUsd(opts.engine, (Date.now() - startedAt) / 1000, 0)) >=
@@ -310,6 +328,7 @@ export async function startLiveCall(
         states.push(x.status);
         answering = asked = false;
         if (!x.input_token_details || !x.output_token_details) unreported = true;
+        void voiceCall.alive(reported()).catch(() => undefined);
       }
       if (reported() >= Math.min(booked, LIVE_LIMITS.MAX_CALL_USD)) void control.close();
     },

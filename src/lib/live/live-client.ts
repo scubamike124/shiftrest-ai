@@ -41,8 +41,11 @@ export type LiveClientDeps = {
   onCrisis(): void;
   /** The numbers of one answer that has ended. */
   onAnswer?(a: AnswerNumbers): void;
-  /** The call is over; `line` is what to tell the user, null when there is nothing to say. */
-  onEnd(end: LiveEnd, line: string | null): void;
+  /**
+   * The call is over; `line` is what to tell the user, null when there is nothing to say. `idle`: no answer
+   * was on its way.
+   */
+  onEnd(end: LiveEnd, line: string | null, idle: boolean): void;
 };
 
 /** Longest wait from the open microphone to a connected call. */
@@ -63,6 +66,8 @@ const OLD_MAX_MS = 4000;
 /** Text that arrives this soon after an answer, or after a tap into it, still belongs to it. */
 const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
+/** Fast speech. The first answer on an iPhone took 45 ms a character, heard to its end. */
+export const MS_PER_CHAR = 30;
 const QUIET_LEVEL = 0.003;
 const VOICE_LEVEL = 0.01;
 /** Sound that lasts for this many polls is an answer; less can be a short "mm-hm". */
@@ -429,7 +434,7 @@ export class LiveClient {
           this.soundAt !== null && this.ownAt !== null ? this.soundAt - this.ownAt : null,
         heardMs: this.heard,
         chars: text.length,
-        complete: /[.!?…]["'”’)]*$/.test(text) && this.heard >= text.length * 45,
+        complete: /[.!?…]["'”’)]*$/.test(text) && this.heard >= text.length * MS_PER_CHAR,
       });
     this.ownAt = this.soundAt = null;
     this.heard = 0;
@@ -477,6 +482,7 @@ export class LiveClient {
 
   private finish(end: LiveEnd, line: string | null = VOICE_LINES[end] ?? null) {
     if (this.status === "idle" && !this.pc) return;
+    const idle = ["connecting", "listening", "waiting"].includes(this.status) && !this.userText;
     this.epoch++;
     this.clearTimers();
     if (this.poll) clearInterval(this.poll);
@@ -504,7 +510,7 @@ export class LiveClient {
     this.d.audio.srcObject = null;
     this.set("idle");
     if (said && end !== "crisis") this.d.onUserTurn(said);
-    this.d.onEnd(end, line);
+    this.d.onEnd(end, line, idle);
   }
 
   private set(s: LiveStatus) {

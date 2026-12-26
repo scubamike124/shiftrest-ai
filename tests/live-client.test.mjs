@@ -547,6 +547,12 @@ test("the numbers of an answer: time from the user's last word to the first soun
   assert.ok(Math.abs(a.firstSoundMs - 1300) <= 200, `${a.firstSoundMs}`);
   assert.ok(Math.abs(a.heardMs - 2700) <= 200, `${a.heardMs}`);
   assert.deepEqual([a.chars, a.complete, b.complete], [41, true, false]);
+  // The first answer on an iPhone: 198 characters in 8.85 s, heard to its end.
+  await r.speak(600);
+  await r.server({ t: "text", who: "user", d: "And today?" });
+  await answer(r, { late: 0, ms: 8850, text: `${"Nap at three. ".repeat(14)}Ok.` });
+  await r.pass(1200);
+  assert.equal(r.out.answers[2].complete, true);
 });
 
 test("an answer with a pause of two seconds goes on: the call does not end in its second half", async () => {
@@ -593,9 +599,21 @@ test("the page around it: ends on leaving, gives the audio session back, asks AI
   );
   assert.deepEqual(
     [...body.matchAll(/^\s+(\w+)[,:]/gm)].map((m) => m[1]),
-    ["call", "page", "engine", "mode", "end", "turns"],
+    ["call", "page", "engine", "mode", "end", "idle", "connectMs", "turns"],
+  );
+  // Its end is told in the same moment, however the call ended, and the server's answer is not needed for it.
+  assert.match(hook, /const callId = crypto\.randomUUID\(\);/);
+  assert.match(hook, /microphoneReleased\(\);\s*report\(end, idle\);/);
+  assert.match(
+    hook,
+    /const send = \(\) =>\s*fetch\("\/api\/live", \{\s*method: "PUT",\s*keepalive: true,/,
+  );
+  assert.match(
+    read("src/routes/api/live.ts"),
+    /await endReportedCall\([\s\S]*return saveCheckResult\(/,
   );
   const page = read("src/components/companion/LiveCompanion.tsx");
+  assert.match(page, /if \(end === "idle"\) setPaused\(line\);/);
   const tap = page.slice(page.indexOf("async function handleMicTap("));
   assert.ok(tap.indexOf('getAIConsentState().status !== "granted"') < tap.indexOf("live.start("));
   assert.match(

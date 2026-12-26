@@ -328,18 +328,44 @@ prov.state.refuse = {};
     "Voice B is the other service",
     prov.log.filter((l) => l.what === "start" && l.engine === "gateway").length === before + 1,
   );
-  // A second page of the same account is told so; the first goes on.
+  // A second page of the same account takes over: never "somewhere else". One call at a time.
   const q = await c.newPage();
   await q.goto(`${site}/companion`);
   await q.locator("[data-companion-composer]").waitFor({ timeout: 60_000 });
   await q.waitForTimeout(1500);
-  const n = starts();
   await mic(q, "Start voice conversation");
-  await q
-    .getByText("You are already talking to your Companion somewhere else.")
-    .first()
-    .waitFor({ timeout: 10_000 });
-  check("a second call of the same account is refused in one plain sentence", starts() === n);
+  await says(q, "Listening…");
+  await q.evaluate(() => window.probe.ask());
+  await q.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  await p.waitForFunction(() => window.probe.mics.every((t) => t.readyState === "ended"), null, {
+    timeout: 20_000,
+  });
+  check("a second talk of the same account takes over, and the first one ends", true);
+  await c.close();
+}
+{
+  // Start and stop without waiting, as on the first evening; then a normal talk.
+  const before = starts() - closes(); // a start the service has refused has nothing to close
+  const { p, c } = await open({ handsFree: true });
+  for (const ms of [50, 400, 900, 1500]) {
+    await mic(p, "Start voice conversation");
+    await p.waitForTimeout(ms);
+    await mic(p, "End voice conversation");
+    await p.waitForTimeout(300);
+  }
+  await mic(p, "Start voice conversation");
+  await says(p, "Listening…");
+  await p.evaluate(() => window.probe.ask());
+  await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  await mic(p, "End voice conversation");
+  await p.waitForTimeout(2000);
+  const all = (await (await fetch(`${sb}/__state`)).json()).T.ai_log ?? [];
+  const mine = all.filter((r) => r.intent === "live_voice");
+  check(
+    "four talks broken off at once, then a normal one: every call is closed in the books",
+    mine.length > 0 && mine.every((r) => r.status === "ok") && starts() - closes() === before,
+    `${mine.filter((r) => r.status !== "ok").length} open, ${starts() - closes() - before} running`,
+  );
   await c.close();
 }
 {
