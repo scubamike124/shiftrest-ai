@@ -67,5 +67,5 @@ test("the marketing pages promise only what the app does, and call sample figure
   );
   assert.doesNotMatch(page("contact"), /one business day/i);
   assert.doesNotMatch(page("for-sale"), /TTS \(ElevenLabs\)/);
-  assert.doesNotMatch(page("legal.security"), /30-day window/);
+  assert.doesNotMatch(page("legal.security"), /backup/i);
 });
