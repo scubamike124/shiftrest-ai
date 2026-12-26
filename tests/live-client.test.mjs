@@ -865,7 +865,7 @@ test("the live voice is on for everyone, and page and server ask the same rule",
   assert.equal((await access(false).mayUseLiveVoice({})).allowed, true);
   assert.match(
     read("src/lib/ai/consent.ts"),
-    /In a live voice conversation, and when Google Gemini is not available, also your messages/,
+    /In a live voice conversation, and when Google Gemini is not available, also the same data as listed for Google Gemini/,
   );
   assert.equal((await access(true).mayUseLiveVoice({})).allowed, true);
   assert.match(
