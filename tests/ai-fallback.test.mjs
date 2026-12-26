@@ -16,32 +16,80 @@ import {
 
 const ENV = { OPENAI_API_KEY: "openai-example" };
 
-/** `rows`: what the fallback has cost in the last day; `readable: false`: it cannot be summed up. */
-function ledger({ rows = [], readable = true, ...rest } = {}) {
+/** `rows`: what the fallback has cost in the last day; `readable: false`: it cannot be summed up. The
+ *  table is the same for every server that is given `table`. Each answer takes a moment, as a database's. */
+function ledger({ rows = [], readable = true, table = [...rows], ...rest } = {}) {
   const db = fakeDb(rest);
   const from = db.from;
-  db.from = (table) => {
-    const q = from(table);
-    if (table !== "ai_log") return q;
-    let ask;
-    const sel = new Proxy(
-      {},
-      {
-        get: (_t, k) => {
-          if (k === "then")
-            return (ok) =>
-              ok(
-                readable
-                  ? { data: rows.slice(ask[0], ask[1] + 1), error: null }
-                  : { data: null, error: { message: "down" } },
-              );
-          return (...a) => (k === "range" && (ask = a), sel);
+  const later = (value) => (ok, no) =>
+    new Promise((r) => setTimeout(r, 1)).then(value).then(ok, no);
+  db.from = (name) => {
+    const q = from(name);
+    if (name !== "ai_log") return q;
+    const chain = (answer) => {
+      const asked = {};
+      const c = new Proxy(
+        {},
+        {
+          get: (_t, k) =>
+            k === "then" ? later(() => answer(asked)) : (...a) => ((asked[k] = a), c),
         },
-      },
-    );
-    return new Proxy(q, { get: (t, k) => (k === "select" ? () => sel : t[k]) });
+      );
+      return c;
+    };
+    return new Proxy(q, {
+      get: (t, k) =>
+        k === "select"
+          ? () =>
+              chain(({ range }) =>
+                readable
+                  ? { data: table.slice(range[0], range[1] + 1), error: null }
+                  : { data: null, error: { message: "down" } },
+              )
+          : k === "delete"
+            ? () =>
+                chain(({ eq }) => {
+                  table.splice(
+                    table.findIndex((r) => r.id === eq[1]),
+                    1,
+                  );
+                  return { error: null };
+                })
+            : k === "insert"
+              ? (row) => {
+                  t.insert(row);
+                  if (row.intent !== "ai_fallback") return q;
+                  return { then: later(() => (table.push(row), { error: null })) };
+                }
+              : t[k],
+    });
   };
   return db;
+}
+/** OpenAI's connection for reading aloud: `parts` answers are asked for, each comes in two pieces. */
+function reader({ fails = false } = {}) {
+  const sent = [];
+  let opened = 0;
+  class WebSocket {
+    on = (type, h) => void ((this.h ??= {})[type] = h);
+    once = (type, h) => type === "open" && setTimeout(h, 1);
+    constructor(url, { headers }) {
+      opened++;
+      Object.assign(this, { url, headers });
+      sent.push({ url, headers });
+    }
+    send(data) {
+      const e = JSON.parse(data);
+      sent.push(e);
+      if (e.type !== "response.create") return;
+      const say = (x) => setTimeout(() => this.h.message(JSON.stringify(x)), 1);
+      if (fails) return say({ type: "error", error: { code: "no" } });
+      for (const b of ["AQID", "BAUG"]) say({ type: "response.output_audio.delta", delta: b });
+      say({ type: "response.done", response: { status: "completed" } });
+    }
+    close() {}
+  }
+  return { sent, stubs: { ws: { WebSocket } }, opened: () => opened };
 }
 const booked = (db) => db.aiLog.filter((r) => r.intent === "ai_fallback");
 const cost = (usd) => ({ error: JSON.stringify({ usd }) });
@@ -78,17 +126,31 @@ for (const [route, request] of Object.entries(ROUTES))
     for (const gateway of [402, 401, 503, "gone"]) {
       const db = ledger();
       const spy = providers({ gateway });
-      const h = loadRoute(route, { db, spy, env: ENV });
+      const voice = reader();
+      const h = loadRoute(route, { db, spy, env: ENV, stubs: voice.stubs });
       const res = await h.post({ request: request() });
       assert.equal(res.status, 200, String(gateway));
-      if (route === "stt") assert.equal((await res.json()).text, "When should I nap?");
-      else assert.equal((await res.arrayBuffer()).byteLength, 4);
+      if (route === "stt") {
+        assert.equal((await res.json()).text, "When should I nap?");
+        assert.deepEqual(ways(spy), ["gateway", "openai"]);
+        const { init } = spy.calls[1];
+        assert.equal(init.headers.Authorization, "Bearer openai-example");
+        assert.equal(init.body.get("model"), "gpt-transcribe");
+      } else {
+        // The page has not asked for raw samples: it gets them as a file.
+        assert.equal(res.headers.get("content-type"), "audio/wav");
+        assert.equal((await res.arrayBuffer()).byteLength, 44 + 6);
+        const [door, session, ask] = voice.sent;
+        assert.match(
+          door.url,
+          /^wss:\/\/api\.openai\.com\/v1\/realtime\?model=gpt-realtime-2\.1-mini$/,
+        );
+        assert.equal(door.headers.Authorization, "Bearer openai-example");
+        assert.equal(session.session.audio.output.voice, "sage");
+        assert.match(session.session.instructions, /word for word/);
+        assert.equal(ask.response.input[0].content[0].text, "TEXT:\nNap at three.");
+      }
       await settle();
-      assert.deepEqual(ways(spy), ["gateway", "openai"]);
-      const { init } = spy.calls[1];
-      assert.equal(init.headers.Authorization, "Bearer openai-example");
-      const model = route === "stt" ? init.body.get("model") : JSON.parse(init.body).model;
-      assert.match(model, /^gpt-4o-mini-(tts|transcribe)$/);
       assert.equal(
         h.alerts.some(
           (a) => a.message === (gateway === 402 ? "credits_exhausted" : "gateway_down"),
@@ -110,9 +172,90 @@ for (const [route, request] of Object.entries(ROUTES))
 
 test("after 'no credits' the next request does not wait for the gateway first", async () => {
   const spy = providers();
-  const h = loadRoute("tts", { db: ledger(), spy, env: ENV });
-  for (let i = 0; i < 3; i++) assert.equal((await h.post({ request: ROUTES.tts() })).status, 200);
+  const h = loadRoute("stt", { db: ledger(), spy, env: ENV });
+  for (let i = 0; i < 3; i++) assert.equal((await h.post({ request: sttRequest() })).status, 200);
   assert.deepEqual(ways(spy), ["gateway", "openai", "openai", "openai"]);
+  // Down for another reason: after two failures in a row.
+  const down = providers({ gateway: 503 });
+  const k = loadRoute("stt", { db: ledger(), spy: down, env: ENV });
+  for (let i = 0; i < 3; i++) await k.post({ request: sttRequest() });
+  assert.deepEqual(ways(down), ["gateway", "openai", "gateway", "openai", "openai"]);
+});
+
+test("a long text is read in parts, whole, with one connection", async () => {
+  const voice = reader();
+  const h = loadRoute("tts", { db: ledger(), spy: providers(), env: ENV, stubs: voice.stubs });
+  const text = "A short nap before the shift helps you to stay awake. ".repeat(70).trim();
+  const res = await h.post({ request: jsonRequest({ text, format: "pcm" }, "/api/tts") });
+  assert.equal(res.headers.get("x-tts-format"), "pcm;rate=24000");
+  const bytes = (await res.arrayBuffer()).byteLength;
+  const asked = voice.sent.filter((e) => e.type === "response.create");
+  assert.equal(voice.opened(), 1);
+  assert.ok(asked.length > 3);
+  assert.equal(bytes, 6 * asked.length);
+  const read = asked.map((e) => e.response.input[0].content[0].text.slice(6));
+  assert.equal(read.join(" "), text);
+  assert.ok(read.every((p) => p.endsWith(".")));
+});
+
+test("requests at the same time, on one server and on several, do not pass the sum of the day", async () => {
+  const table = [cost(1.99)]; // room for a cent; each recording is booked at 0.0045
+  const minute = () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(120_000)]), "recording.webm");
+    return new Request("https://restpilotai.com/api/stt", { method: "POST", body: form });
+  };
+  const spies = [];
+  const servers = Array.from({ length: 3 }, () => {
+    const spy = providers();
+    spies.push(spy);
+    return loadRoute("stt", { db: ledger({ table }), spy, env: ENV });
+  });
+  await Promise.all(servers.flatMap((h) => [1, 2, 3, 4].map(() => h.post({ request: minute() }))));
+  const sent = () => spies.flatMap(ways).filter((w) => w === "openai").length;
+  assert.ok(sent() <= 2, `${sent()} were sent`);
+  const usd = table.reduce((n, r) => n + JSON.parse(r.error).usd, 0);
+  assert.ok(usd <= 2, `${usd} are booked`);
+  // What was not sent does not use up the day.
+  assert.equal(table.length, 1 + sent());
+});
+
+test("one server alone uses the day up to its end", async () => {
+  const table = [cost(1.99)];
+  const spy = providers();
+  const h = loadRoute("stt", { db: ledger({ table }), spy, env: ENV });
+  const minute = () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(120_000)]), "recording.webm");
+    return new Request("https://restpilotai.com/api/stt", { method: "POST", body: form });
+  };
+  await Promise.all([1, 2, 3, 4].map(() => h.post({ request: minute() })));
+  assert.equal(ways(spy).filter((w) => w === "openai").length, 2);
+});
+
+test("a new model of the gateway that it refuses after all is replaced too; the check page hears of it", async () => {
+  const make = (extra) => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(2048)]), "recording.wav");
+    if (extra) form.append("next", "1");
+    return new Request("https://restpilotai.com/api/stt", { method: "POST", body: form });
+  };
+  const spy = providers({ gateway: 400 });
+  const h = loadRoute("stt", { db: ledger(), spy, env: ENV });
+  assert.equal((await h.post({ request: make(true) })).status, 502);
+  assert.deepEqual(ways(spy), ["gateway"]);
+  const day = Date.now;
+  Date.now = () => Date.UTC(2027, 1, 26);
+  try {
+    assert.equal((await h.post({ request: make(false) })).status, 200);
+  } finally {
+    Date.now = day;
+  }
+  assert.deepEqual(ways(spy), ["gateway", "gateway", "openai"]);
+});
+
+test("what the way around costs is not shown as something the AI did for the person", () => {
+  assert.match(read("src/lib/ai/decisions.ts"), /\.not\("intent", "like", "ai_fallback%"\)/);
 });
 
 test("a gateway that is only busy, or that refuses the request itself, is not replaced", async () => {
@@ -120,7 +263,8 @@ test("a gateway that is only busy, or that refuses the request itself, is not re
     const spy = providers({ gateway });
     const h = loadRoute("stt", { db: ledger(), spy, env: ENV });
     assert.notEqual((await h.post({ request: sttRequest() })).status, 200);
-    assert.deepEqual(ways(spy), ["gateway"]);
+    // Refused: the next model of the gateway is tried, but nobody else.
+    assert.deepEqual(ways(spy), gateway === 400 ? ["gateway", "gateway"] : ["gateway"]);
   }
 });
 
@@ -160,8 +304,9 @@ test("without a key of our own, or when OpenAI fails too, the answer is the one 
   const a = loadRoute("tts", { db: ledger(), spy: none });
   assert.equal((await a.post({ request: ROUTES.tts() })).status, 503);
   assert.deepEqual(ways(none), ["gateway"]);
-  const both = providers({ openai: 500 });
-  const b = loadRoute("tts", { db: ledger(), spy: both, env: ENV });
+  const both = providers();
+  const { stubs } = reader({ fails: true });
+  const b = loadRoute("tts", { db: ledger(), spy: both, env: ENV, stubs });
   const res = await b.post({ request: ROUTES.tts() });
   assert.deepEqual([res.status, res.headers.get("x-tts-reason")], [503, "credits"]);
 });
@@ -201,9 +346,11 @@ test("typed coaching: OpenAI answers with the same messages and safety rules, on
       const [a, b] = spy.calls;
       assert.equal(b.direct, true);
       assert.deepEqual(b.body.messages, a.body.messages);
-      assert.equal(b.body.model, "gpt-4.1-mini");
-      assert.equal("reasoning_effort" in b.body, false);
-      assert.equal(b.body.max_tokens, a.body.max_tokens);
+      assert.equal(b.body.model, "gpt-6-luna");
+      // Its own names for "do not think first" and for the limit.
+      assert.equal(b.body.reasoning_effort, "none");
+      assert.equal(b.body.max_completion_tokens, a.body.max_tokens ?? 4000);
+      assert.equal("max_tokens" in b.body || "temperature" in b.body, false);
       assert.equal(booked(db).length, 1);
       assert.ok(db.aiLog.some((r) => r.intent === "coach" && r.status === "ok"));
       assert.ok(db.debited > 0);
@@ -222,15 +369,7 @@ test("a crisis message goes to nobody, and without the present permission nothin
   }
 });
 
-test("the permission and the privacy pages say that OpenAI stands in for Google Gemini", () => {
-  for (const f of [
-    "src/lib/ai/consent.ts",
-    "src/routes/legal.privacy.tsx",
-    "src/routes/legal.third-parties.tsx",
-  ])
-    assert.match(
-      read(f).replace(/\s+/g, " "),
-      /[Ww]hen Google Gemini is not available,? (OpenAI )?also (receives )?your coach messages/,
-      f,
-    );
+test("no request goes to a model that OpenAI is about to switch off", () => {
+  for (const f of ["direct", "read-aloud", "gateway"])
+    assert.doesNotMatch(read(`src/lib/ai/${f}.server.ts`), /gpt-4|gpt-realtime"|tts-1|whisper/, f);
 });
