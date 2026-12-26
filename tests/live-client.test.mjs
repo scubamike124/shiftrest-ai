@@ -1211,27 +1211,47 @@ test("listening is said only when sound comes from the microphone and goes out",
   closedAll(r);
 });
 
-test("nothing but zeros: said soon, the microphone is opened once more, then a plain sentence and typing", async () => {
+test("nothing but zeros: it waits and opens the microphone once more; broken is said only of a muted one", async () => {
   const e = ears();
   const silent = [];
   const make = () => rig({ more: { hears: e.hears, retries: 1, onSilent: (s) => silent.push(s) } });
-  const r = make();
-  void r.client.start("handsfree", {});
-  await r.flush();
-  await connected(r);
-  await r.pass(1600);
-  assert.deepEqual(silent, [true]);
-  await r.pass(1500);
-  assert.deepEqual(
-    r.mics.map((m) => m.live),
-    [false, true],
-  );
-  assert.equal(r.client.status, "connecting");
+  const begin = async (mode, muted) => {
+    const r = make();
+    void r.client.start(mode, {});
+    await r.flush();
+    await connected(r);
+    await r.pass(1600);
+    assert.equal(silent.at(-1), true);
+    await r.pass(1500);
+    assert.deepEqual(
+      r.mics.map((m) => m.live),
+      [false, true],
+    );
+    r.mics[1].muted = muted;
+    assert.equal(r.client.status, "connecting", "never listening");
+    return r;
+  };
+  const r = await begin("handsfree", true);
   await r.pass(5100);
   assert.equal(r.out.ends[0][0], "mic_failed");
   assert.match(r.out.ends[0][1], /No sound is coming from your microphone.*type your message/);
   assert.deepEqual([r.mics.length, r.pcs.length], [2, 1], "once, not for ever");
   closedAll(r);
+
+  // The phone does not call it muted: somebody just says nothing. The usual limits for silence hold.
+  const quiet = await begin("tap", false);
+  await quiet.pass(5100);
+  assert.equal(quiet.out.ends.length, 0);
+  await quiet.pass(2000);
+  assert.deepEqual(quiet.out.ends, [
+    ["no_speech", "I didn't hear anything. Tap the mic and try again."],
+  ]);
+  closedAll(quiet);
+  const free = await begin("handsfree", false);
+  await free.pass(12_000);
+  assert.deepEqual([free.client.status, free.out.ends.length], ["connecting", 0]);
+  await free.server({ t: "end", reason: "idle" }); // the server's limit
+  closedAll(free);
 
   // The second one works.
   e.on.length = 0;
@@ -1312,6 +1332,95 @@ test("the microphone cannot be put on the connection: tried again, then another 
     ["mic_failed"],
   );
   closedAll(t);
+});
+
+test("the page's own sound stands still, as after a phone call: a working microphone is used all the same", async () => {
+  for (const [name, wakes, on] of [
+    ["it wakes up", true, true],
+    ["it does not", false, false],
+  ]) {
+    let running = false;
+    const h = holding();
+    let heard;
+    const hold = (mic, onRecording) => {
+      heard = onRecording;
+      return h.hold(mic, () => {});
+    };
+    const r = rig({
+      more: { hold, listens: () => running, wake: async () => (running = wakes) },
+    });
+    void r.client.start("handsfree", {});
+    await r.flush();
+    await connected(r);
+    if (on) {
+      assert.equal(r.client.status, "connecting", name);
+      heard();
+      await r.flush();
+    }
+    assert.equal(r.client.status, "listening", name);
+    assert.equal(r.pcs[0].sending, r.mics[0], name);
+    assert.equal(r.out.ends.length, 0);
+    r.client.end();
+    closedAll(r);
+  }
+  // It stops while the kept words are being sent: the microphone goes on by itself.
+  let running = true;
+  const h = holding();
+  h.spoken = true;
+  const r = rig({ more: { hold: h.hold, listens: () => running } });
+  await r.open("handsfree");
+  assert.equal(r.pcs[0].sending, "kept words");
+  running = false;
+  await r.pass(200);
+  assert.equal(r.pcs[0].sending, r.mics[0]);
+});
+
+test("the microphone is asked for twice, or not wanted any more when it comes: never two, none is left on", async () => {
+  const again = async () => {
+    const r = rig({ micAfter: 300 });
+    void r.client.start("tap", {});
+    await r.pass(300);
+    await connected(r);
+    await r.server({ t: "text", who: "user", d: "Can I nap?" });
+    await r.reply();
+    assert.equal(r.client.status, "waiting");
+    void r.client.tap();
+    await r.flush();
+    return r;
+  };
+  const live = (r) => r.mics.filter((m) => m.live).length;
+  const twice = await again();
+  void twice.client.tap();
+  await twice.pass(1000);
+  assert.deepEqual([twice.mics.length, live(twice), twice.client.status], [2, 1, "listening"]);
+  twice.client.end();
+  assert.equal(live(twice), 0);
+  for (const [name, meanwhile] of [
+    ["ended", (r) => r.client.end()],
+    ["typed", (r) => assert.equal(r.client.say("And coffee?"), true)],
+    ["the talk is closing", (r) => r.server({ t: "closing", reason: "minutes" })],
+    ["the connection is lost", (r) => r.pcs[0].state("failed")],
+  ]) {
+    const r = await again();
+    await meanwhile(r);
+    await r.pass(1000);
+    assert.deepEqual([r.mics.length, live(r)], [2, 0], name);
+  }
+  // The same at the start, and when the microphone is opened once more.
+  const start = rig({ micAfter: 300, more: { retries: 1, micKnown: () => true } });
+  void start.client.start("tap", {});
+  await start.flush();
+  start.pcs[0].state("failed"); // another connection, the same microphone
+  await start.pass(400);
+  assert.deepEqual([start.pcs.length, start.mics.length, live(start)], [2, 1, 1]);
+  start.client.end();
+  assert.equal(live(start), 0);
+  const zeros = rig({ micAfter: 300, more: { hears: ears().hears } });
+  void zeros.client.start("tap", {});
+  await zeros.pass(3400); // it is being opened once more
+  zeros.client.end();
+  await zeros.pass(1000);
+  assert.deepEqual([zeros.mics.length, live(zeros)], [2, 0]);
 });
 
 test("the microphone is on the screen in every moment, red only when it is on, with its own Cancel", () => {

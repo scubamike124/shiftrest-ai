@@ -46,6 +46,13 @@ export class SpeechLine {
   open() {
     this.flowing = true;
   }
+  /** Forgets everything. */
+  clear() {
+    this.kept = [];
+    this.before = [];
+    this.flowing = this.spoke = false;
+    this.quiet = Infinity;
+  }
   /** Returns what is to be sent for this block; null for silence. */
   next(block: Float32Array): Float32Array | null {
     const level = Math.sqrt(block.reduce((n, v) => n + v * v, 0) / block.length);
@@ -139,6 +146,7 @@ export function holdSpeech(
       release() {
         node.onaudioprocess = null;
         onEmpty = null;
+        line.clear();
         source.disconnect();
         node.disconnect();
         mute.disconnect();

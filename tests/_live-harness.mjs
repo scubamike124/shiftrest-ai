@@ -80,6 +80,8 @@ export function fakeDb({
   hits = () => 1,
   /** The account remembers: what is stored of it is read, and marked as used. */
   memories = null,
+  /** Holds every answer back until the test lets it go; instead of `slow`. */
+  gate = null,
   /** Do new rows arrive? */
   inserts = () => true,
 } = {}) {
@@ -87,8 +89,9 @@ export function fakeDb({
   /** Everything that is not only read, in this order. */
   const writes = [];
   const READS = ["has_role", "app_access", "has_active_subscription"];
-  const wait = () => (slow ? new Promise((r) => setTimeout(r, slow)) : null);
+  const wait = () => gate?.() ?? (slow ? new Promise((r) => setTimeout(r, slow)) : null);
   return {
+    gate,
     inserted,
     writes,
     rows,
@@ -178,6 +181,8 @@ export async function startCall({
   signal,
   /** How long the voice service takes. */
   engineMs = 0,
+  /** Or until this has happened. */
+  until = null,
   /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
   server = {},
   report,
@@ -224,6 +229,8 @@ export async function startCall({
         connectRealtime: async (o) => {
           engine.push(o);
           provider.asked = true;
+          if (admin.gate) await admin.gate();
+          await until;
           if (engineMs) await new Promise((r) => setTimeout(r, engineMs));
           if (refuse) throw refuse;
           let stop;

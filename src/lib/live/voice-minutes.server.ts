@@ -12,6 +12,7 @@ import {
   GPT_LIVE_USD_PER_MINUTE,
   LIVE_LIMITS,
   TRANSCRIPTION_USD_PER_MINUTE,
+  UNHEARD_USD,
   UNSEEN_ANSWER_USD,
   VOICE_MINUTES,
   type LiveEngine,
@@ -152,8 +153,8 @@ async function endRow(
   const n = note(r);
   const engine: LiveEngine = n.engine === "gateway" ? "gateway" : "direct";
   const end = Math.min(Date.now(), (n.seen ?? n.began ?? 0) + SEEN_MS);
-  // Never accepted by the provider: nobody has talked. Of an old call the time is given back, but its
-  // cost stays counted, because it may have been a real talk.
+  // Not known at the provider: nobody has talked, and no time is counted. A small sum is, because the provider
+  // may have made the call in the moment before its name was saved. Of an old call the cost stays counted.
   const seconds = n.began ? Math.min(r.latency_ms, Math.max(0, end - n.began)) / 1000 : 0;
   const usd =
     engine === "gateway"
@@ -162,7 +163,7 @@ async function endRow(
         ? (n.used ?? 0) +
           (idle ? 0 : UNSEEN_ANSWER_USD) +
           (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60
-        : 0;
+        : UNHEARD_USD;
   const counted = n.v ? Math.max(n.used ?? 0, Math.min(n.usd ?? 0, usd)) : (n.usd ?? 0);
   const mine = await change(admin, r.id, {
     latency_ms: Math.round(seconds * 1000),
@@ -312,12 +313,13 @@ export async function openVoiceCall(
     closed = over;
     return inTurn(async () => {
       if (over) {
-        const done = await change(admin, id, {
-          latency_ms: Math.round(total * 1000),
-          status: "ok",
-          error: JSON.stringify({ engine, usd: Number(usd.toFixed(6)), ...facts }),
-        });
-        return done ? "saved" : "ended";
+        const error = JSON.stringify({ engine, usd: Number(usd.toFixed(6)), ...facts });
+        const row = { latency_ms: Math.round(total * 1000), status: "ok", error };
+        if (await change(admin, id, row)) return "saved";
+        // Closed from outside before the provider's name of it was known: what was counted then was a guess.
+        if (!now.pid && usd > UNHEARD_USD)
+          await admin.from("ai_log").update({ error }).eq("id", id);
+        return "ended";
       }
       const before = { seconds, usd: now.usd };
       seconds = total;

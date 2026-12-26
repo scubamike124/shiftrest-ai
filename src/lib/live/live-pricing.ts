@@ -42,6 +42,8 @@ export const LIVE_LIMITS = {
 
 export const GPT_LIVE_USD_PER_MINUTE = 0.05;
 
+/** Counted for a call that was made and in which nobody could be heard; more than it can have cost. */
+export const UNHEARD_USD = 0.03;
 /** More than one answer costs that was begun and cut off before anything of it was reported. */
 export const UNSEEN_ANSWER_USD = 0.05;
 

@@ -26,6 +26,7 @@ import {
   LIVE_LIMITS,
   realtimeUsd,
   TRANSCRIPTION_USD_PER_MINUTE,
+  UNHEARD_USD,
   UNSEEN_ANSWER_USD,
   type LiveEngine,
   type RealtimeUsage,
@@ -259,7 +260,7 @@ export async function startLiveCall(
     limitP,
   ]);
   const opened = callR?.value;
-  /** `usd` is 0 only when the voice service has refused with an answer: then nothing ran. */
+  /** `usd` is 0 only when the voice service has certainly made no call. */
   const release = async (usd: number, facts: Record<string, unknown>) => {
     if (typeof opened === "object")
       await opened
@@ -286,7 +287,7 @@ export async function startLiveCall(
   if (request.signal?.aborted) gone();
   const startedAt = Date.now();
   const connecting = giveUp.signal.aborted
-    ? Promise.reject<LiveControl>(Object.assign(new Error(), { code: "cancelled" }))
+    ? Promise.reject<LiveControl>(Object.assign(new Error(), { code: "cancelled", ran: "no" }))
     : connectEngine(opts.engine, {
         apiKey,
         sdp,
@@ -318,10 +319,8 @@ export async function startLiveCall(
     giveUp.abort();
     background(connecting.then((c) => c.close()).catch(() => undefined)); // accepted after all: ended
     const err = startError(e);
-    const nothingRan =
-      err.code === "cancelled" ||
-      (err.status !== null && err.status >= 400 && !/^control_/.test(err.code));
-    await release(nothingRan ? 0 : bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0), {
+    // Counted as nothing only when the service has certainly made no call.
+    await release({ no: 0, ended: UNHEARD_USD, unknown: firstUsd }[err.ran], {
       refused: err.code,
       status: err.status,
     });
@@ -338,8 +337,16 @@ export async function startLiveCall(
   // First of all the row has to know the call at the provider, so that it can be ended without this server.
   const known = await voiceCall.began(control.created.session.id).catch(() => null);
   if (!known) {
-    background(control.close().catch(() => undefined));
-    await release(direct ? 0 : bookedUsd("gateway", 0, 0), { refused: "replaced" });
+    // The page has no answer, so nobody was heard; it is counted all the same, and at the most when it is
+    // not certain that the call is over.
+    const over = control.close().catch(() => false);
+    background(
+      over.then((sure) =>
+        release(!direct ? bookedUsd("gateway", 0, 0) : sure ? UNHEARD_USD : firstUsd, {
+          refused: "replaced",
+        }),
+      ),
+    );
     return known === null
       ? json(503, NOT_NOW)
       : json(409, { error: SAY.replaced, code: "live_voice_replaced" });
@@ -364,7 +371,7 @@ export async function startLiveCall(
     if (!direct) return bookedUsd("gateway", accepted, 0);
     const spoken = (seconds * TRANSCRIPTION_USD_PER_MINUTE) / 60;
     if (answering || unreported) return booked;
-    if (!states.length) return heardUser ? booked : 0.03; // nobody said anything
+    if (!states.length) return heardUser ? booked : UNHEARD_USD; // nobody said anything
     return (asked ? Math.min(booked, reported() + UNSEEN_ANSWER_USD) : reported()) + spoken;
   };
   const call = runLiveCall({

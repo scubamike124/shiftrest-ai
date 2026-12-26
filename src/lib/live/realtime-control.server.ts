@@ -20,6 +20,13 @@ export class RealtimeStartError extends Error {
     readonly code: string,
     readonly httpStatus: number | null,
     readonly remoteMessage?: string,
+    /**
+     * Has the service made a call? "no": it has refused, or was never asked. "ended": it had, and has
+     * confirmed that it is hung up. "unknown": it may have made one that nobody can name.
+     */
+    readonly ran: "no" | "ended" | "unknown" = httpStatus !== null && httpStatus >= 400
+      ? "no"
+      : "unknown",
   ) {
     super(code);
     this.name = "RealtimeStartError";
@@ -116,9 +123,9 @@ export function translate(e: Event, heard: Set<string>): Record<string, unknown>
 const HANGUP_WAITS_MS = [0, 300, 1500];
 /**
  * Ends a call by its id; any server can, not only the one that has started it. Tried again a few times when
- * the service cannot be reached; a call it does not know (any more) is over.
+ * the service cannot be reached; a call it does not know (any more) is over. True when that is certain.
  */
-export async function hangUpRealtime(apiKey: string, callId: string): Promise<void> {
+export async function hangUpRealtime(apiKey: string, callId: string): Promise<boolean> {
   for (const wait of HANGUP_WAITS_MS) {
     if (wait) await new Promise((r) => setTimeout(r, wait));
     try {
@@ -127,16 +134,27 @@ export async function hangUpRealtime(apiKey: string, callId: string): Promise<vo
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(8000),
       });
-      if (ok || status === 404 || status === 410) return;
+      if (ok || status === 404 || status === 410) return true;
       console.error("[live] hangup refused", status);
     } catch {
       console.error("[live] hangup failed");
     }
   }
+  return false;
 }
 
 /** After a cancel the service gets this long to name a call it has just made, so that it can be hung up. */
 const LAST_WORD_MS = 3000;
+
+function refusedStart(status: number, text: string) {
+  let err: { code?: string; type?: string; message?: string } = {};
+  try {
+    err = (JSON.parse(text) as { error?: typeof err }).error ?? {};
+  } catch {
+    /* not JSON */
+  }
+  return new RealtimeStartError(err.code ?? err.type ?? "start_refused", status, err.message);
+}
 
 export async function connectRealtime(opts: {
   apiKey: string;
@@ -186,128 +204,132 @@ export async function connectRealtime(opts: {
   const stop = new AbortController();
   opts.signal?.addEventListener("abort", () => setTimeout(() => stop.abort(), LAST_WORD_MS));
   const create = async (s: object) => {
-    if (cancelled()) throw new RealtimeStartError("cancelled", null);
-    const tooLong = setTimeout(() => stop.abort(), 15_000);
+    if (cancelled()) throw new RealtimeStartError("cancelled", null, undefined, "no");
     const form = new FormData();
     form.set("sdp", opts.sdp);
     form.set("session", JSON.stringify(s));
     try {
-      const r = await fetch(`${API}/calls`, {
+      return await fetch(`${API}/calls`, {
         method: "POST",
         headers,
         body: form,
         signal: stop.signal,
       });
-      return { res: r, text: await r.text() };
     } catch {
       throw new RealtimeStartError(cancelled() ? "cancelled" : "network_error", null);
-    } finally {
-      clearTimeout(tooLong);
     }
   };
-  let { res, text } = await create(session);
-  // The hint to think little is optional: a model that does not know it must not refuse the call.
-  if (res.status === 400 && /reasoning/i.test(text))
-    ({ res, text } = await create({ ...session, reasoning: undefined }));
-  if (!res.ok) {
-    let err: { code?: string; type?: string; message?: string } = {};
-    try {
-      err = (JSON.parse(text) as { error?: typeof err }).error ?? {};
-    } catch {
-      /* not JSON */
-    }
-    throw new RealtimeStartError(err.code ?? err.type ?? "start_refused", res.status, err.message);
-  }
-  const callId = res.headers.get("location")?.split("/").pop() ?? "";
-  if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
-  /** Once, whoever asks for it and however the events have ended. */
-  let ended: Promise<void> | null = null;
-  const hangup = () => (ended ??= hangUpRealtime(opts.apiKey, callId));
-  if (cancelled()) {
-    await hangup();
-    throw new RealtimeStartError("cancelled", null);
+  // For the answer and its body together.
+  const tooLong = setTimeout(() => stop.abort(), 15_000);
+  try {
+    return await take();
+  } finally {
+    clearTimeout(tooLong);
   }
 
-  let socket: Socket | null = null;
-  const queue: Record<string, unknown>[] = [];
-  const heard = new Set<string>();
-  /** No more events come. That does not mean that the call is over: `hangup` ends it. */
-  let over = false;
-  let wake: () => void = () => {};
-  const push = (events: Record<string, unknown>[]) => {
-    queue.push(...events);
-    wake();
-  };
-  const finish = () => {
-    over = true;
-    wake();
-  };
-  const shut = () => {
-    try {
-      socket?.close();
-    } catch {
-      /* closed already */
+  async function take(): Promise<LiveControl> {
+    let res = await create(session);
+    // The hint to think little is optional: a model that does not know it must not refuse the call.
+    if (res.status === 400) {
+      const text = await res.text().catch(() => "");
+      if (!/reasoning/i.test(text)) throw refusedStart(400, text);
+      res = await create({ ...session, reasoning: undefined });
     }
-  };
-  // The page gets the answer at once and connects its sound while the control connection is being opened.
-  // It sends no word before `session.started`, which is said only when this server has the call in hand.
-  void openSocket(`${API}?call_id=${callId}`, headers)
-    .then((s) => {
-      socket = s;
-      if (ended) return shut();
-      s.listen("message", (data) => {
-        try {
-          push(translate(JSON.parse(String(data)) as Event, heard));
-        } catch {
-          /* not an event */
-        }
-      });
-      // A call this server does not control any more must not go on.
-      const lost = () => {
-        finish();
-        void hangup();
-      };
-      s.listen("close", lost);
-      s.listen("error", lost);
-      for (const m of opts.input)
-        s.send(
-          JSON.stringify({
-            type: "conversation.item.create",
-            item: {
-              type: "message",
-              role: m.role,
-              content: [
-                { type: m.role === "user" ? "input_text" : "output_text", text: m.content },
-              ],
-            },
-          }),
-        );
-      // Attached after the call exists, so `session.created` may have been sent before.
-      push([{ type: "session.started" }]);
-    })
-    .catch(async (e: RealtimeStartError) => {
-      console.error("[live] no control of the call", e.code, e.httpStatus);
-      await hangup(); // a call this server cannot control must not go on
-      shut();
-      finish();
-    });
+    if (!res.ok) throw refusedStart(res.status, await res.text().catch(() => ""));
+    // The name of the call first: whatever happens from here on, it can be hung up.
+    const callId = res.headers.get("location")?.split("/").pop() ?? "";
+    if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
+    /** Once, whoever asks for it and however the events have ended. */
+    let ended: Promise<boolean> | null = null;
+    const hangup = () => (ended ??= hangUpRealtime(opts.apiKey, callId));
+    const text = await res.text().catch(() => null);
+    if (!text || cancelled()) {
+      const code = cancelled() ? "cancelled" : "answer_lost";
+      throw new RealtimeStartError(code, null, undefined, (await hangup()) ? "ended" : "unknown");
+    }
 
-  return {
-    created: { session: { id: callId }, transport: { sdp: text } },
-    // Nothing of the gateway's own commands exists here (heartbeats, delegation).
-    async send() {},
-    async close() {
-      await hangup();
-      shut();
-      finish();
-    },
-    async *[Symbol.asyncIterator]() {
-      for (;;) {
-        const e = queue.shift();
-        if (e) yield e;
-        else if (over) return;
-        else await new Promise<void>((r) => (wake = r));
+    let socket: Socket | null = null;
+    const queue: Record<string, unknown>[] = [];
+    const heard = new Set<string>();
+    /** No more events come. That does not mean that the call is over: `hangup` ends it. */
+    let over = false;
+    let wake: () => void = () => {};
+    const push = (events: Record<string, unknown>[]) => {
+      queue.push(...events);
+      wake();
+    };
+    const finish = () => {
+      over = true;
+      wake();
+    };
+    const shut = () => {
+      try {
+        socket?.close();
+      } catch {
+        /* closed already */
       }
-    },
-  };
+    };
+    // The page gets the answer at once and connects its sound while the control connection is being opened.
+    // It sends no word before `session.started`, which is said only when this server has the call in hand.
+    void openSocket(`${API}?call_id=${callId}`, headers)
+      .then((s) => {
+        socket = s;
+        if (ended) return shut();
+        s.listen("message", (data) => {
+          try {
+            push(translate(JSON.parse(String(data)) as Event, heard));
+          } catch {
+            /* not an event */
+          }
+        });
+        // A call this server does not control any more must not go on.
+        const lost = () => {
+          finish();
+          void hangup();
+        };
+        s.listen("close", lost);
+        s.listen("error", lost);
+        for (const m of opts.input)
+          s.send(
+            JSON.stringify({
+              type: "conversation.item.create",
+              item: {
+                type: "message",
+                role: m.role,
+                content: [
+                  { type: m.role === "user" ? "input_text" : "output_text", text: m.content },
+                ],
+              },
+            }),
+          );
+        // Attached after the call exists, so `session.created` may have been sent before.
+        push([{ type: "session.started" }]);
+      })
+      .catch(async (e: RealtimeStartError) => {
+        console.error("[live] no control of the call", e.code, e.httpStatus);
+        await hangup(); // a call this server cannot control must not go on
+        shut();
+        finish();
+      });
+
+    return {
+      created: { session: { id: callId }, transport: { sdp: text } },
+      // Nothing of the gateway's own commands exists here (heartbeats, delegation).
+      async send() {},
+      async close() {
+        const sure = await hangup();
+        shut();
+        finish();
+        return sure;
+      },
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          const e = queue.shift();
+          if (e) yield e;
+          else if (over) return;
+          else await new Promise<void>((r) => (wake = r));
+        }
+      },
+    };
+  }
 }
