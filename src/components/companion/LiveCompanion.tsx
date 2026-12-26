@@ -182,6 +182,15 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
+/** While the talk is being connected. "Listening" only when what is said is really kept. */
+function connectingLine(recording: boolean, slow: boolean) {
+  if (recording)
+    return slow
+      ? "This is taking longer. Keep talking, I'll answer as soon as I'm connected."
+      : "Listening, go ahead";
+  return slow ? "This is taking longer than usual…" : "Getting ready…";
+}
+
 /**
  * The Companion with a live voice conversation (lib/live). Who sees it: live-access.server.ts; everyone
  * else has the page in routes/companion.tsx. `onUsualVoice`: no live talk is possible any more (minutes
@@ -310,7 +319,9 @@ export function LiveCompanion({
     },
     quiet: () => !repliesAudibleNow(),
   });
-  const micOn = live.status === "listening";
+  const connecting = live.status === "connecting";
+  // What is said now is heard, or kept until the talk is connected. Never on before that.
+  const micOn = live.status === "listening" || (connecting && live.recording);
   const [paused, setPaused] = useState<string | null>(null);
   const access = useMyAccess();
   /** The same, for the page that takes over in this very moment. */
@@ -1789,18 +1800,18 @@ export function LiveCompanion({
           >
             {live.active ? (
               <>
-                {live.status === "connecting" ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : micOn ? (
+                {micOn ? (
                   <span className="relative flex h-2 w-2">
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400/70" />
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
                   </span>
+                ) : connecting ? (
+                  <Mic className="h-3 w-3" />
                 ) : (
                   <Volume2 className="h-3 w-3 text-primary" />
                 )}
-                {live.status === "connecting"
-                  ? "Connecting…"
+                {connecting
+                  ? connectingLine(live.recording, live.slow)
                   : live.status === "listening"
                     ? "Listening…"
                     : live.status === "thinking"
@@ -1808,6 +1819,15 @@ export function LiveCompanion({
                       : live.status === "speaking"
                         ? "Speaking…"
                         : "Tap the mic to go on"}
+                {connecting && (
+                  <button
+                    type="button"
+                    onClick={() => live.end()}
+                    className="rounded-full border border-border px-3 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                  >
+                    Cancel
+                  </button>
+                )}
               </>
             ) : paused ? (
               paused
@@ -1837,34 +1857,39 @@ export function LiveCompanion({
         )}
 
         {/* Composer */}
-        <form data-companion-composer onSubmit={handleSend} className="mt-1.5 flex items-end gap-2">
+        <form
+          data-companion-composer
+          onSubmit={handleSend}
+          className="mt-1.5 flex items-center gap-2"
+        >
           {localPrefs.voiceInputEnabled && (
             <Button
               type="button"
               variant={micOn ? "default" : "outline"}
               size="icon"
               className={cn(
-                "h-11 w-11 shrink-0 transition",
+                "h-14 w-14 shrink-0 rounded-full transition",
                 micOn &&
                   "bg-rose-500 text-white shadow-[0_0_0_4px_rgba(244,63,94,0.18)] hover:bg-rose-500",
               )}
               aria-label={
                 !live.active
                   ? "Start voice conversation"
-                  : live.mode === "handsfree" || live.status === "connecting"
-                    ? "End voice conversation"
-                    : micOn
-                      ? "Finish speaking"
-                      : "Talk again"
+                  : connecting
+                    ? micOn
+                      ? "Listening"
+                      : "Getting ready"
+                    : live.mode === "handsfree"
+                      ? "End voice conversation"
+                      : micOn
+                        ? "Finish speaking"
+                        : "Talk again"
               }
               aria-pressed={live.active}
               onClick={() => void handleMicTap()}
             >
-              {live.status === "connecting" ? (
-                <Loader2 className="h-5 w-5 animate-spin" />
-              ) : (
-                <Mic className="h-5 w-5" />
-              )}
+              {/* Always the microphone, whatever is going on. */}
+              <Mic className="!h-7 !w-7" />
             </Button>
           )}
           <Input
@@ -1907,7 +1932,7 @@ export function LiveCompanion({
         </Link>
       </p>
       {/* The answer of a live call. An <audio> element, so the silent switch does not mute it. */}
-      <audio ref={live.audioRef} playsInline className="hidden" />
+      <audio ref={live.audioElement} playsInline className="hidden" />
 
       <BreathingOverlay open={breathingOpen} onClose={() => setBreathingOpen(false)} />
     </main>

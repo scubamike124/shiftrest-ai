@@ -32,7 +32,8 @@ export const USUAL_VOICE_AFTER: ReadonlySet<LiveEnd> = new Set([
 ]);
 const USUAL = "Tap the mic and we go on with the usual voice.";
 
-export const VOICE_LINES: Partial<Record<LiveEnd, string>> = {
+export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> = {
+  connect_unheard: `I couldn't connect, so I didn't hear you. ${USUAL}`,
   no_speech: "I didn't hear anything. Tap the mic and try again.",
   minutes: `Your live voice minutes are used up. ${USUAL}`,
   budget: `The $1.00 for voice tests is used up. ${USUAL}`,
