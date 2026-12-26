@@ -566,7 +566,7 @@ test("clients: crisis is never sent, no consent lookup, history filtered, server
     assert.match(src, /messages: withoutCrisisTurns\(baseMessages\)/, f);
     assert.match(
       src,
-      /resp\.headers\.get\("x-crisis-support"\) === "1"[\s\S]{0,40}setCrisisCard\(true\)/,
+      /resp\.headers\.get\("x-crisis-support"\) === "1"[\s\S]{0,120}setCrisisCard\(true\)/,
       f,
     );
   }

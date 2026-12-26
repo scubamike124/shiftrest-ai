@@ -211,6 +211,7 @@ export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env 
   const base = {
     "@tanstack/react-router": { createFileRoute: () => (cfg) => cfg },
     "@supabase/supabase-js": { createClient: () => db },
+    "@/integrations/supabase/client.server": { supabaseAdmin: db },
     "@/lib/api/auth.server": { requireUser: async () => ({ userId: USER }) },
     "@/lib/ops/alert.server": { notifyOwnerAsync: (a) => alerts.push(a) },
     "@/lib/ai/recommendations.server": {
@@ -254,6 +255,7 @@ export function loadRoute(file, { db, spy, stubs = {}, realContext = false, env 
     ReadableStream,
     TransformStream,
     AbortController,
+    AbortSignal,
     Intl,
     setTimeout,
     clearTimeout,

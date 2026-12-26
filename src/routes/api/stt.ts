@@ -78,11 +78,30 @@ export const Route = createFileRoute("/api/stt")({
           const prepared = Date.now();
           let upstream: Response;
           try {
-            upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${apiKey}` },
-              body: upstreamForm,
-            });
+            // OpenAI directly when the gateway is down (direct.server.ts).
+            const { gatewayOrDirect, DIRECT_USD } = await import("@/lib/ai/direct.server");
+            const form = new FormData();
+            for (const [k, v] of upstreamForm)
+              form.append(k, k === "model" ? "gpt-4o-mini-transcribe" : v);
+            const answer = await gatewayOrDirect(
+              (signal) =>
+                fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${apiKey}` },
+                  body: upstreamForm,
+                  signal,
+                }),
+              {
+                userId: authed.userId,
+                service: "stt",
+                model: "gpt-4o-mini-transcribe",
+                usd: DIRECT_USD.transcription(file.size),
+                path: "/audio/transcriptions",
+                body: form,
+                gatewayMs: 12_000,
+              },
+            );
+            upstream = answer.res;
           } catch (e) {
             // The provider could not be reached: a retryable 503 with a provider
             // code instead of an unhandled error. Nothing is debited.

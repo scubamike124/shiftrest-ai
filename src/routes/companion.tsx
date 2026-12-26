@@ -269,7 +269,10 @@ function Companion() {
         else localStorage.removeItem(LIVE_BEFORE);
         if (!touched) setLive(on);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        localStorage.removeItem(LIVE_BEFORE); // not known: the page everybody has
+        if (!touched) setLive(false);
+      });
     return () => window.removeEventListener("pointerdown", touch);
   }, [user]);
   if (usual || !live) return <CompanionPage key={usual ? "on" : "new"} from={usual} />;

@@ -71,6 +71,7 @@ export async function extractAndStoreMemories(opts: {
   let parsed: { memories?: Extracted[] };
   try {
     result = await chatJSON({
+      userId: opts.userId,
       model: FAST_MODEL,
       jsonMode: true,
       temperature: 0.1,

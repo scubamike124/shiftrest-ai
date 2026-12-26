@@ -4,6 +4,7 @@
  * happen in exactly one place (Bundle 1 — Smart AI Foundation).
  */
 
+import { DIRECT_CHAT_MODEL, DIRECT_USD, gatewayOrDirect } from "./direct.server";
 import { PROVIDER_BUSY_MESSAGE, PROVIDER_UNAVAILABLE_MESSAGE } from "./refusal";
 
 const GATEWAY_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
@@ -57,18 +58,35 @@ export function mapUpstreamError(status: number): string {
  * One call to the gateway. A network failure or a non-2xx answer becomes an
  * AIError flagged `upstream`, carrying the provider's status for alerts only.
  */
-async function gatewayFetch(body: Record<string, unknown>): Promise<Response> {
+async function gatewayFetch(body: Record<string, unknown>, userId?: string): Promise<Response> {
   const key = apiKey();
   let res: Response;
   try {
-    res = await fetch(GATEWAY_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+    const ask = (signal?: AbortSignal) =>
+      fetch(GATEWAY_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    if (userId) {
+      // The same messages, so also the same safety rules, go to OpenAI when the gateway is down.
+      const { reasoning_effort: _hint, ...same } = body;
+      const answer = await gatewayOrDirect(ask, {
+        userId,
+        service: "ai",
+        model: DIRECT_CHAT_MODEL,
+        usd: DIRECT_USD.chat(JSON.stringify(body.messages).length, !!body.max_tokens),
+        path: "/chat/completions",
+        body: JSON.stringify({ ...same, model: DIRECT_CHAT_MODEL }),
+        // A stream begins at once; a whole answer may take its time.
+        gatewayMs: body.stream ? 12_000 : 45_000,
+      });
+      res = answer.res;
+    } else res = await ask();
   } catch (e) {
     console.error("[ai-gateway] network error", e instanceof Error ? e.message : String(e));
     throw new AIError(503, PROVIDER_UNAVAILABLE_MESSAGE, { upstream: true });
@@ -86,6 +104,8 @@ export async function chatJSON(opts: {
   messages: ChatMsg[];
   temperature?: number;
   jsonMode?: boolean;
+  /** Who asks. Without it there is no way around a gateway that is down. */
+  userId?: string;
 }): Promise<{ text: string; promptTokens: number; completionTokens: number }> {
   const body: Record<string, unknown> = {
     model: opts.model ?? DEFAULT_CHAT_MODEL,
@@ -94,7 +114,7 @@ export async function chatJSON(opts: {
   if (opts.temperature !== undefined) body.temperature = opts.temperature;
   if (opts.jsonMode) body.response_format = { type: "json_object" };
 
-  const res = await gatewayFetch(body);
+  const res = await gatewayFetch(body, opts.userId);
 
   const data = (await res.json()) as {
     choices?: { message?: { content?: string } }[];
@@ -135,6 +155,7 @@ export async function chatStream(opts: {
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: "low";
+  userId?: string;
 }): Promise<Response> {
   const body: Record<string, unknown> = {
     model: opts.model ?? DEFAULT_CHAT_MODEL,
@@ -148,11 +169,14 @@ export async function chatStream(opts: {
   try {
     // OpenAI-compatible: ask for a final usage frame so the turn is logged
     // with the provider's numbers. Streams only; chatJSON already returns usage.
-    return await gatewayFetch({
-      ...body,
-      stream_options: { include_usage: true },
-      ...(withReasoning ? { reasoning_effort: opts.reasoningEffort } : {}),
-    });
+    return await gatewayFetch(
+      {
+        ...body,
+        stream_options: { include_usage: true },
+        ...(withReasoning ? { reasoning_effort: opts.reasoningEffort } : {}),
+      },
+      opts.userId,
+    );
   } catch (e) {
     // A gateway that rejects stream_options (or reasoning_effort) must not break
     // every reply. Only a 400/422 answer (no stream body was returned, so nothing
@@ -163,7 +187,7 @@ export async function chatStream(opts: {
       console.warn(
         `[ai-gateway] ${e.status} on optional stream fields; retrying once without them`,
       );
-      const res = await gatewayFetch(body);
+      const res = await gatewayFetch(body, opts.userId);
       // Remember it only when the gateway's own error names the field: a 400 about
       // stream_options (or anything else) says nothing about reasoning_effort.
       if (withReasoning && /reasoning/i.test(e.detail)) {

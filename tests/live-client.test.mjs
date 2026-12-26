@@ -111,7 +111,9 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0 } = {}) {
             pc.commands.push(c.type);
             if (c.item) pc.typed = c.item;
           },
-          addEventListener: (_n, f) => (pc.says = (type) => f({ data: JSON.stringify({ type }) })),
+          addEventListener: (_n, f) =>
+            (pc.says = (type, code) =>
+              f({ data: JSON.stringify({ type, ...(code && { error: { code } }) }) })),
           close() {},
         }),
         createOffer: async () => ({ sdp: "v=0 offer" }),
@@ -507,8 +509,8 @@ test("typing during an answer: it stops, its rest is not shown as the next one, 
   r.client.say("Just the length, please.");
   assert.deepEqual(pc.commands, [
     "conversation.item.create",
-    "response.cancel",
     "output_audio_buffer.clear",
+    "response.cancel",
   ]);
   await r.server({ t: "text", who: "assistant", d: "they began long ago" });
   r.loud(false);
@@ -521,6 +523,61 @@ test("typing during an answer: it stops, its rest is not shown as the next one, 
   assert.doesNotMatch(shown, /long ago/);
   assert.match(shown, /Twenty minutes/);
   assert.equal(r.client.status, "waiting");
+});
+
+test("typing while an answer that is made already is still being spoken: its sound stops first", async () => {
+  const r = rig();
+  await r.open("tap");
+  const [pc] = r.pcs;
+  await r.server({ t: "text", who: "user", d: "Tell me all about naps." });
+  pc.says("response.created");
+  await r.server({ t: "text", who: "assistant", d: "Naps are a long story." });
+  r.loud(true);
+  pc.says("response.done");
+  await r.pass(1000);
+  r.client.say("Just the length, please.");
+  assert.deepEqual(pc.commands, [
+    "conversation.item.create",
+    "output_audio_buffer.clear",
+    "response.create",
+  ]);
+});
+
+test("typing in the moment in which the service answers something spoken: asked again after that answer", async () => {
+  const r = rig();
+  await r.open("handsfree");
+  const [pc] = r.pcs;
+  r.client.say("And coffee?");
+  pc.says("response.created"); // for the spoken words
+  pc.says("error", "conversation_already_has_active_response");
+  pc.says("response.done");
+  assert.deepEqual(
+    pc.commands.filter((c) => c === "response.create"),
+    ["response.create", "response.create"],
+  );
+  pc.says("response.created");
+  await r.reply("Not after noon.");
+  await r.pass(6000);
+  assert.deepEqual(r.out.unanswered, []);
+});
+
+test("the cancel comes too late, the answer was finished: the typed message is still answered once, and shown", async () => {
+  const r = rig();
+  await r.open("tap");
+  const [pc] = r.pcs;
+  await r.server({ t: "text", who: "user", d: "Tell me all about naps." });
+  pc.says("response.created");
+  await r.server({ t: "text", who: "assistant", d: "Naps are a long story." });
+  r.client.say("Just the length, please.");
+  pc.says("response.done");
+  pc.says("error", "response_cancel_not_active");
+  pc.says("response.created");
+  await r.reply("Twenty minutes.");
+  pc.says("response.done");
+  await r.pass(6000);
+  assert.equal(pc.commands.filter((c) => c === "response.create").length, 1);
+  assert.match(JSON.stringify(r.out.text), /Twenty minutes/);
+  assert.deepEqual(r.out.unanswered, []);
 });
 
 test("typing while it connects, or a service that does not take it: the page answers as text, nothing hangs", async () => {
@@ -808,7 +865,7 @@ test("the live voice is on for everyone, and page and server ask the same rule",
   assert.equal((await access(false).mayUseLiveVoice({})).allowed, true);
   assert.match(
     read("src/lib/ai/consent.ts"),
-    /In a live voice conversation also your latest messages/,
+    /In a live voice conversation, and when Google Gemini is not available, also your messages/,
   );
   assert.equal((await access(true).mayUseLiveVoice({})).allowed, true);
   assert.match(

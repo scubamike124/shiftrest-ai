@@ -271,8 +271,11 @@ export const Route = createFileRoute("/legal/privacy")({
           preferred name and your voice settings. In a live voice conversation
           your voice goes from your device directly to OpenAI, and OpenAI also
           receives your latest messages and the context named above for Google
-          Gemini. RestPilot does not keep a recording. Used for speech-to-text,
-          spoken replies and briefings, and live voice conversations.
+          Gemini. RestPilot does not keep a recording. When Google Gemini is
+          not available, OpenAI receives your coach messages and that context
+          and writes the reply instead. Used for speech-to-text, spoken replies
+          and briefings, live voice conversations, and as a stand-in for Google
+          Gemini.
         </li>
         <li>
           <strong>ElevenLabs:</strong> the text of companion replies being read

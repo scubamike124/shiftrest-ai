@@ -378,6 +378,7 @@ export async function startLiveCall(
       const began = Date.now();
       try {
         const r = await chatJSON({
+          userId,
           messages: [{ role: "system", content: prompt.system }, ...turns.slice(-20)],
         });
         await logAIRequest(
