@@ -478,7 +478,11 @@ prov.state.refuse = {};
       await ask();
       await quiet();
       await type("Hello?");
+      const box = p.getByPlaceholder("Type a message");
+      await box.fill("And one more th");
       await shows("Written answer.", ++written);
+      if ((await box.inputValue()) !== "And one more th") throw new Error("the draft is gone");
+      await box.fill("");
       prov.state.opts = opts;
     },
   );
