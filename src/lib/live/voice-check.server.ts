@@ -284,6 +284,8 @@ export async function startCheckCall(
   });
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 /** Keeps numbers, yes/no and short codes; anything that could hold speech is refused. */
 export function numbersOnly(v: unknown, depth = 0): boolean {
   if (v === null || typeof v === "boolean") return true;
@@ -312,7 +314,11 @@ export async function saveCheckResult(
   }
   if (text.length > 6000 || !data || typeof data !== "object" || !numbersOnly(data))
     return json(400, { code: "bad_request" });
+  // A report the page could not see arrive comes again, with the same id: it is kept once.
+  const { row, ...numbers } = data as { row?: unknown };
+  const id = typeof row === "string" && UUID.test(row) ? row : crypto.randomUUID();
   const { error } = await admin.from("ai_log").insert({
+    id,
     user_id: userId,
     intent: RESULT_INTENT,
     model: "voice-check",
@@ -320,7 +326,9 @@ export async function saveCheckResult(
     completion_tokens: 0,
     latency_ms: 0,
     status: "ok",
-    error: JSON.stringify(data),
+    error: JSON.stringify(numbers),
   } as never);
-  return error ? json(503, { code: "not_saved" }) : json(200, { ok: true });
+  return error && error.code !== "23505"
+    ? json(503, { code: "not_saved" })
+    : json(200, { ok: true });
 }

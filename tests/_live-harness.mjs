@@ -83,6 +83,7 @@ export function fakeDb({
     inserted,
     rows,
     async rpc(name) {
+      await wait();
       if (name === "rate_limit_hit") return { data: 1, error: null };
       return { data: false, error: null };
     },
@@ -104,10 +105,13 @@ export function fakeDb({
               };
             if (k === "update") return (r) => ((change = r), q);
             if (k === "maybeSingle" || k === "single")
-              return async () => ({
-                data: table === "user_prefs" ? { consent_json: consent } : null,
-                error: null,
-              });
+              return async () => {
+                await wait();
+                return {
+                  data: table === "user_prefs" ? { consent_json: consent } : null,
+                  error: null,
+                };
+              };
             if (k === "then") {
               const run = async () => {
                 await wait();
@@ -145,6 +149,10 @@ export async function startCall({
   refuse = null,
   only = null,
   call,
+  /** The check of the account that runs beside the start (verifyTester). */
+  entered,
+  /** How long the voice service takes. */
+  engineMs = 0,
   /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
   server = {},
   report,
@@ -190,6 +198,7 @@ export async function startCall({
         hangUpRealtime: async (_key, id) => provider.stop[id]?.(),
         connectRealtime: async (o) => {
           engine.push(o);
+          if (engineMs) await new Promise((r) => setTimeout(r, engineMs));
           if (refuse) throw refuse;
           let stop;
           const over = new Promise((r) => (stop = r));
@@ -242,7 +251,7 @@ export async function startCall({
       body: JSON.stringify({ sdp: "v=0\r\n", messages, call }),
     }),
     USER,
-    { engine: engineName },
+    { engine: engineName, entered },
   );
   return { res, engine, admin };
 }

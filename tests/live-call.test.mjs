@@ -519,3 +519,175 @@ test("a started call carries the present safety rules and context, and no earlie
   assert.match(JSON.stringify(o.input), /How long should I nap/);
   assert.notEqual(o.safetyId, USER, "the account id does not leave the server");
 });
+
+test("the start does not queue: three answers of a slow database one after the other, not a dozen", async () => {
+  const slow = 200;
+  for (const [name, setup, most] of [
+    ["as usual", {}, 4.6],
+    [
+      "a talk before it was never closed",
+      {
+        rows: [
+          {
+            ...block(0, 60, 0.12),
+            id: A,
+            status: "open",
+            error: JSON.stringify({
+              v: 2,
+              engine: "direct",
+              usd: 0.12,
+              until: Date.now() + 100_000,
+            }),
+          },
+        ],
+      },
+      7.6,
+    ],
+  ]) {
+    const began = Date.now();
+    const s = await startCall({
+      slow,
+      engineMs: slow,
+      call: B,
+      hold: true,
+      entered: new Promise((r) => setTimeout(() => r(true), slow)),
+      ...setup,
+    });
+    const steps = (Date.now() - began) / slow;
+    assert.equal(s.res.status, 200, name);
+    assert.ok(steps < most, `${name}: ${steps.toFixed(1)} answers of ${slow} ms`);
+    const line = JSON.parse(new TextDecoder().decode((await s.res.body.getReader().read()).value));
+    assert.equal(line.t, "answer");
+    assert.deepEqual(Object.keys(line.ms).sort(), [
+      "answer",
+      "booked",
+      "consent",
+      "prompt",
+      "user",
+      "voice",
+    ]);
+  }
+});
+
+test("prepared at the same time, but nothing is written or sent for an account that is not let in", async () => {
+  for (const [name, setup, status] of [
+    ["the token is not real, or no tester's", { entered: Promise.resolve(false) }, 404],
+    ["the check fails", { entered: { catch: async (f) => f() } }, 404],
+    ["no AI permission", { entered: Promise.resolve(true), consent: {} }, 403],
+  ]) {
+    const s = await startCall({ call: A, slow: 5, ...setup });
+    assert.equal(s.res.status, status, name);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual([s.engine.length, s.admin.inserted.length], [0, 0], name);
+  }
+});
+
+test("ended while the voice service was still answering: the call does not go on", async () => {
+  const admin = fakeDb({ slow: 10 });
+  const starting = startCall({ admin, call: A, hold: true, engineMs: 150 });
+  await new Promise((r) => setTimeout(r, 90));
+  await startCall({ admin, report: { call: A, engine: "direct", idle: true } });
+  const s = await starting;
+  if (s.res.ok) assert.match(await s.res.text(), /"t":"end","reason":"elsewhere"/);
+  assert.deepEqual([...admin.provider.values()], ["ended"]);
+  assert.equal(admin.rows.filter((r) => r.status === "open").length, 0);
+});
+
+test("a report that comes twice is kept once", async () => {
+  const seen = [];
+  const { saveCheckResult } = makeLoader(
+    { "@/lib/ai/prompts.server": {}, "@/lib/api/keep-alive.server": {}, "./engines.server": {} },
+    { Response, console },
+  )("src/lib/live/voice-check.server.ts");
+  const admin = {
+    from: () => ({
+      insert: async (r) => {
+        if (seen.some((x) => x.id === r.id)) return { error: { code: "23505" } };
+        seen.push(r);
+        return { error: null };
+      },
+    }),
+  };
+  const send = (body) =>
+    saveCheckResult({ text: async () => JSON.stringify(body) }, USER, admin).then((r) => r.status);
+  const report = { call: A, row: B, connectMs: 900 };
+  assert.deepEqual([await send(report), await send(report)], [200, 200]);
+  assert.deepEqual(
+    [seen.length, seen[0].id, seen[0].error],
+    [1, B, JSON.stringify({ call: A, connectMs: 900 })],
+  );
+  assert.deepEqual([await send({ connectMs: 1 }), await send({ said: "I am tired" })], [200, 400]);
+});
+
+test("the page has its answer before the control connection is open; without control the call is hung up", async () => {
+  const service = (open) => {
+    const asked = [];
+    const ws = {
+      sent: [],
+      shut: 0,
+      accept() {},
+      send: (d) => ws.sent.push(JSON.parse(d)),
+      close: () => ws.shut++,
+      addEventListener() {},
+    };
+    const { connectRealtime } = makeLoader(
+      {},
+      {
+        AbortSignal,
+        FormData,
+        WebSocketPair: class {},
+        console: { error() {} },
+        process: { env: {} },
+        fetch: async (url) => {
+          const what = /hangup$/.test(url) ? "hangup" : /call_id/.test(url) ? "control" : "call";
+          asked.push(what);
+          if (what === "control") return open(ws);
+          return {
+            ok: true,
+            status: 201,
+            text: async () => "v=0 answer",
+            headers: new Headers({ location: "/v1/realtime/calls/rtc_1" }),
+          };
+        },
+      },
+    )("src/lib/live/realtime-control.server.ts");
+    const input = [{ role: "user", content: "Hello" }];
+    return { ws, asked, start: () => connectRealtime({ sdp: "v=0", input, instructions: "x" }) };
+  };
+  const events = async (c) => {
+    const all = [];
+    for await (const e of c) all.push(e.type);
+    return all;
+  };
+  const turn = () => new Promise((r) => setTimeout(r, 5));
+
+  let ready;
+  const good = service(
+    (ws) => new Promise((r) => (ready = () => r({ status: 101, webSocket: ws }))),
+  );
+  const c = await good.start();
+  assert.equal(c.created.transport.sdp, "v=0 answer");
+  const first = c[Symbol.asyncIterator]().next();
+  let started = false;
+  void first.then(() => (started = true));
+  await turn();
+  assert.equal(started, false, "not ready before the server has the call in hand");
+  ready();
+  assert.equal((await first).value.type, "session.started");
+  assert.equal(good.ws.sent[0].item.content[0].text, "Hello", "it knows what was said before");
+  await c.close();
+  assert.deepEqual([good.asked, good.ws.shut], [["call", "control", "hangup"], 1]);
+
+  const bad = service(async () => ({ status: 500 }));
+  assert.deepEqual(await events(await bad.start()), [], "it ends, and was never ready");
+  assert.deepEqual(bad.asked, ["call", "control", "hangup"]);
+
+  const early = service(
+    (ws) => new Promise((r) => (ready = () => r({ status: 101, webSocket: ws }))),
+  );
+  const e = await early.start();
+  await e.close();
+  ready();
+  await turn();
+  assert.deepEqual([early.asked.at(-1), early.ws.shut, early.ws.sent.length], ["hangup", 1, 0]);
+});

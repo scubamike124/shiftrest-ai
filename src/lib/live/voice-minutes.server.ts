@@ -139,7 +139,14 @@ async function openRows(admin: SupabaseClient, userId?: string): Promise<OpenRow
  * that ran it may have been stopped at any moment, so nothing is asked of it; if it still runs, it notices
  * at its next sign of life. `idle`: the page says that no answer was on its way.
  */
-async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = false) {
+async function endRow(
+  admin: SupabaseClient,
+  r: OpenRow,
+  why: string,
+  idle = false,
+  /** Goes on after the answer: a new call does not wait until the voice service has hung up the old one. */
+  background?: (work: Promise<unknown>) => void,
+) {
   const n = note(r);
   const engine: LiveEngine = n.engine === "gateway" ? "gateway" : "direct";
   const end = Math.min(Date.now(), (n.seen ?? n.began ?? 0) + SEEN_MS);
@@ -165,15 +172,28 @@ async function endRow(admin: SupabaseClient, r: OpenRow, why: string, idle = fal
       connected: !!n.began,
     }),
   });
-  // A new call may be waiting for this one: not for long.
-  if (mine && n.pid)
-    await Promise.race([hangUp(engine, n.pid), new Promise((ok) => setTimeout(ok, 2000))]);
+  if (!mine || !n.pid) return;
+  const over = hangUp(engine, n.pid);
+  if (background) return background(over);
+  await Promise.race([over, new Promise((ok) => setTimeout(ok, 2000))]);
+}
+
+const lost = (r: OpenRow) => !((note(r).until ?? 0) > Date.now());
+
+/** What `openVoiceCall` has to know, read in one go and before anything is decided. */
+export type Books = { open: OpenRow[]; time: VoiceTime; spent: number };
+export async function readBooks(admin: SupabaseClient, userId: string): Promise<Books> {
+  const [open, time, spent] = await Promise.all([
+    openRows(admin),
+    voiceTimeLeft(admin, userId),
+    spentUsd(admin),
+  ]);
+  return { open, time, spent };
 }
 
 /** Calls nobody has heard of for two minutes: what was booked for them and not used comes back. */
 export async function endLostCalls(admin: SupabaseClient): Promise<void> {
-  for (const r of await openRows(admin))
-    if (!((note(r).until ?? 0) > Date.now())) await endRow(admin, r, "lost");
+  for (const r of await openRows(admin)) if (lost(r)) await endRow(admin, r, "lost");
 }
 
 export const isCallId = (x: unknown): x is string =>
@@ -226,10 +246,19 @@ export async function openVoiceCall(
   model: string,
   firstUsd: number,
   id: string = crypto.randomUUID(),
+  books: Books | Promise<Books> = readBooks(admin, userId),
+  background?: (work: Promise<unknown>) => void,
 ): Promise<VoiceCall | "replaced" | "minutes" | "budget"> {
-  for (const r of await openRows(admin, userId)) await endRow(admin, r, "next_call");
-  await endLostCalls(admin);
-  const time = await voiceTimeLeft(admin, userId);
+  let { time } = await books;
+  const old = (await books).open.filter((r) => r.user_id === userId || lost(r));
+  if (old.length) {
+    await Promise.all(
+      old.map((r) =>
+        endRow(admin, r, r.user_id === userId ? "next_call" : "lost", false, background),
+      ),
+    );
+    time = await voiceTimeLeft(admin, userId); // what they had booked is free again
+  }
   if (time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS) return "minutes";
   const firstSeconds = Math.min(LIVE_LIMITS.BLOCK_SECONDS, time.seconds);
   const now: OpenNote = {
@@ -289,15 +318,16 @@ export async function openVoiceCall(
     });
   };
   try {
-    const all = await openRows(admin, userId);
+    const [all, spent] = await Promise.all([openRows(admin, userId), spentUsd(admin)]);
     const mine = all.find((r) => r.id === id);
     const order = (r: OpenRow) => `${new Date(r.created_at).toISOString()} ${r.id}`;
     if (!mine || all.some((r) => order(r) > order(mine))) {
       await book(0, 0, true, { refused: "replaced" });
       return "replaced";
     }
-    for (const r of all) if (r.id !== id) await endRow(admin, r, "next_call");
-    if ((await spentUsd(admin)) > BUDGET_USD) {
+    const others = all.filter((r) => r.id !== id);
+    for (const r of others) await endRow(admin, r, "next_call", false, background);
+    if ((others.length ? await spentUsd(admin) : spent) > BUDGET_USD) {
       await book(0, 0, true, { refused: "budget" });
       return "budget";
     }
