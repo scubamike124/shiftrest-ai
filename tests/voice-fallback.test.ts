@@ -109,7 +109,9 @@ const json = (status: number, body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
+const { resetSpeechModels } = await import("../src/lib/ai/speech-models.server");
 beforeEach(() => {
+  resetSpeechModels(); // a refusal is remembered by the server, not by the next test
   alerts.length = 0;
   gate.consentRefused = false;
   gate.usage.length = 0;
