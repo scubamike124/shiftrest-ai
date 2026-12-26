@@ -27,7 +27,7 @@ const check = (name, ok, more = "") => {
 };
 await fetch(`${sb}/__tester?v=1`);
 
-async function open({ handsFree = false, mic = "ok", wait } = {}) {
+async function open({ handsFree = false, mic = "ok", wait, headphones = false } = {}) {
   const email = `talk${Date.now()}@example.test`;
   await post("/auth/v1/signup", { email, password: "abcdefgh1" });
   const session = await post("/auth/v1/verify", { email, token: "123456" });
@@ -61,6 +61,7 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
       body: `data: ${JSON.stringify(e)}\n\ndata: [DONE]\n\n`,
     });
   });
+  await c.route("**/api/stt", (r) => r.fulfill({ json: { text: "And tomorrow?" } }));
   await c.route("**/api/tts", (r) =>
     r.fulfill({
       headers: { "content-type": "audio/mpeg", "x-tts-provider": "openai" },
@@ -68,7 +69,7 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
     }),
   );
   await c.addInitScript(
-    ([s, handsFree, mic]) => {
+    ([s, handsFree, mic, headphones]) => {
       localStorage.setItem("restpilot.testVoice", "B"); // remembered from before; it must not matter
       // Every message that ever appears over the page.
       window.toasts = [];
@@ -92,6 +93,14 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
         probe.mics.push(out.stream.getAudioTracks()[0]);
         return out.stream;
       };
+      if (headphones) {
+        const all = ["phone", "headphones"].map((label) => ({ kind: "audiooutput", label }));
+        navigator.mediaDevices.enumerateDevices = async () => [...all];
+        probe.unplug = () => {
+          all.pop();
+          navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+        };
+      }
       probe.ask = async () => {
         const file = await (await fetch("/lab/nap.mp3")).arrayBuffer();
         const source = probe.ctx.createBufferSource();
@@ -125,7 +134,7 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
         }
       };
     },
-    [session, handsFree, mic],
+    [session, handsFree, mic, headphones],
   );
   const p = await c.newPage();
   const errors = [];
@@ -522,25 +531,123 @@ prov.state.refuse = {};
   );
   await c.close();
 }
-{
-  await fetch(`${sb}/__tester?v=0`);
-  const { p, c, errors, asked } = await open({
-    wait: (page) => page.locator("#hands-free-toggle").waitFor({ timeout: 60_000 }),
+// Customers: nobody is a tester from here on.
+await fetch(`${sb}/__tester?v=0`);
+const access = (v) => fetch(`${sb}/__access?v=${encodeURIComponent(JSON.stringify(v))}`);
+await access({ state: "premium" });
+const heardWhole = async (p) => {
+  await says(p, "Listening…");
+  await p.evaluate(() => window.probe.ask());
+  await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  await p.waitForFunction(() => performance.now() - window.probe.quietAt > 1500, null, {
+    timeout: 15_000,
   });
+  return p.evaluate(() => Math.round(window.probe.quietAt - window.probe.loudAt));
+};
+/** The page of before, with its recorder and today's voice, must answer; nothing said is lost. */
+const usualVoiceAnswers = async (p, asked, before) => {
+  await p.locator("[data-companion-composer]").waitFor({ state: "detached", timeout: 15_000 });
+  if (before) await says(p, before);
+  const spoken = () => asked.filter((u) => u.includes("/api/stt")).length;
+  const mics = await p.evaluate(() => window.probe.mics.length);
+  await p
+    .getByRole("button", { name: /talk|voice|mic|speak/i })
+    .last()
+    .tap();
+  await p.waitForFunction((n) => window.probe.mics.length > n, mics, { timeout: 10_000 });
+  await p.evaluate(() => window.probe.ask());
+  await p.getByText("Written answer.").first().waitFor({ timeout: 25_000 });
+  return spoken() > 0;
+};
+{
+  const { p, c, errors, user } = await open({ handsFree: true });
+  await mic(p, "Start voice conversation");
+  const ms = await heardWhole(p);
+  await mic(p, "End voice conversation");
+  await p.waitForTimeout(2000);
+  const mine = ((await (await fetch(`${sb}/__state`)).json()).T.ai_log ?? []).filter(
+    (r) => r.user_id === user,
+  );
+  check(
+    "a customer has the live voice, counted in minutes and not in the sum of the tests",
+    ms > 2500 &&
+      mine.some((r) => r.intent === "voice_call" && r.latency_ms > 0 && r.status === "ok") &&
+      !mine.some((r) => r.intent === "live_voice") &&
+      !errors.length,
+    `${ms} ms ${errors.join(" ")}`,
+  );
+  await c.close();
+}
+for (const [name, state, text] of [
+  ["24 hours over", { state: "none", reason: "ended" }, "Your free 24 hours are over."],
+  [
+    "24 hours not started",
+    { state: "none", reason: "not_started" },
+    "Start your free 24 hours to use this.",
+  ],
+]) {
+  await access(state);
+  const { p, c } = await open();
+  const n = starts();
+  await mic(p, "Start voice conversation");
+  await p.getByText(text).first().waitFor({ timeout: 10_000 });
+  check(
+    `${name}: said before any microphone or call`,
+    starts() === n && (await p.evaluate(() => window.probe.mics.length)) === 0,
+  );
+  await c.close();
+}
+await access({ state: "premium" });
+{
+  const { p, c, asked, user } = await open();
+  await mic(p, "Start voice conversation");
+  await heardWhole(p);
+  // The rest of the month is used up while the page is open.
+  await post("/rest/v1/ai_log", {
+    user_id: user,
+    intent: "voice_call",
+    status: "ok",
+    latency_ms: 30 * 60_000,
+    error: JSON.stringify({ usd: 0.5 }),
+  });
+  await p
+    .getByRole("button", { name: "Start voice conversation" })
+    .waitFor({ timeout: 25_000 })
+    .catch(() => undefined);
+  await mic(p, /^(Start voice conversation|Talk again)$/);
+  await p.getByText("Your live voice minutes are used up.").first().waitFor({ timeout: 15_000 });
+  check(
+    "minutes used up: the usual voice answers in the same conversation",
+    await usualVoiceAnswers(p, asked, "When should I nap?"),
+  );
+  await c.close();
+}
+{
+  prov.state.refuse = { direct: 503, gateway: 503 };
+  const { p, c, asked } = await open();
+  await mic(p, "Start voice conversation");
+  await p.getByText(/Tap the mic and we go on with the usual voice/).waitFor({ timeout: 15_000 });
+  check("the live voice is down: the usual voice answers", await usualVoiceAnswers(p, asked));
+  prov.state.refuse = {};
+  await c.close();
+}
+{
+  const { p, c } = await open({ handsFree: true, headphones: true });
+  await mic(p, "Start voice conversation");
+  await says(p, "Listening…");
+  await p.evaluate(() => window.probe.ask());
+  await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  await p.waitForTimeout(500);
+  await p.evaluate(() => window.probe.unplug());
+  await p.waitForTimeout(400);
+  await p.evaluate(() => (window.probe.loudAt = null));
+  await p.waitForTimeout(3000);
+  const loud = await p.evaluate(() => window.probe.loudAt);
+  await mic(p, /^(Start voice conversation|Talk again|End voice conversation)$/);
   await p.waitForTimeout(3000);
   check(
-    "a customer has the page of before, and nothing asks for the live voice",
-    (await p.locator("[data-companion-composer]").count()) === 0 &&
-      (await p.getByRole("button", { name: /^Voice [AB]$/ }).count()) === 0 &&
-      !asked.some(
-        (u) =>
-          /\/api\/live|LiveCompanion/.test(u) ||
-          (/_serverFn/.test(u) &&
-            /live/i.test(
-              Buffer.from(u.split("_serverFn/")[1].split("?")[0], "base64url").toString(),
-            )),
-      ) &&
-      !errors.length,
+    "headphones taken off: silence at once, and the answer does not start again aloud",
+    loud === null && (await p.evaluate(() => window.probe.loudAt)) === null,
   );
   await c.close();
 }
