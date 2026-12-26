@@ -224,8 +224,8 @@ export async function connectRealtime(opts: {
   };
   // The page gets the answer at once and connects its sound while the control connection is being opened.
   // It sends no word before `session.started`, which is said only when this server has the call in hand.
-  void openSocket(`${API}?call_id=${callId}`, headers).then(
-    (s) => {
+  void openSocket(`${API}?call_id=${callId}`, headers)
+    .then((s) => {
       socket = s;
       if (over || closing) return shut();
       s.listen("message", (data) => {
@@ -252,13 +252,13 @@ export async function connectRealtime(opts: {
         );
       // Attached after the call exists, so `session.created` may have been sent before.
       push([{ type: "session.started" }]);
-    },
-    async (e: RealtimeStartError) => {
+    })
+    .catch(async (e: RealtimeStartError) => {
       console.error("[live] no control of the call", e.code, e.httpStatus);
       await hangup(); // a call this server cannot control must not go on
+      shut();
       finish();
-    },
-  );
+    });
 
   return {
     created: { session: { id: callId }, transport: { sdp: text } },

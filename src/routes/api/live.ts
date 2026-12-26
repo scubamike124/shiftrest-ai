@@ -5,7 +5,7 @@ const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
 /** The signed-in tester, or null for everybody else (live-access.server.ts). */
 async function tester(request: Request): Promise<string | null> {
   const { claimedUser, verifyTester } = await import("@/lib/live/live-access.server");
-  const userId = claimedUser(request);
+  const userId = claimedUser(request)?.userId;
   if (!userId) return null;
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   return (await verifyTester(request, userId, supabaseAdmin as never)) ? userId : null;
@@ -33,15 +33,16 @@ export const Route = createFileRoute("/api/live")({
       },
       POST: async ({ request }) => {
         const { claimedUser, verifyTester } = await import("@/lib/live/live-access.server");
-        const userId = claimedUser(request);
-        if (!userId) return notFound();
+        const claimed = claimedUser(request);
+        if (!claimed) return notFound();
+        const { userId, ahead } = claimed;
         const { LIVE_ENGINE } = await import("@/lib/live/live-access.server");
         const { startLiveCall } = await import("@/lib/live/start-call.server");
         const { keepAlive } = await import("@/lib/api/keep-alive.server");
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         // Checked while the call is being prepared; nothing is written or sent before it is known.
         const entered = verifyTester(request, userId, supabaseAdmin as never);
-        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE, entered });
+        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE, entered, ahead });
         // A page that goes away while the call is being connected must not leave it half begun.
         keepAlive(request, started);
         return started;

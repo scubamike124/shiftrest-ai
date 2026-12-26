@@ -64,6 +64,8 @@ type OpenNote = {
   /** Last sign of life of the server that runs the call, and the cost reported to it by then. */
   seen?: number;
   used?: number;
+  /** The id of the connection this one was made for again. */
+  after?: string;
 };
 type OpenRow = {
   id: string;
@@ -245,13 +247,23 @@ export async function openVoiceCall(
   engine: LiveEngine,
   model: string,
   firstUsd: number,
-  id: string = crypto.randomUUID(),
-  books: Books | Promise<Books> = readBooks(admin, userId),
-  background?: (work: Promise<unknown>) => void,
+  o: {
+    id?: string;
+    /** The page's connection before this one, which has failed. However late it books, it is not newer. */
+    after?: string;
+    books?: Books | Promise<Books>;
+    background?: (work: Promise<unknown>) => void;
+    /** May the account start now? Its running call is not touched before this is known. */
+    allowed?: Promise<boolean>;
+  } = {},
 ): Promise<VoiceCall | "replaced" | "minutes" | "budget"> {
-  let { time } = await books;
-  const old = (await books).open.filter((r) => r.user_id === userId || lost(r));
+  const { id = crypto.randomUUID(), after, background, allowed = Promise.resolve(true) } = o;
+  const books = await (o.books ?? readBooks(admin, userId));
+  let { time } = books;
+  const old = books.open.filter((r) => r.user_id === userId || lost(r));
+  if (old.some((r) => note(r).after === id)) return "replaced";
   if (old.length) {
+    if (!(await allowed)) throw new Error("rate_limited");
     await Promise.all(
       old.map((r) =>
         endRow(admin, r, r.user_id === userId ? "next_call" : "lost", false, background),
@@ -266,6 +278,7 @@ export async function openVoiceCall(
     engine,
     usd: Number(firstUsd.toFixed(6)),
     until: Date.now() + OPEN_MS,
+    ...(after && { after }),
   };
   let seconds = firstSeconds;
   const open = () => ({
@@ -318,10 +331,13 @@ export async function openVoiceCall(
     });
   };
   try {
+    if (!(await allowed)) throw new Error("rate_limited");
     const [all, spent] = await Promise.all([openRows(admin, userId), spentUsd(admin)]);
     const mine = all.find((r) => r.id === id);
     const order = (r: OpenRow) => `${new Date(r.created_at).toISOString()} ${r.id}`;
-    if (!mine || all.some((r) => order(r) > order(mine))) {
+    const newer = (r: OpenRow) =>
+      note(r).after === id || (r.id !== after && !!mine && order(r) > order(mine));
+    if (!mine || all.some(newer)) {
       await book(0, 0, true, { refused: "replaced" });
       return "replaced";
     }

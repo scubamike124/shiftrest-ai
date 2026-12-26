@@ -76,6 +76,8 @@ export function fakeDb({
   consent = GRANTED,
   slow = 0,
   saves = () => true,
+  /** How often the account has started in this minute. */
+  hits = () => 1,
 } = {}) {
   const inserted = [];
   const wait = () => (slow ? new Promise((r) => setTimeout(r, slow)) : null);
@@ -84,7 +86,7 @@ export function fakeDb({
     rows,
     async rpc(name) {
       await wait();
-      if (name === "rate_limit_hit") return { data: 1, error: null };
+      if (name === "rate_limit_hit") return { data: hits(), error: null };
       return { data: false, error: null };
     },
     from(table) {
@@ -151,6 +153,8 @@ export async function startCall({
   call,
   /** The check of the account that runs beside the start (verifyTester). */
   entered,
+  ahead = true,
+  after,
   /** How long the voice service takes. */
   engineMs = 0,
   /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
@@ -248,10 +252,10 @@ export async function startCall({
   const res = await mod.startLiveCall(
     new Request("https://x.test/api/live", {
       method: "POST",
-      body: JSON.stringify({ sdp: "v=0\r\n", messages, call }),
+      body: JSON.stringify({ sdp: "v=0\r\n", messages, call, after }),
     }),
     USER,
-    { engine: engineName, entered },
+    { engine: engineName, entered, ahead },
   );
   return { res, engine, admin };
 }
