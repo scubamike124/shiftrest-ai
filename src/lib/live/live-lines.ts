@@ -19,7 +19,7 @@ export type LiveEnd =
   | "elsewhere"
   | "hidden";
 
-export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> = {
+export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard" | "mic_silent", string>> = {
   connect_unheard:
     "I couldn't connect, so I didn't hear you. Tap the mic to say it again, or type your message.",
   no_speech: "I didn't hear anything. Tap the mic and try again.",
@@ -37,5 +37,7 @@ export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> =
   mic_denied:
     "The microphone is off for RestPilot. Turn it on in your settings, or type your message.",
   mic_failed: "The microphone didn't start. Tap to try again, or type your message.",
+  mic_silent:
+    "No sound is coming from your microphone. Tap the mic to try again, or type your message.",
   mic_lost: "Your phone took the microphone away. Tap the mic to go on.",
 };
