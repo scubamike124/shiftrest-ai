@@ -256,12 +256,6 @@ export async function endLostCalls(admin: SupabaseClient, whose: Whose): Promise
   for (const r of await openRows(admin, whose)) if (lost(r)) await endRow(admin, r, "lost");
 }
 
-/** The same as `affordable`, only read: nobody is told, and nothing is ended. */
-export const seemsAffordable = async (admin: SupabaseClient, test: boolean, more: number) =>
-  test
-    ? (await spentUsd(admin)) + more <= BUDGET_USD
-    : (await customersSpentUsd(admin)) + more <= CUSTOMER_DAILY_USD;
-
 /** Is there money for `more` dollars? Of all tests, or of all customers today. Throws when it is not known. */
 export async function affordable(admin: SupabaseClient, test: boolean, more = 0): Promise<boolean> {
   if (test) return (await spentUsd(admin)) + more <= BUDGET_USD;
@@ -290,12 +284,13 @@ export async function endReportedCall(
   admin: SupabaseClient,
   userId: string,
   report: { call?: unknown; engine?: unknown; idle?: unknown },
+  background?: (work: Promise<unknown>) => void,
 ): Promise<void> {
   const id = report.call;
   if (!isCallId(id)) return;
   const end = async () => {
     const r = (await openRows(admin, { userId })).find((x) => x.id === id);
-    if (r) await endRow(admin, r, "page", report.idle === true);
+    if (r) await endRow(admin, r, "page", report.idle === true, background);
     return !!r;
   };
   if (await end()) return;

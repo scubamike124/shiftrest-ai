@@ -36,7 +36,6 @@ import {
   isCallId,
   openVoiceCall,
   readBooks,
-  seemsAffordable,
   voiceTimeLeft,
   type VoiceCall,
 } from "./voice-minutes.server";
@@ -119,7 +118,11 @@ export async function voiceReady(admin: SupabaseClient, userId: string): Promise
 const isCall = (x: unknown): x is VoiceCall => typeof x === "object" && x !== null && "book" in x;
 
 /** The account's own part of the instructions, and its voice. */
-async function loadContext(admin: SupabaseClient, userId: string) {
+async function loadContext(
+  admin: SupabaseClient,
+  userId: string,
+  later: (write: () => Promise<void>) => void,
+) {
   const { loadAssistantProfile, buildSystemPrompt } = await import("@/lib/ai/context.server");
   const voiceP = admin.from("user_prefs").select("voice_id").eq("user_id", userId).maybeSingle();
   const [profile, prefs] = await Promise.all([loadAssistantProfile(admin, userId), voiceP]);
@@ -130,6 +133,7 @@ async function loadContext(admin: SupabaseClient, userId: string) {
     liveContext: { surface: "companion" },
     intent: "coach",
     surface: "voice",
+    later,
   });
   return { profile, system, voiceId: (prefs.data as { voice_id?: string } | null)?.voice_id };
 }
@@ -149,10 +153,10 @@ export async function warmUp(): Promise<void> {
 }
 
 /**
- * Everything that only reads runs at the same time. Nothing is written, and nothing leaves this server,
- * before the account is verified and its AI permission is known. The voice service is asked while the
- * minutes are being booked: a call that nobody can be heard in yet costs nothing, and the page gets its
- * answer only when both have succeeded.
+ * What only reads runs at the same time, also before the account is verified. Nothing is written before the
+ * account is verified and its AI permission is known. The voice service is asked only when the call is booked
+ * and the limit per minute allows it, and the page gets its answer only when the row knows the call, so that
+ * it can always be ended from outside.
  */
 export async function startLiveCall(
   request: Request,
@@ -194,7 +198,9 @@ export async function startLiveCall(
   // Read ahead; looked at only further down.
   const consentP = requireAIConsent(userId);
   const booksP = readBooks(admin, userId);
-  const contextP = loadContext(admin, userId);
+  /** To be written when the talk has really begun: which memories it uses. */
+  const writes: (() => Promise<void>)[] = [];
+  const contextP = loadContext(admin, userId, (w) => writes.push(w));
   for (const p of [consentP, contextP]) p.catch(() => undefined);
 
   const raw = await request.text();
@@ -202,8 +208,6 @@ export async function startLiveCall(
   if (entry instanceof Response) return entry;
   const { test } = entry;
   done("user");
-  // Counted for a verified account only, so that nobody can use up somebody else's.
-  const limitP = enforceRateLimit(userId, RATE_LIMITS.realtime).catch(() => null);
   const refused = await consentP;
   if (refused) return refused;
   done("consent");
@@ -253,6 +257,9 @@ export async function startLiveCall(
     return { profile, system: system + time + app, voiceId };
   })();
   const background = (work: Promise<unknown>) => keepAlive(request, work);
+  const limitP = enforceRateLimit(userId, { ...RATE_LIMITS.realtime, failClosed: true }).catch(() =>
+    json(503, NOT_NOW),
+  );
   const firstUsd = bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0);
   const bookP = openVoiceCall(admin, userId, opts.engine, engineModel(opts.engine), firstUsd, {
     id: isCallId(body.call) ? body.call : undefined,
@@ -262,43 +269,6 @@ export async function startLiveCall(
     allowed: limitP.then((limited) => !limited),
   }).finally(() => done("booked"));
   bookP.catch(() => undefined);
-  const affordP = booksP.time.then((t) => seemsAffordable(admin, t.plan === "test", firstUsd));
-  affordP.catch(() => undefined);
-
-  const giveUp = new AbortController();
-  let askedAt = 0;
-  const connecting = (async () => {
-    const [prompt, time, afford] = await Promise.all([promptP, booksP.time, affordP]);
-    // Time or money seems to be used up: then the booking decides first, and nobody else is asked before it.
-    const short = time.seconds < LIVE_LIMITS.SHORTEST_CALL_SECONDS || !afford;
-    if (short && !isCall(await bookP)) throw Object.assign(new Error(), { code: "not_booked" });
-    if (await limitP) throw Object.assign(new Error(), { code: "rate_limited" });
-    askedAt = Date.now();
-    const control = await connectEngine(opts.engine, {
-      apiKey,
-      sdp,
-      instructions: `${prompt.system}\n\n${LIVE_RULES}`,
-      input: withoutCrisisTurns(history)
-        .slice(-8)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, 600) })),
-      voice: !direct
-        ? liveVoice(prompt.profile.language, prompt.voiceId)
-        : DIRECT_VOICES.has(prompt.voiceId ?? "")
-          ? prompt.voiceId!
-          : "marin",
-      safetyId: await sha256(userId),
-      signal: giveUp.signal,
-    });
-    ms.voice = Date.now() - askedAt;
-    return control;
-  })();
-  connecting.catch(() => undefined);
-  /** Nobody will use this connection: it is ended as soon as it is there. */
-  const drop = () => {
-    giveUp.abort();
-    background(connecting.then((c) => c.close()).catch(() => undefined));
-  };
-
   const [promptR, callR, limited] = await Promise.all([
     promptP.then(
       (value) => ({ value }),
@@ -319,19 +289,16 @@ export async function startLiveCall(
         .catch(() => console.error("[live] the call stays booked at the most"));
   };
   if (limited || !promptR || opened === undefined) {
-    drop();
     await release(0, { refused: limited ? "rate_limited" : "not_ready" });
     return limited ?? json(503, NOT_NOW);
   }
   if (typeof opened === "string") {
-    drop();
     return json(opened === "replaced" ? 409 : 429, {
       error: SAY[opened],
       code: `live_voice_${opened}`,
     });
   }
   if ("none" in opened) {
-    drop();
     const { plan, limit, reason } = opened.none;
     return plan === "none" || limit === "access"
       ? json(403, accessEndedBody({ reason: reason ?? "ended" }))
@@ -341,6 +308,29 @@ export async function startLiveCall(
   const maxUsd = LIVE_LIMITS.MAX_CALL_USD[voiceCall.test ? "test" : "customer"];
   const prompt = promptR.value;
 
+  /** The page has given up, or it takes too long. */
+  const giveUp = new AbortController();
+  const gone = () => giveUp.abort();
+  request.signal?.addEventListener("abort", gone, { once: true });
+  if (request.signal?.aborted) gone();
+  const startedAt = Date.now();
+  const connecting = giveUp.signal.aborted
+    ? Promise.reject<LiveControl>(Object.assign(new Error(), { code: "cancelled" }))
+    : connectEngine(opts.engine, {
+        apiKey,
+        sdp,
+        instructions: `${prompt.system}\n\n${LIVE_RULES}`,
+        input: withoutCrisisTurns(history)
+          .slice(-8)
+          .map((m) => ({ role: m.role, content: m.content.slice(0, 600) })),
+        voice: !direct
+          ? liveVoice(prompt.profile.language, prompt.voiceId)
+          : DIRECT_VOICES.has(prompt.voiceId ?? "")
+            ? prompt.voiceId!
+            : "marin",
+        safetyId: await sha256(userId),
+        signal: giveUp.signal,
+      });
   let control: LiveControl;
   let late: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -354,15 +344,18 @@ export async function startLiveCall(
       }),
     ]);
   } catch (e) {
-    drop(); // accepted after all: ended
+    giveUp.abort();
+    background(connecting.then((c) => c.close()).catch(() => undefined)); // accepted after all: ended
     const err = startError(e);
-    const nothingRan = err.status !== null && err.status >= 400 && !/^control_/.test(err.code);
+    const nothingRan =
+      err.code === "cancelled" ||
+      (err.status !== null && err.status >= 400 && !/^control_/.test(err.code));
     await release(nothingRan ? 0 : bookedUsd(opts.engine, LIVE_LIMITS.BLOCK_SECONDS, 0), {
       refused: err.code,
       status: err.status,
     });
     console.error("[live] start failed", err.status, err.code);
-    if (!test) {
+    if (!test && err.code !== "cancelled") {
       const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
       notifyOwnerAsync({
         severity: "error",
@@ -379,23 +372,21 @@ export async function startLiveCall(
     });
   } finally {
     clearTimeout(late);
+    request.signal?.removeEventListener("abort", gone);
+  }
+  const startMs = (ms.voice = Date.now() - startedAt);
+  // First of all the row has to know the call at the provider, so that it can be ended without this server.
+  const known = await voiceCall.began(control.created.session.id).catch(() => null);
+  if (!known) {
+    background(control.close().catch(() => undefined));
+    await release(direct ? 0 : bookedUsd("gateway", 0, 0), { refused: "replaced" });
+    return known === null
+      ? json(503, NOT_NOW)
+      : json(409, { error: SAY.replaced, code: "live_voice_replaced" });
   }
   done("answer");
-  const startedAt = askedAt;
-  const startMs = ms.voice;
+  for (const write of writes) background(write());
   const page = pageStream(request);
-  // From here on the row knows the call at the provider, so that it can be ended without this server. The
-  // page need not wait for that; a call that was ended in the meantime is not kept.
-  const givenUp = (reason: "elsewhere" | "provider") => {
-    page.emit({ t: "end", reason });
-    return control.close();
-  };
-  background(
-    voiceCall.began(control.created.session.id).then(
-      (known) => (known ? undefined : givenUp("elsewhere")),
-      () => givenUp("provider"),
-    ),
-  );
   const usage: (RealtimeUsage & { status?: string })[] = [];
   const states: string[] = [];
   /** An answer whose use of tokens has not been reported, or a report that came without it. */

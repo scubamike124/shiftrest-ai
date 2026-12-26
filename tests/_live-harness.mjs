@@ -85,16 +85,25 @@ export function fakeDb({
   saves = () => true,
   /** How often the account has started in this minute. */
   hits = () => 1,
+  /** The account remembers: what is stored of it is read, and marked as used. */
+  memories = null,
+  /** Do new rows arrive? */
+  inserts = () => true,
 } = {}) {
   const inserted = [];
+  /** Everything that is not only read, in this order. */
+  const writes = [];
+  const READS = ["has_role", "app_access", "has_active_subscription"];
   const wait = () => (slow ? new Promise((r) => setTimeout(r, slow)) : null);
   return {
     inserted,
+    writes,
     rows,
     test: access === undefined,
     async rpc(name, args) {
+      if (!READS.includes(name)) writes.push(name);
       await wait();
-      if (name === "rate_limit_hit") return { data: hits(), error: null };
+      if (name === "rate_limit_hit") return { data: await hits(), error: null };
       if (name === "has_role")
         return { data: access === undefined && args._role === "tester", error: null };
       if (name === "app_access")
@@ -113,19 +122,25 @@ export function fakeDb({
           get(_t, k) {
             if (k === "insert")
               return async (r) => {
+                writes.push(`insert ${table}`);
                 await wait();
+                if (!inserts(r)) return { error: { message: "down" } };
                 if (r.id && rows.some((x) => x.id === r.id)) return { error: { code: "23505" } };
                 const row = { created_at: new Date().toISOString(), ...r };
                 inserted.push({ table, ...r });
                 if (table === "ai_log") rows.push(row);
                 return { error: null };
               };
-            if (k === "update") return (r) => ((change = r), q);
+            if (["upsert", "delete"].includes(k)) writes.push(`${k} ${table}`);
+            if (k === "update") return (r) => (writes.push(`update ${table}`), (change = r), q);
             if (k === "maybeSingle" || k === "single")
               return async () => {
                 await wait();
                 return {
-                  data: table === "user_prefs" ? { consent_json: consent } : null,
+                  data:
+                    table === "user_prefs"
+                      ? { consent_json: consent, memory_enabled: !!memories }
+                      : null,
                   error: null,
                 };
               };
@@ -134,7 +149,11 @@ export function fakeDb({
                 await wait();
                 if (rowsFail && table === "ai_log") return { data: null, error: {} };
                 const hit =
-                  table === "ai_log" ? rows.filter((r) => filters.every((f) => f(r))) : [];
+                  table === "ai_log"
+                    ? rows.filter((r) => filters.every((f) => f(r)))
+                    : table === "ai_memory"
+                      ? (memories ?? [])
+                      : [];
                 if (!change)
                   return { data: hit.slice(...slice).map((r) => ({ ...r })), error: null };
                 if (!saves(change)) return { data: null, error: { message: "down" } };
@@ -173,6 +192,8 @@ export async function startCall({
   entered,
   ahead = true,
   after,
+  /** The page goes away. */
+  signal,
   /** How long the voice service takes. */
   engineMs = 0,
   /** `server.gone = true`: the hosting has stopped this server; nothing of it is heard of again. */
@@ -220,6 +241,7 @@ export async function startCall({
         hangUpRealtime: async (_key, id) => provider.stop[id]?.(),
         connectRealtime: async (o) => {
           engine.push(o);
+          provider.asked = true;
           if (engineMs) await new Promise((r) => setTimeout(r, engineMs));
           if (refuse) throw refuse;
           let stop;
@@ -270,6 +292,7 @@ export async function startCall({
   const res = await mod.startLiveCall(
     new Request("https://x.test/api/live", {
       method: "POST",
+      signal,
       body: JSON.stringify({ sdp: "v=0\r\n", messages, call, after }),
     }),
     USER,

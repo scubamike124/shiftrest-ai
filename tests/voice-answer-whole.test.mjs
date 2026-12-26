@@ -129,6 +129,9 @@ function realtime(answers) {
       process,
       FormData,
       AbortSignal,
+      AbortController,
+      setTimeout,
+      clearTimeout,
       fetch: async (_url, init) => {
         if (init.body instanceof FormData) sent.push(JSON.parse(init.body.get("session")));
         return answers.shift()();

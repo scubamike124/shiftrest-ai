@@ -120,18 +120,30 @@ export function translate(e: Event, heard: Set<string>): Record<string, unknown>
   }
 }
 
-/** Ends a call by its id; any server can, not only the one that has started it. */
-export const hangUpRealtime = (apiKey: string, callId: string) =>
-  fetch(`${API}/calls/${callId}/hangup`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
-    signal: AbortSignal.timeout(8000),
-  }).then(
-    (r) => {
-      if (!r.ok) console.error("[live] hangup refused", r.status);
-    },
-    () => console.error("[live] hangup failed"),
-  );
+const HANGUP_WAITS_MS = [0, 300, 1500];
+/**
+ * Ends a call by its id; any server can, not only the one that has started it. Tried again a few times when
+ * the service cannot be reached; a call it does not know (any more) is over.
+ */
+export async function hangUpRealtime(apiKey: string, callId: string): Promise<void> {
+  for (const wait of HANGUP_WAITS_MS) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const { ok, status } = await fetch(`${API}/calls/${callId}/hangup`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (ok || status === 404 || status === 410) return;
+      console.error("[live] hangup refused", status);
+    } catch {
+      console.error("[live] hangup failed");
+    }
+  }
+}
+
+/** After a cancel the service gets this long to name a call it has just made, so that it can be hung up. */
+const LAST_WORD_MS = 3000;
 
 export async function connectRealtime(opts: {
   apiKey: string;
@@ -140,6 +152,8 @@ export async function connectRealtime(opts: {
   voice: string;
   input: { role: "user" | "assistant"; content: string }[];
   safetyId: string;
+  /** Given up by the page or by the server. A call that is made all the same is hung up here. */
+  signal?: AbortSignal;
 }): Promise<LiveControl> {
   const headers = {
     Authorization: `Bearer ${opts.apiKey}`,
@@ -175,7 +189,12 @@ export async function connectRealtime(opts: {
       token_limits: { post_instructions: 2500 },
     },
   };
+  const cancelled = () => !!opts.signal?.aborted;
+  const stop = new AbortController();
+  opts.signal?.addEventListener("abort", () => setTimeout(() => stop.abort(), LAST_WORD_MS));
   const create = async (s: object) => {
+    if (cancelled()) throw new RealtimeStartError("cancelled", null);
+    const tooLong = setTimeout(() => stop.abort(), 15_000);
     const form = new FormData();
     form.set("sdp", opts.sdp);
     form.set("session", JSON.stringify(s));
@@ -184,11 +203,13 @@ export async function connectRealtime(opts: {
         method: "POST",
         headers,
         body: form,
-        signal: AbortSignal.timeout(15_000),
+        signal: stop.signal,
       });
       return { res: r, text: await r.text() };
     } catch {
-      throw new RealtimeStartError("network_error", null);
+      throw new RealtimeStartError(cancelled() ? "cancelled" : "network_error", null);
+    } finally {
+      clearTimeout(tooLong);
     }
   };
   let { res, text } = await create(session);
@@ -206,13 +227,19 @@ export async function connectRealtime(opts: {
   }
   const callId = res.headers.get("location")?.split("/").pop() ?? "";
   if (!callId.startsWith("rtc_")) throw new RealtimeStartError("no_call_id", res.status);
-  const hangup = () => hangUpRealtime(opts.apiKey, callId);
+  /** Once, whoever asks for it and however the events have ended. */
+  let ended: Promise<void> | null = null;
+  const hangup = () => (ended ??= hangUpRealtime(opts.apiKey, callId));
+  if (cancelled()) {
+    await hangup();
+    throw new RealtimeStartError("cancelled", null);
+  }
 
   let socket: Socket | null = null;
   const queue: Record<string, unknown>[] = [];
   const heard = new Set<string>();
+  /** No more events come. That does not mean that the call is over: `hangup` ends it. */
   let over = false;
-  let closing = false;
   let wake: () => void = () => {};
   const push = (events: Record<string, unknown>[]) => {
     queue.push(...events);
@@ -234,7 +261,7 @@ export async function connectRealtime(opts: {
   void openSocket(`${API}?call_id=${callId}`, headers)
     .then((s) => {
       socket = s;
-      if (over || closing) return shut();
+      if (ended) return shut();
       s.listen("message", (data) => {
         let e: Event;
         try {
@@ -265,8 +292,13 @@ export async function connectRealtime(opts: {
           /* the call has just ended */
         }
       });
-      s.listen("close", finish);
-      s.listen("error", finish);
+      // A call this server does not control any more must not go on.
+      const lost = () => {
+        finish();
+        void hangup();
+      };
+      s.listen("close", lost);
+      s.listen("error", lost);
       for (const m of opts.input)
         s.send(
           JSON.stringify({
@@ -295,8 +327,6 @@ export async function connectRealtime(opts: {
     // Nothing of the gateway's own commands exists here (heartbeats, delegation).
     async send() {},
     async close() {
-      if (over) return;
-      closing = true;
       await hangup();
       shut();
       finish();

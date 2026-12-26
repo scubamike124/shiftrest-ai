@@ -47,6 +47,7 @@ export const Route = createFileRoute("/api/live")({
         const { mayUseLiveVoice } = await import("@/lib/live/live-access.server");
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { endReportedCall } = await import("@/lib/live/voice-minutes.server");
+        const { keepAlive } = await import("@/lib/api/keep-alive.server");
         const report = (await request
           .clone()
           .json()
@@ -56,6 +57,7 @@ export const Route = createFileRoute("/api/live")({
           supabaseAdmin as never,
           authed.userId,
           report ?? {},
+          (work) => keepAlive(request, work),
         ).then(
           () => true,
           () => (console.error("[live] the reported end was not saved"), false),
