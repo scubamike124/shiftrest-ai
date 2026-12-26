@@ -43,6 +43,14 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
         if (w.tapAt && !dock?.querySelector("svg.lucide-mic")) w.noMic++;
       }, 10);
     }, micMs);
+  /** After a talk that could not be connected the usual voice has taken over; opened again, the page is live. */
+  const comeBack = async (p) => {
+    if (await p.locator("[data-companion-composer]").count()) throw new Error("no usual voice");
+    await p.reload();
+    await p.getByRole("button", { name: "Start voice conversation" }).waitFor({ timeout: 60_000 });
+    await watch(p, 250);
+    await p.waitForTimeout(2500);
+  };
   /** One talk of one question; `atOnce`: the words begin this long after the microphone is open. */
   const talk = async (p, atOnce = 0, wait = 60_000) => {
     prov.log.push({ what: "heard", words: 0 });
@@ -197,6 +205,7 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
     await slow(100);
     await p.waitForTimeout(25_000);
     expect("nothing goes on in the background", starts() - closes() === running, "");
+    await comeBack(p);
     expect("and the next talk works", (await series(p, 1, 200)).length === 1, "");
     await c.close();
   });
@@ -323,15 +332,13 @@ export async function startScenes({ open, prov, sb, check, mic, says, starts, cl
     await c.setOffline(true);
     await mic(p, "Start voice conversation");
     await p.waitForTimeout(1500);
-    const said = await p
-      .locator("[data-companion-composer]")
-      .evaluate((f) => f.parentElement.textContent);
+    const said = /I couldn't connect[^\n]*/.exec(await p.locator("body").innerText())?.[0] ?? "";
     await c.setOffline(false);
-    await p.waitForTimeout(1500);
+    await comeBack(p);
     const after = await series(p, 2, 200);
     expect(
       "without a network it says so; with it the next talks work",
-      after.length === 2,
+      after.length === 2 && /usual voice/.test(said),
       `"${said.slice(0, 110)}" ${line(after.map((r) => r.ready))}`,
     );
     await p.waitForTimeout(1500);
