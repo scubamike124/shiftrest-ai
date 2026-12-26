@@ -525,6 +525,29 @@ test("typing during an answer: it stops, its rest is not shown as the next one, 
   assert.equal(r.client.status, "waiting");
 });
 
+test("the talk breaks off before a typed message is taken: it is answered in writing, once", async () => {
+  for (const [end, again] of [
+    ["provider", ["And coffee?"]],
+    ["minutes", ["And coffee?"]],
+    ["consent", []],
+  ]) {
+    const r = rig();
+    await r.open("tap");
+    r.client.say("And coffee?");
+    r.client.end(end);
+    await r.pass(6000);
+    assert.deepEqual(r.out.unanswered, again, end);
+    assert.equal(r.out.ends.length, 1);
+  }
+  // Taken already: its answer has begun.
+  const r = rig();
+  await r.open("tap");
+  r.client.say("And coffee?");
+  r.pcs[0].says("response.created");
+  r.client.end("provider");
+  assert.deepEqual(r.out.unanswered, []);
+});
+
 test("typing in the first moment of an answer, before the page has noticed it: it stops too", async () => {
   const r = rig();
   await r.open("tap");
