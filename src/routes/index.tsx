@@ -183,7 +183,7 @@ function Hero({ ctaHref }: { ctaHref: string }) {
                   search={ctaSearch(ctaHref) as never}
                   className="group inline-flex items-center gap-2 rounded-full bg-foreground px-6 py-3.5 text-sm font-semibold text-background transition hover:opacity-90"
                 >
-                  {webCheckoutEnabled() ? "Start free — 14 days" : "Get started free"}
+                  Get started free
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                 </Link>
               </WebOnly>
@@ -579,14 +579,14 @@ function PricingPreview({ ctaHref }: { ctaHref: string }) {
       name: "Monthly",
       price: "$7.99",
       cadence: "/ month",
-      perks: ["14-day free trial", "All AI features"],
+      perks: ["All AI features", "Larger AI allowance"],
       featured: false,
     },
     {
       name: "Annual",
       price: "$49.99",
       cadence: "/ year",
-      perks: ["Save 48% vs monthly", "Priority AI capacity", "Everything in Monthly"],
+      perks: ["Everything in Monthly", "Save 48% vs monthly"],
       featured: true,
     },
   ];
@@ -675,16 +675,14 @@ function CtaBand({ ctaHref }: { ctaHref: string }) {
             Your next great week of sleep starts tonight.
           </h2>
           <p className="mt-5 text-lg text-muted-foreground">
-            {webCheckoutEnabled()
-              ? "Free for 14 days. No card games. Cancel from your account anytime."
-              : "Start with a free account. Premium plans include a 14-day free trial."}
+            Start with a free account and a daily AI allowance. No card needed.
           </p>
           <Link
             to={ctaHref}
             search={ctaSearch(ctaHref) as never}
             className="group mt-8 inline-flex items-center gap-2 rounded-full bg-foreground px-7 py-4 text-sm font-semibold text-background transition hover:opacity-90"
           >
-            {webCheckoutEnabled() ? "Start free trial" : "Create a free account"}
+            Create a free account
             <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </Link>
         </div>

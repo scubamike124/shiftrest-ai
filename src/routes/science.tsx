@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { WebOnly } from "@/components/native/WebOnly";
-import { webCheckoutEnabled } from "@/lib/billing-flags";
 
 export const Route = createFileRoute("/science")({
   head: () => ({
@@ -260,8 +259,8 @@ function SciencePage() {
               Step 1
             </p>
             <p className="mt-2 text-sm text-foreground/90">
-              We read your rotation, your sleep and wake times, and any
-              wearable signals you connect (Oura, Fitbit, Apple Health).
+              We read your rotation, your sleep and wake times, and your
+              sleep from Apple Health if you connect it in the iPhone app.
             </p>
           </li>
           <li className="rounded-2xl border border-border/50 bg-background/40 p-5">
@@ -373,7 +372,7 @@ function SciencePage() {
             search={{ mode: "signup" }}
             className="inline-flex items-center gap-2 rounded-full bg-foreground px-5 py-2.5 text-sm font-semibold text-background hover:opacity-90"
           >
-            {webCheckoutEnabled() ? "Start free — 14 days" : "Get started free"}
+            Get started free
           </Link>
         </WebOnly>
       </div>
