@@ -32,7 +32,7 @@ export const USUAL_VOICE_AFTER: ReadonlySet<LiveEnd> = new Set([
 ]);
 const USUAL = "Tap the mic and we go on with the usual voice.";
 
-export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> = {
+export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard" | "mic_silent", string>> = {
   connect_unheard: `I couldn't connect, so I didn't hear you. ${USUAL}`,
   no_speech: "I didn't hear anything. Tap the mic and try again.",
   minutes: `Your live voice minutes are used up. ${USUAL}`,
@@ -52,6 +52,8 @@ export const VOICE_LINES: Partial<Record<LiveEnd | "connect_unheard", string>> =
   mic_denied:
     "The microphone is off for RestPilot. Turn it on in your settings, or type your message.",
   mic_failed: "The microphone didn't start. Tap to try again, or type your message.",
+  mic_silent:
+    "No sound is coming from your microphone. Tap the mic to try again, or type your message.",
   mic_lost: "Your phone took the microphone away. Tap the mic to go on.",
   sound: "I stopped because the sound was interrupted. Tap the mic to go on.",
 };

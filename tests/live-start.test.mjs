@@ -79,8 +79,8 @@ test("recording is said when sound arrives, not when the microphone is promised"
     });
     return out;
   };
-  sound(0);
-  assert.equal(on, 0);
+  for (let i = 0; i < 60; i++) sound(0);
+  assert.equal(on, 0, "zeros are not a recording, however long they last");
   sound(0.0001);
   sound(0.2);
   assert.deepEqual([on, held.track, held.spoke()], [1, "track", true]);

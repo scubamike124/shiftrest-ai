@@ -29,6 +29,12 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {}
     await flush();
   };
   const mics = [];
+  /** How often a track cannot be put on the connection. */
+  const swaps = { fail: 0 };
+  const swapped = (pc) => async (x) => {
+    if (swaps.fail > 0 && swaps.fail--) throw new Error("InvalidStateError");
+    pc.sending = x;
+  };
   const log = [];
   const out = {
     answers: [],
@@ -49,8 +55,8 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {}
         return t.live ? "live" : "ended";
       },
       stop: () => (t.live = false),
-      addEventListener: (n, f) => (h[n] = f),
-      fire: (n) => h[n]?.(),
+      addEventListener: (n, f) => (h[n] ??= []).push(f),
+      fire: (n) => h[n]?.forEach((f) => f()),
     };
     return t;
   };
@@ -106,9 +112,9 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {}
         commands: [],
         closed: false,
         addEventListener: (n, f) => (h[n] = f),
-        addTrack: (t) => ((pc.sending = t), { replaceTrack: async (x) => void (pc.sending = x) }),
+        addTrack: (t) => ((pc.sending = t), { replaceTrack: swapped(pc) }),
         addTransceiver: () => ({
-          sender: { replaceTrack: async (x) => void (pc.sending = x) },
+          sender: { replaceTrack: swapped(pc) },
         }),
         createDataChannel: () => ({
           readyState: "open",
@@ -164,6 +170,7 @@ function rig({ mic = "ok", answer = null, quiet = false, micAfter = 0, more = {}
     out,
     audio,
     mics,
+    swaps,
     pcs,
     log,
     silent,
@@ -1247,6 +1254,143 @@ test("twenty talks one after the other, each prepared: nothing is left over", as
   closedAll(r);
 });
 
+/** A microphone whose sound begins when the test says so. */
+const ears = () => {
+  const e = { on: [] };
+  e.hears = (mic, onSound) => {
+    e.on.push(onSound);
+    return () => {};
+  };
+  return e;
+};
+const connected = async (r, n = 0) => {
+  await r.server({ t: "answer", sdp: "v=0" });
+  await r.server({ t: "ready" });
+  r.pcs[n].state("connected");
+  await r.flush();
+};
+
+test("listening is said only when sound comes from the microphone and goes out", async () => {
+  const e = ears();
+  const silent = [];
+  const r = rig({ more: { hears: e.hears, retries: 1, onSilent: (s) => silent.push(s) } });
+  void r.client.start("handsfree", {});
+  await r.flush();
+  await connected(r);
+  await r.pass(1000);
+  assert.equal(r.client.status, "connecting", "zeros first, as on an iPhone that has just begun");
+  assert.deepEqual(silent, []);
+  e.on[0]();
+  await r.flush();
+  assert.equal(r.client.status, "listening");
+  assert.deepEqual([r.mics.length, r.pcs.length, r.pcs[0].sending], [1, 1, r.mics[0]]);
+  r.client.end();
+  closedAll(r);
+});
+
+test("nothing but zeros: said soon, the microphone is opened once more, then a plain sentence and typing", async () => {
+  const e = ears();
+  const silent = [];
+  const make = () => rig({ more: { hears: e.hears, retries: 1, onSilent: (s) => silent.push(s) } });
+  const r = make();
+  void r.client.start("handsfree", {});
+  await r.flush();
+  await connected(r);
+  await r.pass(1600);
+  assert.deepEqual(silent, [true]);
+  await r.pass(1500);
+  assert.deepEqual(
+    r.mics.map((m) => m.live),
+    [false, true],
+  );
+  assert.equal(r.client.status, "connecting");
+  await r.pass(5100);
+  assert.equal(r.out.ends[0][0], "mic_failed");
+  assert.match(r.out.ends[0][1], /No sound is coming from your microphone.*type your message/);
+  assert.deepEqual([r.mics.length, r.pcs.length], [2, 1], "once, not for ever");
+  closedAll(r);
+
+  // The second one works.
+  e.on.length = 0;
+  const t = make();
+  void t.client.start("handsfree", {});
+  await t.flush();
+  await connected(t);
+  await t.pass(3100);
+  e.on[1]();
+  await t.flush();
+  assert.deepEqual([t.client.status, t.pcs[0].sending], ["listening", t.mics[1]]);
+  assert.equal(silent.at(-1), false);
+
+  // Talk again in the same call: the same rule.
+  const a = make();
+  e.on.length = 0;
+  void a.client.start("tap", {});
+  await a.flush();
+  e.on[0]();
+  await connected(a);
+  await a.server({ t: "text", who: "user", d: "Can I nap?" });
+  await a.reply();
+  assert.equal(a.client.status, "waiting");
+  void a.client.tap();
+  await a.flush();
+  assert.notEqual(a.client.status, "listening");
+  e.on[1]();
+  await a.flush();
+  assert.equal(a.client.status, "listening");
+});
+
+test("the microphone cannot be put on the connection: tried again, then another connection, then said", async () => {
+  const more = { hears: ears().hears, retries: 1, micKnown: () => true };
+  const start = async (fail) => {
+    const h = holding();
+    const r = rig({ more: { ...more, hold: h.hold } });
+    r.client.prepare();
+    await r.flush();
+    r.swaps.fail = fail;
+    void r.client.start("handsfree", {});
+    await r.flush();
+    return [r, h];
+  };
+  const [once] = await start(1);
+  await connected(once);
+  assert.deepEqual([once.client.status, once.pcs.length], ["listening", 1]);
+
+  const [twice] = await start(4);
+  assert.equal(twice.pcs.length, 2, "the prepared connection is given up for a new one");
+  await connected(twice, 1);
+  assert.equal(twice.client.status, "listening");
+
+  // From the kept words to the microphone itself: when that fails, the sound goes on the way it came.
+  const [kept, h] = await start(0);
+  h.spoken = true;
+  await connected(kept);
+  kept.swaps.fail = 2;
+  h.done();
+  await kept.flush();
+  assert.deepEqual(
+    [kept.pcs[0].sending, h.released, kept.client.status],
+    ["kept words", 0, "listening"],
+  );
+  kept.client.end();
+  assert.equal(h.released, 1);
+  closedAll(kept);
+
+  // Talk again: no other connection can help in the middle of a talk.
+  const t = rig({ more: { retries: 1 } });
+  await t.open("tap");
+  await t.server({ t: "text", who: "user", d: "Can I nap?" });
+  await t.reply();
+  t.swaps.fail = 9;
+  await t.client.tap();
+  await t.flush();
+  assert.deepEqual(
+    t.out.ends.map(([e]) => e),
+    ["mic_failed"],
+  );
+  closedAll(t);
+});
+
 test("the microphone is on the screen in every moment, red only when it is on, with its own Cancel", () => {
   const src = read("src/components/companion/LiveCompanion.tsx");
   const button = src.slice(
@@ -1259,7 +1403,7 @@ test("the microphone is on the screen in every moment, red only when it is on, w
   assert.match(button, /micOn &&\s*"bg-rose-500/);
   assert.match(
     src,
-    /const micOn = live\.status === "listening" \|\| \(connecting && live\.recording\);/,
+    /const micOn = !live\.silent && \(live\.status === "listening" \|\| \(connecting && live\.recording\)\);/,
   );
   assert.doesNotMatch(src, /Connecting…/);
   const words = src.slice(

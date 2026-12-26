@@ -11,7 +11,7 @@ import {
 import { mixer } from "@/lib/sounds/mixer";
 import { watchHeadphones } from "./headphones";
 import { createAccessTokenCache } from "@/lib/companion/access-token-cache";
-import { holdSpeech } from "./held-speech";
+import { hearsSound, holdSpeech } from "./held-speech";
 import {
   LiveClient,
   type AnswerNumbers,
@@ -102,6 +102,8 @@ export function useLiveVoice(handlers: LiveHandlers) {
   /** While connecting: what is said now is kept. */
   const [recording, setRecording] = useState(false);
   const [slow, setSlow] = useState(false);
+  /** The microphone is open, and no sound at all comes from it. */
+  const [silent, setSilent] = useState(false);
 
   /** One talk: its client, and what is measured of it. Made before the tap, so that the tap starts it at once. */
   const makeTalk = useCallback((): Talk | null => {
@@ -154,7 +156,16 @@ export function useLiveVoice(handlers: LiveHandlers) {
         const ctx = getSharedAudioContext();
         return ctx && holdSpeech(ctx, mic, onRecording);
       },
+      hears: (mic, onSound) => {
+        const ctx = getSharedAudioContext();
+        try {
+          return ctx && hearsSound(ctx, mic, onSound);
+        } catch {
+          return null;
+        }
+      },
       onRecording: () => setRecording(true),
+      onSilent: setSilent,
       quiet: () => h.current.quiet(),
       getUserMedia: (c) =>
         navigator.mediaDevices?.getUserMedia
@@ -195,6 +206,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
           setSlow(false);
           setRecording(false);
         }
+        if (s !== "connecting" && s !== "listening") setSilent(false);
         if (s === "listening") void headphones?.look();
         setStatus(s);
       },
@@ -336,6 +348,7 @@ export function useLiveVoice(handlers: LiveHandlers) {
     denied,
     recording,
     slow,
+    silent,
     active: status !== "idle",
     audioElement,
     start,

@@ -87,7 +87,7 @@ async function open({ handsFree = false, mic = "ok", wait, headphones = false } 
         await ctx.resume();
         const out = ctx.createMediaStreamDestination();
         const zeros = ctx.createConstantSource();
-        zeros.offset.value = 1e-5; // a real microphone is never quite silent
+        zeros.offset.value = probe.dead ? 0 : 1e-5; // a real microphone is never quite silent
         zeros.connect(out);
         zeros.start();
         probe.out = out;
