@@ -162,6 +162,7 @@ export async function runConversation(rig: CheckRig, step: CheckStep): Promise<C
     onText: (who, d) => {
       if (who === "assistant") reply += d;
     },
+    onUnanswered: () => {},
     onUserTurn: () => {},
     onCrisis: () => {},
     onEnd: (e) => (ended = e),

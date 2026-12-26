@@ -32,6 +32,7 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
   await post("/auth/v1/signup", { email, password: "abcdefgh1" });
   const session = await post("/auth/v1/verify", { email, token: "123456" });
   await post("/rest/v1/user_prefs", { user_id: session.user.id, consent_json: consent });
+  const asked = [];
   const c = await br.newContext({
     viewport: { width: 393, height: 852 },
     isMobile: true,
@@ -51,8 +52,31 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
     delete back["content-length"];
     return r.fulfill({ status: x.status, headers: back, body: Buffer.from(await x.arrayBuffer()) });
   });
+  // Typed messages outside of a talk: the answer in writing, and its sound.
+  await c.route("**/api/ai", (r) => {
+    asked.push("text answer");
+    const e = { choices: [{ delta: { content: "Written answer." }, finish_reason: "stop" }] };
+    return r.fulfill({
+      headers: { "content-type": "text/event-stream" },
+      body: `data: ${JSON.stringify(e)}\n\ndata: [DONE]\n\n`,
+    });
+  });
+  await c.route("**/api/tts", (r) =>
+    r.fulfill({
+      headers: { "content-type": "audio/mpeg", "x-tts-provider": "openai" },
+      body: readFileSync(new URL("../../public/lab/nap.mp3", import.meta.url)),
+    }),
+  );
   await c.addInitScript(
     ([s, handsFree, mic]) => {
+      localStorage.setItem("restpilot.testVoice", "B"); // remembered from before; it must not matter
+      // Every message that ever appears over the page.
+      window.toasts = [];
+      new MutationObserver((list) => {
+        for (const m of list)
+          for (const n of m.addedNodes)
+            if (n.matches?.("[data-sonner-toast]")) window.toasts.push(n.textContent);
+      }).observe(document, { childList: true, subtree: true });
       localStorage.setItem("sb-127-auth-token", JSON.stringify(s));
       const probe = (window.probe = { mics: [], handsFree, loudAt: null, quietAt: null });
       navigator.mediaDevices.getUserMedia = async () => {
@@ -105,7 +129,6 @@ async function open({ handsFree = false, mic = "ok", wait } = {}) {
   );
   const p = await c.newPage();
   const errors = [];
-  const asked = [];
   p.on("request", (r) => asked.push(r.url()));
   p.on("pageerror", (e) => errors.push(String(e).slice(0, 200)));
   await p.goto(`${site}/companion`);
@@ -188,17 +211,16 @@ for (const handsFree of +count ? [false, true] : []) {
   await c.close();
 }
 
-// Answers of 30 s with a pause of 2.5 s in the middle, three in a row, with each voice.
+// Answers of 30 s with a pause of 2.5 s in the middle, three in a row.
 if (process.env.LONG) {
   const { opts, reply } = prov.state;
   prov.state.opts = { ...opts, answerMs: 30_000, holeMs: 2500 };
   prov.state.reply = "Sleep before you go, and dim the lights. ".repeat(10);
-  for (const voice of ["Voice A", "Voice B"])
+  {
     for (const handsFree of [false, true]) {
       const { p, c } = await open({ handsFree });
       const heard = [];
       try {
-        await mic(p, voice);
         await mic(p, "Start voice conversation");
         for (let n = 0; n < 3; n++) {
           if (n && !handsFree) {
@@ -219,12 +241,13 @@ if (process.env.LONG) {
         console.log(String(e).slice(0, 300));
       }
       check(
-        `${voice}, ${handsFree ? "hands-free" : "tap"}: three answers of 30 s are heard to their end`,
+        `${handsFree ? "hands-free" : "tap"}: three answers of 30 s are heard to their end`,
         heard.length === 3 && heard.every((ms) => ms > 29_000),
         heard.join(" "),
       );
       await c.close();
     }
+  }
   Object.assign(prov.state, { opts, reply });
 }
 
@@ -306,7 +329,7 @@ prov.state.textLateMs = 500;
   const { p, c } = await open();
   await mic(p, "Start voice conversation");
   await p
-    .getByText("Voice A could not start: the voice service refused (503")
+    .getByText("The live voice could not start: the voice service refused (503")
     .first()
     .waitFor({ timeout: 10_000 });
   check(
@@ -318,16 +341,10 @@ prov.state.textLateMs = 500;
 prov.state.refuse = {};
 {
   const { p, c } = await open({ handsFree: true });
-  const before = prov.log.filter((l) => l.what === "start" && l.engine === "gateway").length;
-  await p.getByRole("button", { name: "Voice B" }).tap();
   await mic(p, "Start voice conversation");
   await says(p, "Listening…");
   await p.evaluate(() => window.probe.ask());
   await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
-  check(
-    "Voice B is the other service",
-    prov.log.filter((l) => l.what === "start" && l.engine === "gateway").length === before + 1,
-  );
   // A second page of the same account takes over: never "somewhere else". One call at a time.
   const q = await c.newPage();
   await q.goto(`${site}/companion`);
@@ -341,6 +358,143 @@ prov.state.refuse = {};
     timeout: 20_000,
   });
   check("a second talk of the same account takes over, and the first one ends", true);
+  await c.close();
+}
+{
+  // Talking and typing in one conversation, in every order, twice in a row, in one page.
+  const { typedReply } = prov.state;
+  const { p, c, errors, asked, user } = await open();
+  const base = starts() - closes();
+  const type = async (text) => {
+    await p.getByPlaceholder("Type a message").fill(text);
+    await p.getByRole("button", { name: "Send", exact: true }).tap();
+  };
+  const ask = async () => {
+    await says(p, "Listening…");
+    await p.evaluate(() => window.probe.ask());
+    await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+  };
+  const count = (t) => p.getByText(t, { exact: true }).count();
+  const shows = async (t, n) => {
+    await p.waitForFunction(
+      ([t, n]) => document.querySelector('[role="log"]').innerText.split(t).length > n,
+      [t, n],
+      { timeout: 15_000 },
+    );
+  };
+  const quiet = () =>
+    p.waitForFunction(() => performance.now() - window.probe.quietAt > 1500, null, {
+      timeout: 20_000,
+    });
+  let spoken = 0;
+  let written = 0;
+  const step = async (name, work) => {
+    let ok = true;
+    let why = "";
+    try {
+      await work();
+    } catch (e) {
+      ok = false;
+      why = String(e).slice(0, 200);
+      await p.screenshot({ path: `${process.env.SHOTS ?? "."}/fail-type.png` });
+    }
+    const over = await p.evaluate(() => window.toasts);
+    check(name, ok && over.length === 0, [why, ...over].join(" "));
+  };
+  for (const round of [1, 2]) {
+    await step(`${round}. talk, type, talk: the same voice answers all three`, async () => {
+      await mic(p, "Start voice conversation");
+      await ask();
+      await says(p, "Tap the mic to go on");
+      await p.evaluate(() => (window.probe.loudAt = null));
+      await type("And coffee?");
+      await shows(typedReply, spoken++);
+      await p.waitForFunction(() => window.probe.loudAt !== null, null, { timeout: 15_000 });
+      if (process.env.SHOTS && round === 1)
+        await p.screenshot({ path: `${process.env.SHOTS}/companion-typed-in-talk.png` });
+      await says(p, "Tap the mic to go on");
+      await mic(p, "Talk again");
+      await ask();
+    });
+    await step(
+      `${round}. type during an answer: it stops, and the typed one is answered`,
+      async () => {
+        await type("Shorter, please.");
+        await shows(typedReply, spoken++);
+        await says(p, "Tap the mic to go on");
+        await quiet();
+        await p
+          .getByRole("button", { name: "Start voice conversation" })
+          .waitFor({ timeout: 20_000 });
+      },
+    );
+    await step(
+      `${round}. type while it connects: answered in writing; then a talk starts`,
+      async () => {
+        await mic(p, "Start voice conversation");
+        await says(p, "Connecting…");
+        await type("Are you there?");
+        await shows("Written answer.", written++);
+        await mic(p, "Start voice conversation"); // also while the written answer is being read out
+        await ask();
+        await quiet();
+      },
+    );
+    await step(`${round}. leave in the middle of a talk and come back: a talk starts`, async () => {
+      await p.locator("[data-bottom-nav]").getByText("Home").tap();
+      await p.waitForURL(/dashboard/, { timeout: 30_000 });
+      await p.waitForTimeout(1000);
+      await p.locator("[data-bottom-nav]").getByText("Companion").tap();
+      await p.locator("[data-companion-composer]").waitFor({ timeout: 30_000 });
+      await mic(p, "Start voice conversation");
+      await ask();
+      await p
+        .getByRole("button", { name: "Start voice conversation" })
+        .waitFor({ timeout: 20_000 });
+      spoken = written = 0; // a new conversation
+    });
+    await step(`${round}. hands-free on, talk, type, talk, off, type`, async () => {
+      await p.locator("#hands-free-toggle").tap();
+      await mic(p, "Start voice conversation");
+      await ask();
+      await quiet();
+      await type("And coffee?");
+      await shows(typedReply, spoken++);
+      await quiet();
+      await ask();
+      await quiet();
+      await mic(p, "End voice conversation");
+      await p.locator("#hands-free-toggle").tap();
+      await type("Thank you.");
+      await shows("Written answer.", written++);
+    });
+  }
+  await step(
+    "a voice service that does not take a typed message: answered in writing",
+    async () => {
+      const { opts } = prov.state;
+      prov.state.opts = { ...opts, deaf: true };
+      await mic(p, "Start voice conversation");
+      await ask();
+      await quiet();
+      await type("Hello?");
+      await shows("Written answer.", written++);
+      prov.state.opts = opts;
+    },
+  );
+  await p.waitForTimeout(2500);
+  const mine = ((await (await fetch(`${sb}/__state`)).json()).T.ai_log ?? []).filter(
+    (r) => r.intent === "live_voice" && r.user_id === user,
+  );
+  check(
+    "after all that nothing is left open, no microphone, no call, and no message lay over the page",
+    mine.every((r) => r.status === "ok") &&
+      starts() - closes() <= base &&
+      (await p.evaluate(() => window.probe.mics.every((t) => t.readyState === "ended"))) &&
+      (await count("Are you there?")) <= 1 &&
+      errors.length === 0,
+    `${mine.filter((r) => r.status !== "ok").length} open, ${starts() - closes() - base} running, ${asked.filter((a) => a === "text answer").length} in writing ${errors.join(" ")}`,
+  );
   await c.close();
 }
 {

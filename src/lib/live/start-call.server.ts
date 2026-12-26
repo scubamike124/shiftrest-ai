@@ -31,6 +31,7 @@ import {
   type RealtimeUsage,
 } from "./live-pricing";
 import { endLostCalls, isCallId, openVoiceCall, voiceTimeLeft } from "./voice-minutes.server";
+import { LIVE_ENGINE } from "./live-access.server";
 import { liveVoice } from "./live-voices";
 import { BUDGET_USD, spentUsd } from "./voice-money.server";
 
@@ -50,7 +51,15 @@ const SAY = {
   budget: "The $1.00 for voice tests is used up. You can keep typing.",
   replaced: "This talk was ended because a newer one has started. Tap to talk again.",
 } as const;
-export const VOICE_NAMES: Record<LiveEngine, string> = { direct: "Voice A", gateway: "Voice B" };
+const NOT_NOW = {
+  error: "Voice is temporarily unavailable. Please try again in a moment.",
+  code: AI_REFUSAL.BUDGET_UNAVAILABLE,
+  retryable: true,
+};
+export const VOICE_NAMES: Record<LiveEngine, string> = {
+  direct: "The live voice",
+  gateway: "The second live voice",
+};
 const KEY_NAMES: Record<LiveEngine, string> = {
   direct: "OPENAI_API_KEY",
   gateway: "LOVABLE_API_KEY",
@@ -82,7 +91,7 @@ const json = (status: number, body: Record<string, unknown>) =>
   });
 
 /**
- * Can this tester start a call with at least one of the two voices? When not (money or minutes used up, or no
+ * Can this tester start a call? When not (money or minutes used up, or no
  * key), the Companion of before comes back. Throws when it cannot be known.
  */
 export async function voiceReady(admin: SupabaseClient, userId: string): Promise<boolean> {
@@ -90,9 +99,8 @@ export async function voiceReady(admin: SupabaseClient, userId: string): Promise
   const [spent, time] = await Promise.all([spentUsd(admin), voiceTimeLeft(admin, userId)]);
   return (
     time.seconds >= LIVE_LIMITS.SHORTEST_CALL_SECONDS &&
-    (["direct", "gateway"] as const).some(
-      (e) => engineKey(e) && spent + bookedUsd(e, LIVE_LIMITS.BLOCK_SECONDS, 0) <= BUDGET_USD,
-    )
+    !!engineKey(LIVE_ENGINE) &&
+    spent + bookedUsd(LIVE_ENGINE, LIVE_LIMITS.BLOCK_SECONDS, 0) <= BUDGET_USD
   );
 }
 
@@ -193,11 +201,7 @@ export async function startLiveCall(
   };
   if (promptR.status === "rejected" || opened === undefined) {
     await release(0, { refused: "not_ready" });
-    return json(503, {
-      error: "Voice is temporarily unavailable. Please try again in a moment.",
-      code: AI_REFUSAL.BUDGET_UNAVAILABLE,
-      retryable: true,
-    });
+    return json(503, NOT_NOW);
   }
   if (typeof opened === "string")
     return json(opened === "replaced" ? 409 : 429, {
@@ -259,13 +263,16 @@ export async function startLiveCall(
 
   const startMs = Date.now() - startedAt;
   // From here on the row knows the call at the provider, so that it can be ended without this server.
-  if (!(await voiceCall.began(control.created.session.id).catch(() => false))) {
+  const known = await voiceCall.began(control.created.session.id).catch(() => null);
+  if (!known) {
     keepAlive(
       request,
       control.close().catch(() => undefined),
     );
     await release(direct ? 0 : bookedUsd("gateway", 0, 0), { refused: "replaced" });
-    return json(409, { error: SAY.replaced, code: "live_voice_replaced" });
+    return known === null
+      ? json(503, NOT_NOW)
+      : json(409, { error: SAY.replaced, code: "live_voice_replaced" });
   }
   const page = pageStream(request);
   const usage: (RealtimeUsage & { status?: string })[] = [];

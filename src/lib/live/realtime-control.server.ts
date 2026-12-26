@@ -62,6 +62,7 @@ type Event = {
   delta?: string;
   transcript?: string;
   item_id?: string;
+  item?: { id?: string; content?: { text?: string }[] };
   usage?: unknown;
   error?: { code?: string; type?: string };
   response?: { status?: string; usage?: unknown };
@@ -83,6 +84,16 @@ export function translate(e: Event, heard: Set<string>): Record<string, unknown>
           : [{ type: "session.input_transcript.delta", delta: e.transcript }]),
         ...(e.usage ? [{ type: "usage", usage: { transcription: e.usage } }] : []),
       ];
+    // Typed by the user in the page during the talk (LiveClient.say); the service names it more than once.
+    case "conversation.item.created":
+    case "conversation.item.added":
+    case "conversation.item.done": {
+      const id = e.item?.id;
+      const text = e.item?.content?.[0]?.text;
+      if (!id?.startsWith("typed_") || !text || heard.has(id)) return [];
+      heard.add(id);
+      return [{ type: "session.input_transcript.delta", delta: text, typed: true }];
+    }
     case "response.output_audio_transcript.delta":
       return [{ type: "session.output_transcript.delta", delta: e.delta }];
     case "response.done":

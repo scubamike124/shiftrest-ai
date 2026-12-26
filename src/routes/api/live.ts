@@ -13,7 +13,7 @@ async function tester(request: Request): Promise<string | null> {
 
 /**
  * The live voice in the Companion, for testers only.
- * POST: one call (src/lib/live). Body: { sdp, messages, localTime, timezone }; x-live-engine names the voice.
+ * POST: one call (src/lib/live). Body: { sdp, call, messages, localTime, timezone }.
  * PUT: the page says that its call is over, however it ended: the call is closed here, whatever has become of
  * the server that ran it, and its numbers are kept (times, lengths, codes; never a word that was said).
  */
@@ -25,10 +25,8 @@ export const Route = createFileRoute("/api/live")({
         if (!userId) return notFound();
         const { LIVE_ENGINE } = await import("@/lib/live/live-access.server");
         const { startLiveCall } = await import("@/lib/live/start-call.server");
-        const asked = request.headers.get("x-live-engine");
-        const engine = asked === "direct" || asked === "gateway" ? asked : LIVE_ENGINE;
         const { keepAlive } = await import("@/lib/api/keep-alive.server");
-        const started = startLiveCall(request, userId, { engine });
+        const started = startLiveCall(request, userId, { engine: LIVE_ENGINE });
         // A page that goes away while the call is being connected must not leave it half begun.
         keepAlive(request, started);
         return started;

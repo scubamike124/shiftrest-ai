@@ -249,15 +249,24 @@ function timeGreeting(name: string): { hi: string; sub: string } {
  * tester or admin role asks the server for the live voice under test; for anybody else nothing differs,
  * not even a request.
  */
+const LIVE_BEFORE = "restpilot.liveVoice";
 function Companion() {
   const role = useKnownRole();
   const [live, setLive] = useState(false);
   const asked = useRef(false);
   useEffect(() => {
-    if (!role || asked.current) return;
+    // Remembered on the device: a tester who comes back must not start with the other page, which would
+    // be exchanged under their finger a second later.
+    const before = localStorage.getItem(LIVE_BEFORE) === "1";
+    if (before && !asked.current) setLive(true);
+    if ((!role && !before) || asked.current) return;
     asked.current = true;
     void hasLiveVoice()
-      .then(setLive)
+      .then((on) => {
+        if (on) localStorage.setItem(LIVE_BEFORE, "1");
+        else localStorage.removeItem(LIVE_BEFORE);
+        setLive(on);
+      })
       .catch(() => undefined);
   }, [role]);
   if (!live) return <CompanionPage />;

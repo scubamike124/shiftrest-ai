@@ -36,6 +36,8 @@ export type LiveClientDeps = {
   createPeer(): RTCPeerConnection;
   onStatus(s: LiveStatus): void;
   onText(who: "user" | "assistant", delta: string): void;
+  /** A typed message the voice service has not taken: the page answers it as text. */
+  onUnanswered(text: string): void;
   /** One finished thing the user said (for sounds, timers and other actions). */
   onUserTurn(text: string): void;
   onCrisis(): void;
@@ -66,8 +68,12 @@ const OLD_MAX_MS = 4000;
 /** Text that arrives this soon after an answer, or after a tap into it, still belongs to it. */
 const OLD_TEXT_MS = 2000;
 const POLL_MS = 150;
+/** A typed message must be taken by the voice service this fast. */
+const TYPED_MS = 5000;
+/** An answer that was cancelled for it is over by then, whether the service has said so or not. */
+const CANCEL_MS = 1000;
 /** Fast speech. The first answer on an iPhone took 45 ms a character, heard to its end. */
-export const MS_PER_CHAR = 30;
+export const MS_PER_CHAR = 38;
 const QUIET_LEVEL = 0.003;
 const VOICE_LEVEL = 0.01;
 /** Sound that lasts for this many polls is an answer; less can be a short "mm-hm". */
@@ -87,6 +93,8 @@ type ServerEvent = {
   sdp?: string;
   who?: "user" | "assistant";
   d?: string;
+  /** Typed, not spoken: the page shows it already. */
+  typed?: boolean;
   reason?: LiveEnd;
 };
 
@@ -116,6 +124,10 @@ export class LiveClient {
   private earlyAt = 0;
   private loudPolls = 0;
   private quietPolls = 0;
+  /** The voice service is making an answer; it tells so on the data channel. */
+  private answering = false;
+  /** A typed message on its way; `asked` once its answer has been asked for. */
+  private typed: { text: string; asked: boolean; stale: boolean } | null = null;
   /** For the numbers of an answer: when the user was last heard, and when the answer. */
   private ownAt: number | null = null;
   private soundAt: number | null = null;
@@ -148,6 +160,8 @@ export class LiveClient {
     this.early = "";
     this.loudPolls = this.quietPolls = 0;
     this.oldTextUntil = 0;
+    this.answering = false;
+    this.typed = null;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
     const micP = this.d.getUserMedia(MIC); // before any await
@@ -184,6 +198,9 @@ export class LiveClient {
       });
       this.sender = pc.addTrack(mic.getAudioTracks()[0], mic);
       this.dc = pc.createDataChannel("oai-events");
+      this.dc.addEventListener("message", (e) => {
+        if (mine()) this.serviceSays(String(e.data));
+      });
       await pc.setLocalDescription(await pc.createOffer());
       await gathered(pc);
       if (!mine()) return;
@@ -249,6 +266,46 @@ export class LiveClient {
     this.waitForSpeech();
   }
 
+  /**
+   * A typed message in the running talk: it is answered by the same voice, and an answer that is being
+   * spoken stops for it. False when this cannot be done now; the caller then answers it as text.
+   */
+  say(text: string): boolean {
+    if (!this.ready || this.status === "connecting" || this.closing) return false;
+    if (this.dc?.readyState !== "open") return false;
+    this.clear("noSpeech");
+    this.clear("keepOpen");
+    if (this.mode === "tap") this.closeMic();
+    if (this.replyStarted) this.answered();
+    this.oldIsOver();
+    this.replyStarted = false;
+    this.early = this.userText = "";
+    const typed = { text, asked: false, stale: this.answering };
+    this.typed = typed;
+    this.command({
+      type: "conversation.item.create",
+      item: {
+        id: `typed_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text }],
+      },
+    });
+    if (this.answering) {
+      this.command({ type: "response.cancel" });
+      this.command({ type: "output_audio_buffer.clear" });
+      this.after(CANCEL_MS, () => this.askForAnswer(typed));
+    } else this.askForAnswer(typed);
+    this.after(TYPED_MS, () => {
+      if (this.typed !== typed) return;
+      this.typed = null;
+      this.finish("user");
+      this.d.onUnanswered(text);
+    });
+    this.set("thinking");
+    return true;
+  }
+
   end(why: LiveEnd = "user"): void {
     if (this.active) this.finish(why);
   }
@@ -279,8 +336,10 @@ export class LiveClient {
     else if (e.t === "ready") {
       this.ready = true;
       this.maybeReady();
-    } else if (e.t === "text" && e.who && e.d) this.text(e.who, e.d);
-    else if (e.t === "crisis") {
+    } else if (e.t === "text" && e.who && e.d) {
+      // The rest of an answer that has made way for a typed message does not belong to the next one.
+      if (!e.typed && !(e.who === "assistant" && this.typed?.stale)) this.text(e.who, e.d);
+    } else if (e.t === "crisis") {
       this.d.audio.muted = true;
       this.d.onCrisis();
       this.finish("crisis");
@@ -291,6 +350,29 @@ export class LiveClient {
       if (this.status !== "speaking" && this.status !== "thinking" && !this.early)
         this.finish(this.closing);
     } else if (e.t === "end") this.finish(e.reason ?? "provider");
+  }
+
+  private askForAnswer(typed: { asked: boolean }) {
+    if (this.typed !== typed || typed.asked) return;
+    typed.asked = true;
+    this.command({ type: "response.create" });
+  }
+
+  /** What the voice service says on the data channel; only the beginning and end of an answer matter. */
+  private serviceSays(data: string) {
+    let type: unknown;
+    try {
+      type = (JSON.parse(data) as { type?: unknown }).type;
+    } catch {
+      return;
+    }
+    if (type === "response.created") {
+      this.answering = true;
+      if (this.typed?.asked) this.typed = null;
+    } else if (type === "response.done") {
+      this.answering = false;
+      if (this.typed) this.askForAnswer(this.typed);
+    }
   }
 
   private maybeReady() {
