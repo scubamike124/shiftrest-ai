@@ -24,6 +24,7 @@ const page = () => {
       window.event(id, "done");
     };
     const speak = (o, what) => {
+      if (playing) return void setTimeout(() => speak(o, what), 50); // one answer after the other
       const osc = ctx.createOscillator(),
         g = ctx.createGain();
       osc.frequency.value = 220;

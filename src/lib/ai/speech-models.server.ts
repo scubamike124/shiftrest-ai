@@ -31,9 +31,11 @@ export function resetSpeechModels(): void {
   refusedUntil.read = refusedUntil.listen = 0;
 }
 
+/** "There is no such model": never the fault of the request. */
+export const gone = (status: number) => status === 404 || status === 410;
+
 /** "I do not offer this": nothing was generated. Also what an invalid request gets, so both are asked. */
-export const refused = (status: number) =>
-  status === 400 || status === 404 || status === 410 || status === 422;
+export const refused = (status: number) => gone(status) || status === 400 || status === 422;
 
 /** Will the next one be asked first? */
 export const nextInUse = (role: SpeechRole) =>
@@ -50,6 +52,8 @@ export async function withSpeechModel<T extends { res: Response }>(
   if (onlyNext || nextInUse(role)) return { ...(await ask(m.next, true)), model: m.next };
   const first = await ask(m.now, false);
   if (!refused(first.res.status)) return { ...first, model: m.now };
+  // "There is no such model": remembered whatever becomes of the next one, so that nobody waits twice.
+  if (gone(first.res.status)) refusedUntil[role] = Date.now() + REFUSED_MS;
   const second = await ask(m.next, true);
   // Both refuse: it is the request, not the model.
   if (refused(second.res.status)) {

@@ -52,8 +52,9 @@ const SUM_MS = 20_000;
 const PAGE = 1000;
 const MAX_PAGES = 5;
 
-let pausedUntil = 0;
-let failures = 0;
+/** Without credits nothing at the gateway answers; another failure is one of a service ("tts", ...). */
+let creditsOutUntil = 0;
+const down = new Map<string, { failures: number; until: number }>();
 /** What all servers have booked, as far as this one knows. */
 let sum: { usd: number; at: number } | null = null;
 let reading: Promise<number> | null = null;
@@ -62,7 +63,8 @@ let taken = 0;
 let unwritten = 0;
 /** Test hook. */
 export function resetFallback(): void {
-  pausedUntil = failures = taken = unwritten = 0;
+  creditsOutUntil = taken = unwritten = 0;
+  down.clear();
   sum = reading = null;
 }
 
@@ -201,7 +203,9 @@ export async function gatewayOrDirect(
   if (!key) return { res: await gateway(f.signal), direct: false };
   let failed: Response | null = null;
   let thrown: unknown = null;
-  if (Date.now() >= pausedUntil) {
+  const state = down.get(f.service) ?? { failures: 0, until: 0 };
+  down.set(f.service, state);
+  if (Date.now() >= Math.max(creditsOutUntil, state.until)) {
     // Only the wait for the beginning is bounded; the answer itself may take as long as it takes.
     const late = new AbortController();
     const timer = f.gatewayMs ? setTimeout(() => late.abort(), f.gatewayMs) : undefined;
@@ -209,7 +213,7 @@ export async function gatewayOrDirect(
       const signal = f.signal ? AbortSignal.any([f.signal, late.signal]) : late.signal;
       const res = await gateway(signal);
       if (!gatewayIsDown(res.status) && !f.alsoDown?.(res.status)) {
-        failures = 0;
+        state.failures = 0;
         return { res, direct: false };
       }
       failed = res;
@@ -221,8 +225,10 @@ export async function gatewayOrDirect(
     }
     const { notifyOwnerAsync } = await import("@/lib/ops/alert.server");
     const credits = failed?.status === 402;
-    if (credits) pausedUntil = Date.now() + CREDITS_PAUSE_MS;
-    else if (++failures >= 2) pausedUntil = Date.now() + DOWN_PAUSE_MS;
+    if (credits) creditsOutUntil = Date.now() + CREDITS_PAUSE_MS;
+    // A refusal says nothing about the next request.
+    else if ((!failed || gatewayIsDown(failed.status)) && ++state.failures >= 2)
+      state.until = Date.now() + DOWN_PAUSE_MS;
     notifyOwnerAsync({
       severity: credits ? "critical" : "error",
       service: f.service,
