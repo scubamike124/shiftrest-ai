@@ -297,7 +297,7 @@ prov.state.textLateMs = 500;
   await p.getByText("Microphone is blocked.").waitFor({ timeout: 10_000 });
   check(
     "microphone refused: said plainly, no call; typing still works",
-    starts() === n && (await p.getByPlaceholder("Message your Companion").isEnabled()),
+    starts() === n && (await p.getByPlaceholder("Type a message").isEnabled()),
   );
   await c.close();
 }

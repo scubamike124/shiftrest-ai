@@ -62,6 +62,8 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
     stall: {},
     /** The voice answer stops arriving for this long in the middle of every clip (ms). */
     pauseMs: 0,
+    /** The answer ends at the length limit. */
+    cut: false,
     log: [],
     transcript: "I just got home from a long shift and I can't switch off.",
     reply: REPLY,
@@ -151,7 +153,7 @@ export async function startServer({ outDir = join(HERE, "out"), delays = {}, pcm
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`);
           await sleep(state.delays.aiTokenGap);
         }
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: state.cut ? "length" : "stop" }] })}\n\n`);
         res.write("data: [DONE]\n\n");
         return res.end();
       }

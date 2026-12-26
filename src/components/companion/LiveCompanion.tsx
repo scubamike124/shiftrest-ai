@@ -77,7 +77,7 @@ import {
   ttsBadgeLabel,
   ttsReasonMessage,
 } from "@/lib/companion/tts-fetch";
-import { EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
+import { CUT_REPLY_LINE, EMPTY_REPLY_MESSAGE, isEmptyReply } from "@/lib/companion/reply-guard";
 import { bulletsToProse } from "@/lib/companion/speech-normalize";
 import { consentTapOutcome, preloadConsent } from "@/lib/companion/consent-gate";
 import { StreamingChunker, type SpeechChunk } from "@/lib/companion/speech-chunker";
@@ -243,6 +243,8 @@ export function LiveCompanion() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  /** The message box stays in view, so a typed question brings its growing answer into view as well. */
+  const followRef = useRef(false);
 
   // Talking: one live call over WebRTC for both modes (lib/live). Typed messages keep their own
   // way: handleSend, /api/ai and speak().
@@ -479,6 +481,7 @@ export function LiveCompanion() {
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+    if (followRef.current) listRef.current?.scrollIntoView({ block: "end" });
   }, [messages, sending]);
 
   // One-time greeting on entry. We render greeting text immediately but DO
@@ -645,6 +648,7 @@ export function LiveCompanion() {
 
   /** The mic button and the picture. Everything up to live.start() stays inside the tap. */
   async function handleMicTap() {
+    followRef.current = false;
     micTapRef.current = true;
     if (live.active) {
       live.tap();
@@ -836,9 +840,7 @@ export function LiveCompanion() {
     live.end(); // typing takes over from talking
     const baseMessages: Msg[] = [...messages, { role: "user", content: text }];
     setMessages(baseMessages);
-    // The message box stays in view, so a typed question brings its answer into view as well.
-    if (!microphone && !crisis)
-      requestAnimationFrame(() => listRef.current?.scrollIntoView?.({ block: "end" }));
+    followRef.current = !microphone && !crisis;
     setInput("");
     // Phase E — clear any prior "Voice unavailable" badge as a new turn begins.
     setVoiceStatus((s) => (s === "failed" ? "idle" : s));
@@ -1053,6 +1055,7 @@ export function LiveCompanion() {
       const decoder = new TextDecoder();
       let buffer = "";
       let assistant = "";
+      let cut = false;
       let done = false;
 
       while (!done) {
@@ -1098,11 +1101,18 @@ export function LiveCompanion() {
             // Start synthesis at the model's stop frame, even if usage or [DONE]
             // is delayed. Keep reading for accounting. A second flush is empty.
             const final = choice?.finish_reason === "stop";
+            if (choice?.finish_reason === "length") cut = true;
             if (delta || final) speakChunks(chunker.push(delta ?? "", final));
           } catch {
             /* noop */
           }
         }
+      }
+      // Stopped at the length limit in the middle of a sentence: never without a word about it.
+      if (cut && !isEmptyReply(assistant)) {
+        assistant += CUT_REPLY_LINE;
+        setMessages([...baseMessages, { role: "assistant", content: assistant }]);
+        speakChunks(chunker.push(CUT_REPLY_LINE));
       }
       // Flush whatever is left of the reply (the last, possibly short, sentence).
       speakChunks(chunker.flush());
@@ -1580,16 +1590,6 @@ export function LiveCompanion() {
           </div>
         )}
 
-        {companionOn && messages.length >= 2 && messages.length <= 6 && (
-          <div className="sticky top-[env(safe-area-inset-top,0px)] z-10 -mx-1 mb-1 bg-gradient-to-b from-background/80 to-transparent px-1 pb-2 pt-1 backdrop-blur-sm">
-            <CompanionQuickGrid
-              compact
-              disabled={sending}
-              onAction={(id) => handleQuickAction(id)}
-            />
-          </div>
-        )}
-
         {messages.map((m, i) => (
           <div
             key={i}
@@ -1641,6 +1641,18 @@ export function LiveCompanion() {
           </div>
         ))}
       </div>
+
+      {/* Below the conversation, not over it. */}
+      {companionOn && messages.length >= 2 && messages.length <= 6 && (
+        <div className="-mx-4 mt-2">
+          <CompanionQuickGrid
+            compact
+            className="mx-0 px-4"
+            disabled={sending}
+            onAction={(id) => handleQuickAction(id)}
+          />
+        </div>
+      )}
 
       {/* Hands-free: running session pill, and the toggle (default off, remembered on this device). */}
       {localPrefs.voiceInputEnabled && (
@@ -1799,7 +1811,7 @@ export function LiveCompanion() {
           <Input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Message your Companion"
+            placeholder="Type a message"
             disabled={sending}
             className="h-11"
             inputMode="text"
