@@ -180,6 +180,7 @@ test("a voice service that does not know the thinking hint still starts the call
 test("voice A says so when its answer has reached the limit, once, and only then", async () => {
   const r = realtime([accepted]);
   const control = await r.start();
+  await control[Symbol.asyncIterator]().next(); // the control connection is open
   const done = (status, reason, metadata) =>
     r.event({
       type: "response.done",
