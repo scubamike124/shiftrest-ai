@@ -1011,11 +1011,12 @@ test("tap to talk: a short word is answered while the question is still being se
   await r.server({ t: "text", who: "user", d: "Hi." });
   await r.server({ t: "text", who: "assistant", d: "Hello, how can I help?" });
   assert.equal(r.client.status, "speaking");
-  assert.deepEqual([r.mics[0].live, r.pcs[0].sending, h.released], [false, "kept words", 0]);
+  // Perhaps still in the middle of it: the microphone closes when the question is over.
+  assert.deepEqual([r.mics[0].live, r.pcs[0].sending, h.released], [true, "kept words", 0]);
   await r.pass(3000);
   h.done();
   await r.flush();
-  assert.deepEqual([r.pcs[0].sending, h.released], [r.silent, 1]);
+  assert.deepEqual([r.mics[0].live, r.pcs[0].sending, h.released], [false, r.silent, 1]);
   await r.server({ t: "text", who: "user", d: "How long should I nap?" });
   await r.reply("Twenty minutes is enough.");
   assert.deepEqual(
@@ -1028,6 +1029,26 @@ test("tap to talk: a short word is answered while the question is still being se
   assert.equal(r.client.status, "waiting");
   await r.pass(13_000);
   closedAll(r);
+});
+
+test("tap to talk: a noise that does not end keeps the microphone open for ten seconds, and a tap talks over the answer", async () => {
+  const begin = async () => {
+    const h = holding();
+    h.spoken = true;
+    const r = rig({ more: { hold: h.hold } });
+    await r.open("tap");
+    await r.server({ t: "text", who: "user", d: "Hi." });
+    await r.server({ t: "text", who: "assistant", d: "Hello, how can I help?" });
+    return r;
+  };
+  const r = await begin();
+  await r.pass(10_100);
+  assert.equal(r.mics[0].live, false);
+  const t = await begin();
+  await t.client.tap();
+  await t.flush();
+  assert.deepEqual([t.client.status, t.mics.map((m) => m.live)], ["listening", [false, true]]);
+  assert.equal(t.pcs[0].sending, t.mics[1]);
 });
 
 test("tap to talk: only a cough was kept: the microphone closes as when nobody has spoken", async () => {
