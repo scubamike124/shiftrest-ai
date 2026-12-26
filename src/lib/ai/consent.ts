@@ -17,7 +17,7 @@
 // app asks again.
 
 export const AI_CONSENT_KEY = "ai_data_sharing";
-export const AI_CONSENT_VERSION = "2026-11-15";
+export const AI_CONSENT_VERSION = "2026-12-26";
 export const AI_CONSENT_DOCUMENT_SLUG = "ai-data-sharing";
 export const AI_CONSENT_WITHDRAWN_SLUG = "ai-data-sharing-withdrawn";
 
@@ -43,13 +43,13 @@ export type AIConsentProvider = {
 export const AI_CONSENT_PROVIDERS: AIConsentProvider[] = [
   {
     name: "Google Gemini, through the Lovable AI Gateway",
-    what: "Your coach messages, plus the schedule, sleep, preference and profile context RestPilot adds to them, AI memories (only if you turned AI memory on), and summaries from a wearable you connect (Fitbit or Oura).",
-    why: "To write coach replies, briefings, plans, insights and shift-swap advice.",
+    what: "Your coach messages, plus the schedule, sleep, preference and profile context RestPilot adds to them, AI memories (only if you turned AI memory on), and summaries from a wearable you connect (Fitbit or Oura). For speech also your voice recordings, the text read aloud to you and your voice settings.",
+    why: "To write coach replies, briefings, plans, insights and shift-swap advice, to turn speech into text, and to read replies and briefings aloud.",
   },
   {
     name: "OpenAI, directly and through the Lovable AI Gateway",
-    what: "Your voice recordings, the text read aloud to you, your preferred name and voice settings.",
-    why: "To turn speech into text, read replies and briefings aloud, and run live voice conversations.",
+    what: "Your voice recordings, the text read aloud to you, your preferred name and voice settings. In a live voice conversation, and when Google Gemini is not available, also the same data as listed for Google Gemini above.",
+    why: "To turn speech into text, read replies and briefings aloud, run live voice conversations, and stand in for Google Gemini.",
   },
   {
     name: "ElevenLabs",

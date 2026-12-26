@@ -235,13 +235,18 @@ export const Route = createFileRoute("/legal/privacy")({
           shifts and schedule, sleep and fatigue estimates, preferences,
           preferred name, AI memories (only if you turned AI memory on), and
           summaries from a wearable you connected earlier (Fitbit or Oura). Used to write
-          coach replies, briefings, plans, insights and shift-swap advice.
+          coach replies, briefings, plans, insights and shift-swap advice. For
+          speech-to-text and spoken replies and briefings it also receives your
+          voice recordings, the text read aloud to you and your voice settings.
         </li>
         <li>
           <strong>OpenAI</strong> (directly, and through the Lovable AI
           Gateway): your voice recordings, the text read aloud to you, your
-          preferred name and your voice settings. Used for speech-to-text,
-          spoken replies and briefings, and live voice conversations.
+          preferred name and your voice settings. In a live voice conversation,
+          and when Google Gemini is not available, OpenAI also receives the
+          same data as listed above for Google Gemini. Used for speech-to-text,
+          spoken replies and briefings, live voice conversations, and as a
+          stand-in for Google Gemini.
         </li>
         <li>
           <strong>ElevenLabs:</strong> the text of companion replies being read
@@ -254,7 +259,8 @@ export const Route = createFileRoute("/legal/privacy")({
         an overdose, RestPilot shows crisis support on your device and does not
         send that message to an AI provider, whether or not you have allowed AI
         features. Voice is different: when you use speech-to-text or a live
-        voice conversation, your audio is sent to the voice provider (OpenAI)
+        voice conversation, your audio is sent to the voice provider (OpenAI or
+        Google)
         when you speak or record, before any check of the words can run.
       </p>
       <p>

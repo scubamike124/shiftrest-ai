@@ -61,12 +61,13 @@ export const Route = createFileRoute("/api/stt")({
         }
         const language = inbound.get("language");
 
-        const upstreamForm = new FormData();
-        upstreamForm.append("model", "openai/gpt-4o-mini-transcribe");
-        upstreamForm.append("file", file, "recording.wav");
-        if (typeof language === "string" && language) {
-          upstreamForm.append("language", language);
-        }
+        const formFor = (model: string) => {
+          const form = new FormData();
+          form.append("model", model);
+          form.append("file", file, "recording.wav");
+          if (typeof language === "string" && language) form.append("language", language);
+          return form;
+        };
 
         const { requireAIBudget, recordAIUsage, estimateSttTokens } =
           await import("@/lib/ai/log.server");
@@ -77,12 +78,21 @@ export const Route = createFileRoute("/api/stt")({
 
           const prepared = Date.now();
           let upstream: Response;
+          let model: string;
           try {
-            upstream = await fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${apiKey}` },
-              body: upstreamForm,
-            });
+            const { withSpeechModel } = await import("@/lib/ai/speech-models.server");
+            // `next`: the check page asks for the model that takes over.
+            ({ res: upstream, model } = await withSpeechModel(
+              "listen",
+              inbound.get("next") === "1",
+              async (m) => ({
+                res: await fetch("https://ai.gateway.lovable.dev/v1/audio/transcriptions", {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${apiKey}` },
+                  body: formFor(m),
+                }),
+              }),
+            ));
           } catch (e) {
             // The provider could not be reached: a retryable 503 with a provider
             // code instead of an unhandled error. Nothing is debited.
@@ -166,7 +176,7 @@ export const Route = createFileRoute("/api/stt")({
                 authed.userId,
                 {
                   intent: "stt",
-                  model: "openai/gpt-4o-mini-transcribe",
+                  model,
                   promptTokens: Math.max(inTok, hold.units - outTok),
                   completionTokens: outTok,
                   startedAt: started,

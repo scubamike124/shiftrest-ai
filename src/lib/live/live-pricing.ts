@@ -55,8 +55,11 @@ export const REALTIME_MINI_USD_PER_M = {
   textOut: 2.4,
 } as const;
 
-/** gpt-4o-mini-transcribe, for the text of what the user says ("direct" engine). */
-export const TRANSCRIPTION_USD_PER_MINUTE = 0.003;
+/**
+ * For the text of what the user says ("direct" engine): gpt-transcribe, which takes over in February
+ * 2027 (realtime-control.server.ts); gpt-4o-mini-transcribe until then costs 0.003.
+ */
+export const TRANSCRIPTION_USD_PER_MINUTE = 0.0045;
 
 type Details = { text_tokens?: number; audio_tokens?: number };
 export type RealtimeUsage = {

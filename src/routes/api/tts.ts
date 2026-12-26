@@ -175,6 +175,8 @@ export const Route = createFileRoute("/api/tts")({
             mode?: SpeakMode;
             /** "pcm": the page can play raw PCM while it streams in. Only an offer: the answer says what it is. */
             format?: string;
+            /** The check page: the voice that takes over (speech-models.server.ts). */
+            next?: boolean;
           };
           const text = body.text;
           if (typeof text !== "string" || !text.trim()) {
@@ -226,38 +228,59 @@ export const Route = createFileRoute("/api/tts")({
           const ctrl = new AbortController();
           if (request.signal?.aborted) ctrl.abort();
           request.signal?.addEventListener("abort", () => ctrl.abort(), { once: true });
-          const timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
+          let timer = setTimeout(() => ctrl.abort(), UPSTREAM_START_TIMEOUT_MS);
           let upstream: Response;
           let audio: ReadableStream<Uint8Array> | null = null;
           // Held in an object: it is set from the first-chunk callback below.
           const answer: { format: TtsFormat } = { format: { kind: "mp3" } };
           const upstreamStartedAt = Date.now();
           const preparedMs = upstreamStartedAt - startedAt;
+          let model: string;
           try {
-            const callGateway = (format: "pcm" | "mp3") =>
+            const { geminiSpeechBody, wavOf, withSpeechModel } =
+              await import("@/lib/ai/speech-models.server");
+            const callGateway = (body: string) =>
               fetch("https://ai.gateway.lovable.dev/v1/audio/speech", {
                 method: "POST",
                 headers: {
                   Authorization: `Bearer ${apiKey}`,
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify({
-                  model: "openai/gpt-4o-mini-tts",
-                  input,
-                  voice: merged.voiceId,
-                  response_format: format,
-                  speed: merged.speed,
-                  instructions,
-                }),
+                body,
                 signal: ctrl.signal,
               });
-            // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
-            // right here (nothing was generated or billed), and remembered for a while.
-            const result = await callTtsUpstream({
-              wantPcm: body.format === "pcm",
-              call: callGateway,
+            const result = await withSpeechModel("read", body.next === true, async (m, next) => {
+              if (next) {
+                // It may send nothing before the whole clip is ready.
+                clearTimeout(timer);
+                timer = setTimeout(
+                  () => ctrl.abort(),
+                  UPSTREAM_START_TIMEOUT_MS + input.length * 15,
+                );
+                const speech = { model: m, input, voice: merged.voiceId, instructions };
+                const res = await callGateway(geminiSpeechBody({ ...speech, speed: merged.speed }));
+                return { res, requested: "pcm" as const, next };
+              }
+              // PCM is an optimisation the gateway may not support: a refusal is retried as mp3
+              // right here (nothing was generated or billed), and remembered for a while.
+              const { upstream: res, requested } = await callTtsUpstream({
+                wantPcm: body.format === "pcm",
+                call: (format) =>
+                  callGateway(
+                    JSON.stringify({
+                      model: m,
+                      input,
+                      voice: merged.voiceId,
+                      response_format: format,
+                      speed: merged.speed,
+                      instructions,
+                    }),
+                  ),
+              });
+              return { res, requested, next };
             });
-            upstream = result.upstream;
+            upstream = result.res;
+            model = result.model;
             if (upstream.ok) {
               audio = await openAudioStream(upstream, (first) => {
                 answer.format = classifyUpstreamAudio({
@@ -267,9 +290,14 @@ export const Route = createFileRoute("/api/tts")({
                 });
               });
               // Asked for PCM but got something else (mp3 with a PCM request, ...): do not ask again soon.
-              if (result.requested === "pcm") {
+              if (result.requested === "pcm" && !result.next) {
                 if (answer.format.kind === "pcm") pcmGate.notePcm();
                 else pcmGate.noteNotPcm();
+              }
+              // Raw samples for a page that has not asked for them: a file it can play.
+              if (audio && answer.format.kind === "pcm" && body.format !== "pcm") {
+                audio = (await wavOf(audio, answer.format.rate)).stream();
+                answer.format = { kind: "wav" };
               }
             }
           } finally {
@@ -361,7 +389,7 @@ export const Route = createFileRoute("/api/tts")({
                 {
                   intent: "tts",
                   startedAt,
-                  model: "openai/gpt-4o-mini-tts",
+                  model,
                   promptTokens: hold.units,
                 },
                 undefined,
