@@ -34,6 +34,13 @@ export type LiveStep =
   | "media"
   | "live";
 
+/**
+ * What is certain about the microphone. "hearing": sound has come out of it, and what is said now is kept or
+ * sent. "waiting": it is open, and nothing shows yet that it works. "nothing": the same for so long that the
+ * page says what else can be done. "off": neither, for example while an answer is spoken.
+ */
+export type MicView = "off" | "waiting" | "nothing" | "hearing";
+
 export type LiveClientDeps = {
   /** fetch with the consent rule and the signed-in token (aiFetch). */
   request(body: string, signal: AbortSignal): Promise<Response>;
@@ -56,13 +63,8 @@ export type LiveClientDeps = {
   listens?(): boolean;
   /** Tries to make it possible again, for a moment. */
   wake?(): Promise<boolean>;
-  /** Sound comes from the microphone, and it is kept or sent: only now may the page say so. */
-  onRecording?(): void;
-  /**
-   * The microphone is open and nothing shows that it works: not yet ("waiting"), or for so long that the page
-   * says what else can be done ("nothing"). False as soon as something shows it.
-   */
-  onSilent?(silent: false | "waiting" | "nothing"): void;
+  /** The one thing the page may show about the microphone; "listening" and red only for "hearing". */
+  onMic?(mic: MicView): void;
   /** How often a connection that fails before the talk has begun is made again, with the same words. */
   retries?: number;
   /** That connection is given up; the next one follows at once. */
@@ -200,6 +202,10 @@ export class LiveClient {
   /** Whether it works cannot be seen here: the talk goes on, and the page does not say "listening". */
   private unsure = false;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
+  private hint: "off" | "waiting" | "nothing" = "off";
+  /** The phone has muted the open microphone. */
+  private muted = false;
+  private told: MicView = "off";
   /** The track that `outgoing` names is on the connection. */
   private sending = false;
   private micTimer: ReturnType<typeof setTimeout> | null = null;
@@ -341,10 +347,7 @@ export class LiveClient {
   private openMic(mic: MediaStream, keep: boolean, again = false) {
     this.takeMic(mic);
     this.hearing = this.unsure = false;
-    if (this.hintTimer === null)
-      this.hintTimer = setTimeout(() => {
-        if (this.mic && !this.hearing) this.d.onSilent?.("nothing");
-      }, NO_SPEECH_MS);
+    if (this.hintTimer === null) this.startHint();
     const heard = () => this.heardMic(mic);
     this.held = (keep && this.d.hold?.(mic, heard)) || null;
     if (!this.held && this.d.hears) this.stopHearing = this.d.hears(mic, heard);
@@ -370,7 +373,7 @@ export class LiveClient {
         else if (this.mode === "tap") wait(NO_SPEECH_MS - MUTED_MS, () => this.finish("no_speech"));
       });
     wait(SILENT_MS[0], () => {
-      this.d.onSilent?.("waiting");
+      this.doubt("waiting");
       wait(SILENT_MS[1] - SILENT_MS[0], () => void this.reopen(keep));
     });
   }
@@ -386,8 +389,7 @@ export class LiveClient {
     this.hearing = true;
     this.unsure = false;
     this.d.onStep?.("recording");
-    this.d.onSilent?.(false);
-    this.d.onRecording?.();
+    this.doubt("off");
     this.maybeReady();
   }
 
@@ -408,12 +410,40 @@ export class LiveClient {
       if (this.mic !== mic || this.hearing || this.unsure) return;
       this.stopWaiting();
       this.unsure = true;
-      this.d.onSilent?.("waiting");
+      this.doubt("waiting");
       this.maybeReady();
     };
     if (track?.muted) track.addEventListener("unmute", go);
     else go();
     if (held) void this.attach();
+  }
+
+  /** Worked out from what is the case, never from what happened last. */
+  private view(): MicView {
+    if (this.status !== "connecting" && this.status !== "listening") return "off";
+    const arrives = this.held !== null || (this.ready && this.sending);
+    if (this.mic && this.hearing && !this.muted && arrives) return "hearing";
+    return this.mic || this.micPending ? this.hint : "off";
+  }
+
+  private tell() {
+    const view = this.view();
+    if (view === this.told) return;
+    this.told = view;
+    this.d.onMic?.(view);
+  }
+
+  private doubt(hint: "off" | "waiting" | "nothing") {
+    this.hint = hint;
+    this.tell();
+  }
+
+  private startHint() {
+    this.stopHint();
+    this.hintTimer = setTimeout(() => {
+      this.hintTimer = null;
+      if ((this.mic || this.micPending) && !this.hearing) this.doubt("nothing");
+    }, NO_SPEECH_MS);
   }
 
   private stopHint() {
@@ -432,9 +462,11 @@ export class LiveClient {
   private async reopen(keep: boolean) {
     const old = this.mic;
     this.mic = null;
+    this.hearing = this.unsure = false;
     this.stopWaiting();
     this.held?.release();
     this.held = null;
+    this.tell();
     if (old) stopAll(old);
     this.micTimer = setTimeout(() => this.finish("mic_failed"), MUTED_MS - SILENT_MS[1]);
     try {
@@ -474,6 +506,7 @@ export class LiveClient {
     if (this.pc !== pc || track !== this.outgoing()) return; // there is something newer
     if (done) {
       this.sending = true;
+      this.tell();
       return this.maybeReady();
     }
     if (!this.connectAgain("connect")) this.finish("mic_failed");
@@ -595,6 +628,12 @@ export class LiveClient {
 
   /** A tap while a call is open. */
   async tap(): Promise<void> {
+    // "I haven't heard anything yet, tap to try again": the microphone is opened anew, the talk stays.
+    if (this.view() === "nothing" && this.mic) {
+      this.doubt("waiting");
+      this.startHint();
+      return this.reopen(!this.ready);
+    }
     // The page has a button of its own to give up. A second tap out of impatience must not begin the wait anew.
     if (this.status === "connecting") return;
     if (this.status === "listening" && Date.now() - this.liveAt < ACCIDENT_MS) return;
@@ -949,6 +988,7 @@ export class LiveClient {
 
   private takeMic(mic: MediaStream) {
     this.mic = mic;
+    this.muted = false;
     for (const t of mic.getTracks()) {
       const lost = () => {
         if (this.mic === mic) this.finish("mic_lost");
@@ -956,13 +996,18 @@ export class LiveClient {
       t.addEventListener("ended", lost);
       // iOS mutes the track for a phone call or Siri. A short mute at the start is normal.
       t.addEventListener("mute", () => {
-        if (this.mic === mic) this.d.onSilent?.("waiting");
+        if (this.mic === mic) {
+          this.muted = true;
+          this.doubt("waiting");
+        }
         this.after(2500, () => {
           if (t.muted) lost();
         });
       });
       t.addEventListener("unmute", () => {
-        if (this.mic === mic && this.hearing) this.d.onSilent?.(false);
+        if (this.mic !== mic) return;
+        this.muted = false;
+        this.tell();
       });
     }
   }
@@ -1016,6 +1061,7 @@ export class LiveClient {
     const mic = this.mic;
     if (!mic) return;
     this.mic = null;
+    this.tell();
     if (finishFirst && this.held && this.held.lagMs() > 0) {
       this.held.open(() => void this.sendMic()); // then silence
       return stopAll(mic);
@@ -1088,6 +1134,12 @@ export class LiveClient {
     if (this.status === s) return;
     this.status = s;
     this.d.onStatus(s);
+    // Back from an answer, for example to a typed question: that says nothing about the microphone.
+    if (s === "listening" && this.mic && !this.hearing) {
+      this.hint = "waiting";
+      this.startHint();
+    }
+    this.tell();
   }
   private after(ms: number, fn: () => void) {
     const h = setTimeout(() => {

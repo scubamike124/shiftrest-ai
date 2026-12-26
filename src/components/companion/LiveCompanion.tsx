@@ -24,6 +24,7 @@ import { avatarStateLabel } from "@/components/companion/Avatar";
 import { isQuietModeOn } from "@/lib/quiet-mode";
 import { isYes, isNo } from "@/lib/voice/companion-sound-bridge";
 import { useLiveVoice } from "@/lib/live/useLiveVoice";
+import type { MicView } from "@/lib/live/live-client";
 import { preferPlaybackSession } from "@/lib/voice/audio-session";
 import { parseIntent, type Intent } from "@/lib/voice/intent-router";
 import { TRACKS } from "@/lib/sounds/catalog";
@@ -186,13 +187,15 @@ const NO_SOUND = {
   nothing:
     "I haven't heard anything yet. Speak now, tap the mic to try again, or type your message.",
 };
-/** While the talk is being connected. "Listening" only when what is said is really kept. */
-function connectingLine(recording: boolean, slow: boolean, silent: false | "waiting" | "nothing") {
-  if (silent) return NO_SOUND[silent];
-  if (recording)
+/** The line at the microphone while it is the user's turn. "Listening" only when what is said arrives. */
+function micLine(mic: MicView, connecting: boolean, slow: boolean) {
+  if (mic === "waiting" || mic === "nothing") return NO_SOUND[mic];
+  if (mic === "hearing") {
+    if (!connecting) return "Listening…";
     return slow
       ? "This is taking longer. Keep talking, I'll answer as soon as I'm connected."
       : "Listening, go ahead";
+  }
   return slow ? "This is taking longer than usual…" : "Getting ready…";
 }
 
@@ -301,8 +304,7 @@ export function LiveCompanion() {
     quiet: () => !repliesAudibleNow(),
   });
   const connecting = live.status === "connecting";
-  // What is said now is heard, or kept until the talk is connected. Never on before that.
-  const micOn = !live.silent && (live.status === "listening" || (connecting && live.recording));
+  const micOn = live.mic === "hearing";
   const [paused, setPaused] = useState<string | null>(null);
   /** A typed message that a talk could not take; it is answered as text. */
   const [resend, setResend] = useState<string | null>(null);
@@ -1767,13 +1769,9 @@ export function LiveCompanion() {
                 ) : (
                   <Volume2 className="h-3 w-3 text-primary" />
                 )}
-                {connecting
-                  ? connectingLine(live.recording, live.slow, live.silent)
-                  : live.status === "listening"
-                    ? live.silent
-                      ? NO_SOUND[live.silent]
-                      : "Listening…"
-                    : live.status === "thinking"
+                {connecting || live.status === "listening"
+                  ? micLine(live.mic, connecting, live.slow)
+                  : live.status === "thinking"
                       ? "Thinking…"
                       : live.status === "speaking"
                         ? "Speaking…"
@@ -1834,15 +1832,17 @@ export function LiveCompanion() {
               aria-label={
                 !live.active
                   ? "Start voice conversation"
-                  : connecting
-                    ? micOn
-                      ? "Listening"
-                      : "Getting ready"
-                    : live.mode === "handsfree"
-                      ? "End voice conversation"
-                      : micOn
-                        ? "Finish speaking"
-                        : "Talk again"
+                  : live.mic === "nothing"
+                    ? "Try the microphone again"
+                    : connecting
+                      ? micOn
+                        ? "Listening"
+                        : "Getting ready"
+                      : live.mode === "handsfree"
+                        ? "End voice conversation"
+                        : micOn
+                          ? "Finish speaking"
+                          : "Talk again"
               }
               aria-pressed={live.active}
               onClick={() => void handleMicTap()}
