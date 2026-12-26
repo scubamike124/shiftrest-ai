@@ -165,7 +165,9 @@ const mic = (p, name) => p.getByRole("button", { name }).tap();
 const says = (p, t) => p.getByText(t, { exact: true }).first().waitFor({ timeout: 20_000 });
 const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const starts = () => prov.log.filter((l) => l.what === "start").length;
-const closes = () => prov.log.filter((l) => /hangup|session.close/.test(l.what)).length;
+// Calls that were hung up; the page and the server may both do it for the same one.
+const closes = () =>
+  new Set(prov.log.filter((l) => /hangup|session.close/.test(l.what)).map((l) => l.id)).size;
 
 if (process.env.START) {
   const { startScenes } = await import("./start.mjs");
