@@ -182,7 +182,7 @@ function timeGreeting(name: string): { hi: string; sub: string } {
   return { hi, sub };
 }
 
-const NO_SOUND = "No sound from the microphone yet. Say something…";
+const NO_SOUND = "The microphone is starting. Speak now, or type your message.";
 /** While the talk is being connected. "Listening" only when what is said is really kept. */
 function connectingLine(recording: boolean, slow: boolean, silent: boolean) {
   if (silent) return NO_SOUND;

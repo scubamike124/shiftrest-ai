@@ -52,6 +52,10 @@ export type LiveClientDeps = {
   hold?(mic: MediaStream, onRecording: () => void): HeldSpeech | null;
   /** Tells when the first real sound comes out of the microphone (held-speech.ts); returns how to stop. */
   hears?(mic: MediaStream, onSound: () => void): (() => void) | null;
+  /** Can the page listen into sound right now? Without that, zeros say nothing about the microphone. */
+  listens?(): boolean;
+  /** Tries to make it possible again, for a moment. */
+  wake?(): Promise<boolean>;
   /** Sound comes from the microphone, and it is kept or sent: only now may the page say so. */
   onRecording?(): void;
   /** The microphone is open and gives no sound at all, or gives some again. */
@@ -94,8 +98,8 @@ const SPARE_MS = 10 * 60_000;
 const REST_MS = 10_000;
 /** An open microphone gives nothing but zeros: this is said after the first, and it is opened again after the second. */
 const SILENT_MS = [1500, 3000];
-/** Then it is given up after this long. */
-const STILL_SILENT_MS = 5000;
+/** Then it is given up after this long, in all, when the phone says itself that the microphone is muted. */
+const MUTED_MS = 8000;
 /** A second tap this soon after the beginning is an accident. */
 const ACCIDENT_MS = 1000;
 /** Tap mode: nothing was said for this long after the call was ready. */
@@ -186,6 +190,8 @@ export class LiveClient {
   private liveAt = 0;
   /** The phone has been asked for the microphone and has not answered. */
   private micPending = false;
+  /** Counts the openings of the microphone: one that has been overtaken is stopped as soon as it is there. */
+  private asked = 0;
   /** Real sound has come out of the open microphone. */
   private hearing = false;
   /** The track that `outgoing` names is on the connection. */
@@ -288,13 +294,12 @@ export class LiveClient {
     this.typed = this.taken = null;
     this.set("connecting");
     this.d.audio.muted = this.d.quiet?.() ?? false;
-    const micP = this.d.getUserMedia(MIC); // before any await
+    const micP = this.askMic(); // before any await
     this.silent = this.d.silence();
     // The iPhone may have to ask for the microphone first; then nothing else begins before the answer.
     const early = this.d.micKnown?.() ?? false;
     if (early) void this.connect();
-    let mic: MediaStream;
-    this.micPending = true;
+    let mic: MediaStream | null;
     try {
       mic = await micP;
     } catch (e) {
@@ -303,45 +308,92 @@ export class LiveClient {
       if (mine()) this.finish(denied ? "mic_denied" : "mic_failed");
       return;
     }
-    if (!mine()) return stopAll(mic);
-    this.micPending = false;
+    if (!mic) return;
     this.d.onStep?.("mic");
     this.openMic(mic, true);
     if (!early) return this.connect();
     await this.attach();
   }
 
+  /** The microphone, or null when it is not wanted any more: then it is off again. The last one asked for counts. */
+  private async askMic(): Promise<MediaStream | null> {
+    const n = ++this.asked;
+    this.micPending = true;
+    try {
+      const mic = await this.d.getUserMedia(MIC);
+      if (n === this.asked) return mic;
+      stopAll(mic);
+      return null;
+    } catch (e) {
+      if (n === this.asked) throw e;
+      return null;
+    } finally {
+      if (n === this.asked) this.micPending = false;
+    }
+  }
+
   /** `keep`: what is said is kept until the talk is connected. */
   private openMic(mic: MediaStream, keep: boolean, again = false) {
     this.takeMic(mic);
     this.hearing = false;
-    const heard = () => {
-      if (this.mic !== mic || this.hearing) return;
-      this.stopWaiting();
-      this.hearing = true;
-      this.d.onStep?.("recording");
-      this.d.onSilent?.(false);
-      this.d.onRecording?.();
-      this.maybeReady();
-    };
+    const heard = () => this.heardMic(mic);
     this.held = (keep && this.d.hold?.(mic, heard)) || null;
     if (!this.held && this.d.hears) this.stopHearing = this.d.hears(mic, heard);
-    if (!this.held && !this.stopHearing) {
-      // This browser cannot listen into the sound; it says at least whether there is one.
-      const [track] = mic.getAudioTracks();
-      if (!track?.muted) return heard();
-      track.addEventListener("unmute", heard);
-    }
+    if (!this.held && !this.stopHearing) this.trustTrack(mic);
+    else if (!this.listens())
+      void this.d.wake?.().then((awake) => {
+        if (!awake && this.mic === mic && !this.hearing) this.trustTrack(mic);
+      });
+    if (this.hearing) return;
     const wait = (ms: number, fn: () => void) => {
       this.micTimer = setTimeout(() => {
-        if (this.mic === mic && !this.hearing) fn();
+        if (this.mic !== mic || this.hearing) return;
+        if ((this.held || this.stopHearing) && !this.listens()) this.trustTrack(mic);
+        if (!this.hearing) fn();
       }, ms);
     };
-    if (again) return wait(STILL_SILENT_MS, () => this.noSound());
+    // Some microphones give exact zeros until somebody speaks. As long as the phone does not call this one
+    // muted, it only waits: the page says that it is starting, and the usual limits for silence end it.
+    const muted = () => mic.getAudioTracks().some((t) => t.muted);
+    if (again)
+      return wait(MUTED_MS - SILENT_MS[1], () => {
+        if (muted()) this.finish("mic_failed", VOICE_LINES.mic_silent);
+        else if (this.mode === "tap") wait(NO_SPEECH_MS - MUTED_MS, () => this.finish("no_speech"));
+      });
     wait(SILENT_MS[0], () => {
       this.d.onSilent?.(true);
       wait(SILENT_MS[1] - SILENT_MS[0], () => void this.reopen(keep));
     });
+  }
+
+  private listens() {
+    return this.d.listens?.() ?? true;
+  }
+
+  private heardMic(mic: MediaStream) {
+    if (this.mic !== mic || this.hearing) return;
+    this.stopWaiting();
+    this.hearing = true;
+    this.d.onStep?.("recording");
+    this.d.onSilent?.(false);
+    this.d.onRecording?.();
+    this.maybeReady();
+  }
+
+  /**
+   * The page cannot listen into the sound (an old browser, or its sound output stands still after a phone
+   * call): the microphone is sent as it is, and the phone says whether it is muted.
+   */
+  private trustTrack(mic: MediaStream) {
+    this.stopHearing?.();
+    this.stopHearing = null;
+    const { held } = this;
+    this.held = null;
+    held?.release();
+    const [track] = mic.getAudioTracks();
+    if (track?.muted) track.addEventListener("unmute", () => this.heardMic(mic));
+    else this.heardMic(mic);
+    if (held) void this.attach();
   }
 
   private stopWaiting() {
@@ -353,31 +405,22 @@ export class LiveClient {
 
   /** Nothing but zeros: the microphone is opened once more. Nothing has been said into it. */
   private async reopen(keep: boolean) {
-    const { epoch } = this;
     const old = this.mic;
     this.mic = null;
     this.stopWaiting();
     this.held?.release();
     this.held = null;
     if (old) stopAll(old);
-    this.micPending = true;
-    this.micTimer = setTimeout(() => this.noSound(), STILL_SILENT_MS);
-    let mic: MediaStream;
+    this.micTimer = setTimeout(() => this.finish("mic_failed"), MUTED_MS - SILENT_MS[1]);
     try {
-      mic = await this.d.getUserMedia(MIC);
+      const mic = await this.askMic();
+      if (!mic) return;
+      this.stopWaiting();
+      this.openMic(mic, keep, true);
     } catch {
-      if (epoch === this.epoch) this.finish("mic_failed");
-      return;
+      return this.finish("mic_failed");
     }
-    if (epoch !== this.epoch) return stopAll(mic);
-    this.micPending = false;
-    this.stopWaiting();
-    this.openMic(mic, keep, true);
     await this.attach();
-  }
-
-  private noSound() {
-    this.finish("mic_failed", VOICE_LINES.mic_silent);
   }
 
   /** Puts a track on the connection; a second time if it fails. */
@@ -527,11 +570,10 @@ export class LiveClient {
       if (this.status === "listening") this.set("thinking");
       return;
     }
-    if (this.closing) return;
+    if (this.closing || this.micPending) return; // it is being opened already
     // Talk again, or talk over the answer: it falls silent at once. Only the old answer: the
     // sound is back before the next one, so that its first words are heard.
     this.closeMic();
-    const epoch = this.epoch;
     this.clear("keepOpen");
     this.oldTextUntil = Date.now() + OLD_TEXT_MS;
     if (this.status !== "waiting") {
@@ -542,17 +584,15 @@ export class LiveClient {
     }
     this.replyStarted = false;
     this.early = "";
-    let mic: MediaStream;
     try {
-      mic = await this.d.getUserMedia(MIC);
+      const mic = await this.askMic();
+      if (!mic) return;
+      // As at the beginning: "listening" only when sound comes from the microphone and goes out.
+      this.set("connecting");
+      this.openMic(mic, false);
     } catch {
-      if (epoch === this.epoch) this.finish("mic_failed");
-      return;
+      return this.finish("mic_failed");
     }
-    if (epoch !== this.epoch || !this.sender) return stopAll(mic);
-    // As at the beginning: "listening" only when sound comes from the microphone and goes out.
-    this.set("connecting");
-    this.openMic(mic, false);
     await this.attach();
   }
 
@@ -789,6 +829,8 @@ export class LiveClient {
     }
     if (pc !== this.pc) return;
     const now = Date.now();
+    // The kept words come out of the page's own sound; when that stands still, the microphone goes on.
+    if (this.held && !this.listens()) void this.sendMic();
     if (this.d.audio.paused && this.d.audio.srcObject) {
       // iOS can pause the sound when the microphone opens or closes: the answer must go on. Any
       // other pause is meant (headphones taken off): it must not go on from the speaker.
@@ -903,7 +945,11 @@ export class LiveClient {
     if (!held) return; // it is sent already
     this.noteLastWord();
     const done = await this.swap(this.mic?.getAudioTracks()[0] ?? this.silent);
-    if (this.held !== held || (!done && this.mic)) return;
+    if (this.held !== held) return;
+    if (!done && this.mic) {
+      if (!this.listens()) this.finish("mic_failed"); // neither way is left
+      return;
+    }
     this.held = null;
     held.release();
   }
@@ -927,6 +973,8 @@ export class LiveClient {
 
   /** Stops the microphone itself (the recording indicator goes off) and sends silence instead. */
   private closeMic(finishFirst = false) {
+    this.asked++; // one that is still being opened is not wanted any more
+    this.micPending = false;
     const mic = this.mic;
     if (!mic) return;
     this.mic = null;
@@ -955,6 +1003,7 @@ export class LiveClient {
     if (AGAIN.has(end) && this.connectAgain(end)) return;
     const idle = ["connecting", "listening", "waiting"].includes(this.status) && !this.userText;
     this.epoch++;
+    this.asked++;
     this.clearTimers();
     if (this.poll) clearInterval(this.poll);
     this.poll = null;

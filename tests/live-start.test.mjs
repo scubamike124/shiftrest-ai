@@ -88,7 +88,10 @@ test("recording is said when sound arrives, not when the microphone is promised"
   held.open(() => empty++);
   for (let i = 0; i < 40; i++) sound(0);
   assert.equal(empty, 1);
+  sound(0.2);
+  assert.ok(held.lagMs() > 0 || held.spoke());
   held.release();
+  assert.deepEqual([held.lagMs(), held.spoke()], [0, false], "nothing is remembered");
   assert.equal(node.onaudioprocess, null);
   assert.equal(
     holdSpeech({}, {}, () => {}),
