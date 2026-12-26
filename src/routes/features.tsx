@@ -1,6 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { WebOnly } from "@/components/native/WebOnly";
-import { APP_ONLY_PURCHASE_NOTE, webCheckoutEnabled } from "@/lib/billing-flags";
 import {
   Sparkles,
   Sun,
@@ -189,16 +188,14 @@ function Features() {
             </h2>
             <WebOnly>
               <p className="mt-5 text-lg text-muted-foreground">
-                {webCheckoutEnabled()
-                  ? "14 days free. No card games. Cancel anytime from your account."
-                  : `Start with a free account. ${APP_ONLY_PURCHASE_NOTE}`}
+                Start with a free account and a daily AI allowance. No card needed.
               </p>
               <Link
                 to="/auth"
                 search={{ mode: "signup" }}
                 className="group mt-8 inline-flex items-center gap-2 rounded-full bg-foreground px-7 py-4 text-sm font-semibold text-background transition hover:opacity-90"
               >
-                {webCheckoutEnabled() ? "Start free trial" : "Create a free account"}
+                Create a free account
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </Link>
             </WebOnly>

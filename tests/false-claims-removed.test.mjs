@@ -71,7 +71,7 @@ test("the marketing pages promise only what the app does, and call sample figure
 });
 
 test("home and science: a free account as it is, and only sleep data that can be connected", () => {
-  for (const f of ["index", "science"])
+  for (const f of ["index", "science", "features"])
     assert.doesNotMatch(read(`src/routes/${f}.tsx`), /14[- ]day|14 days|free trial|Priority AI/i, f);
   assert.doesNotMatch(read("src/routes/science.tsx"), /Oura|Fitbit/);
 });

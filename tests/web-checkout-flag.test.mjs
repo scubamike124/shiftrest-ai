@@ -170,8 +170,10 @@ test('/pricing: plan info stays; the "Choose" link to checkout only when checkou
   assert.match(src, /checkoutOn\s*\?\s*"Cancel anytime\. Billed securely through Stripe\./);
 });
 
-test('start-trial wording on /, /features and /science appears only when checkout is on', () => {
-  const files = { 'src/routes/index.tsx': ['Start free — 14 days', 'Start free trial', 'Billed through Stripe', 'Free for 14 days'], 'src/routes/features.tsx': ['Start free trial', '14 days free'], 'src/routes/science.tsx': ['Start free — 14 days'] };
+test('/, /features and /science name no trial; checkout wording on / appears only when checkout is on', () => {
+  const files = { 'src/routes/index.tsx': ['Billed through Stripe'] };
+  for (const f of ['index', 'features', 'science'])
+    assert.doesNotMatch(read(`src/routes/${f}.tsx`), /14[- ]day|14 days|free trial/i, f);
   for (const [f, phrases] of Object.entries(files)) {
     const src = read(f);
     for (const p of phrases) {

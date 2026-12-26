@@ -352,9 +352,11 @@ export const Route = createFileRoute("/legal/privacy")({
         most of these rights directly from{" "}
         <Link to="/profile">Profile</Link>: download your data, manage AI
         memory, or delete your account. Account deletion is permanent: your
-        account and the data stored with it are removed at once, except where
-        we are required to retain it. Copies in our hosting provider's backups
-        are removed on the provider's schedule.
+        account and the data stored with it are removed at once. Copies in our
+        hosting provider's backups are removed on the provider's schedule.
+        Records of past payments, if any, stay with our payment provider, and
+        we keep a log of the emails sent to your address. Deleting your account
+        does not cancel an App Store subscription.
       </p>
       <p>
         California residents: under the CCPA/CPRA, you have rights to know,

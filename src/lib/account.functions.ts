@@ -5,10 +5,13 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
  * Tables that store user-scoped data. Order matters for FK safety, but every
  * row is keyed by user_id so we can purge in any order.
  *
- * Retention exceptions (not deleted on user request):
- *   - subscriptions: kept in canceled state for tax/accounting records.
- *   - legal_acceptances: kept as legally-required audit log.
- *   - notification_log / ai_log / ai_reservations: aggregate operational logs (retained briefly).
+ * subscriptions, legal_acceptances, notification_log, ai_log and
+ * ai_reservations are not listed, but they go too: their user_id references
+ * auth.users ON DELETE CASCADE, so deleting the auth user removes the rows.
+ *
+ * What remains after a deletion: payment records at Stripe, the log of emails
+ * sent (email_send_log, by address, no reference to the user) and backups
+ * until they are overwritten.
  */
 const USER_TABLES = [
   "shifts",
@@ -55,7 +58,9 @@ function ownerColumn(table: string): "id" | "user_id" {
   return table === "profiles" ? "id" : "user_id";
 }
 
-async function attemptStripeCancel(userId: string): Promise<{ canceled: boolean; reason?: string }> {
+async function attemptStripeCancel(
+  userId: string,
+): Promise<{ canceled: boolean; reason?: string; notCanceled?: string[] }> {
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: subs } = await supabaseAdmin
@@ -65,6 +70,7 @@ async function attemptStripeCancel(userId: string): Promise<{ canceled: boolean;
     if (!subs || subs.length === 0) return { canceled: false, reason: "no_subscription" };
     const { createStripeClient } = await import("@/lib/stripe.server");
     let canceledAny = false;
+    const notCanceled: string[] = [];
     for (const row of subs) {
       if (!row.stripe_subscription_id) continue;
       if (row.status === "canceled") continue;
@@ -78,9 +84,10 @@ async function attemptStripeCancel(userId: string): Promise<{ canceled: boolean;
         canceledAny = true;
       } catch (err) {
         console.error("stripe cancel failed", err);
+        notCanceled.push(row.stripe_subscription_id);
       }
     }
-    return { canceled: canceledAny };
+    return { canceled: canceledAny, ...(notCanceled.length ? { notCanceled } : {}) };
   } catch (err) {
     console.error("attemptStripeCancel failed", err);
     return { canceled: false, reason: "error" };
@@ -89,7 +96,7 @@ async function attemptStripeCancel(userId: string): Promise<{ canceled: boolean;
 
 /**
  * Permanently delete the signed-in user's account and personal data.
- * Returns a manifest of what was deleted and what was retained for compliance.
+ * Returns a manifest of what was deleted and what remains.
  */
 export const deleteAccountFn = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -136,10 +143,14 @@ export const deleteAccountFn = createServerFn({ method: "POST" })
     try {
       const { notifyOwner } = await import("@/lib/ops/alert.server");
       await notifyOwner({
-        severity: "warning",
+        // The local subscription row is gone with the account: a subscription Stripe
+        // did not cancel can now be found only here, and would go on charging.
+        severity: stripe.notCanceled || stripe.reason === "error" ? "critical" : "warning",
         service: "account.delete",
-        message: `User ${uid} deleted their account`,
-        meta: { email: userEmail, deleted: deleted.length, failed: failed.length, stripe },
+        message: stripe.notCanceled
+          ? `User ${uid} deleted their account, but Stripe did not cancel ${stripe.notCanceled.join(", ")}: cancel by hand`
+          : `User ${uid} deleted their account`,
+        meta: { deleted: deleted.length, failed: failed.length, stripe },
       });
     } catch {
       /* noop */
@@ -151,9 +162,9 @@ export const deleteAccountFn = createServerFn({ method: "POST" })
       failed,
       stripe,
       retained: [
-        "subscriptions (canceled, retained for tax/accounting)",
-        "legal_acceptances (retained as legal audit log)",
-        "ai_log / notification_log (operational logs, short retention)",
+        "payment records at the payment provider",
+        "log of emails sent to the account's address",
+        "copies in the hosting provider's backups, removed on the provider's schedule",
       ],
     };
   });
