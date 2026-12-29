@@ -33,14 +33,17 @@ export function useAppleHealth() {
       native: inApp,
       onChange: (a) => active && setAvailable(a),
     });
+    let sessionObserved = false;
     void supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
+      if (!active || sessionObserved) return;
       const id = data.session?.user.id ?? null;
       setUserId(id);
       setState(loadAppleHealth(id));
     });
     // Follow sign-in changes, so Connect never saves under a previous account.
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      sessionObserved = true;
       const id = session?.user.id ?? null;
       setUserId(id);
       setState(loadAppleHealth(id));
@@ -54,8 +57,12 @@ export function useAppleHealth() {
 
   // Connect / Disconnect / refresh anywhere in the app updates every view.
   useEffect(() => {
-    const reload = () => setState(loadAppleHealth(userId));
+    const reload = (event: Event) => {
+      if ((event as CustomEvent).detail?.refresh) lastAutoAttempt = 0;
+      setState(loadAppleHealth(userId));
+    };
     window.addEventListener("rp:apple-health-changed", reload);
+    setState(loadAppleHealth(userId));
     return () => window.removeEventListener("rp:apple-health-changed", reload);
   }, [userId]);
 

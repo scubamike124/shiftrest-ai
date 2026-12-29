@@ -219,7 +219,7 @@ test("web fallback: the Apple Health connector stays hidden outside the iPhone a
   }
 });
 
-test("stored data is tied to the account and Disconnect deletes it", async () => {
+test("legacy Health measurements are purged and Disconnect removes the connection", async () => {
   const store = await load("src/lib/health/apple-health-store.ts");
   const mem = new Map();
   globalThis.window = {
@@ -246,7 +246,10 @@ test("stored data is tied to the account and Disconnect deletes it", async () =>
         nights: shortNights,
       }),
     );
-    assert.equal(store.loadAppleHealth("alice").nights.length, 7);
+    store.setAppleHealthAccount("alice");
+    assert.equal(store.loadAppleHealth("alice").nights.length, 0);
+    assert.deepEqual(JSON.parse(mem.get("rp:apple-health:v1")).nights, []);
+    store.setAppleHealthAccount("bob");
     assert.equal(store.loadAppleHealth("bob"), null, "another account never sees it");
     assert.equal(mem.size, 0, "and it is purged");
     mem.set(
@@ -323,7 +326,12 @@ test("a failed HealthKit read keeps the last good nights and does not count as a
       isNativePlatform: () => true,
       getPlatform: () => "ios",
       isPluginAvailable: () => true,
-      Plugins: { RestPilotHealth: { readSamples: async () => reply } },
+      Plugins: {
+        RestPilotHealth: {
+          requestReadAuthorization: async () => ({ requested: true }),
+          readSamples: async () => reply,
+        },
+      },
     },
     localStorage: {
       getItem: (k) => mem.get(k) ?? null,
@@ -338,36 +346,84 @@ test("a failed HealthKit read keeps the last good nights and does not count as a
     }
   };
   try {
-    mem.set(
-      "rp:apple-health:v1",
-      JSON.stringify({
-        v: 1,
-        ownerUserId: "alice",
-        connectedAt: "x",
-        lastReadAt: "then",
-        nights: shortNights,
-      }),
-    );
+    store.setAppleHealthAccount("alice");
+    reply = { sleep: night };
+    const initial = await store.connectAppleHealth("alice");
+    assert.equal(initial.nights.length, 1);
+    const persisted = JSON.parse(mem.get("rp:apple-health:v1"));
+    assert.deepEqual(persisted.nights, []);
+    assert.equal(persisted.lastReadAt, null);
+    reply = { sleep: [], hrv: [], restingHeartRate: [], partialError: "com.apple.healthkit:6" };
     const kept = await store.refreshAppleHealth("alice");
-    assert.equal(kept.nights.length, 7);
-    assert.equal(kept.lastReadAt, "then", "not marked as read, so it retries");
+    assert.equal(kept.nights.length, 1);
+    assert.equal(kept.lastReadAt, initial.lastReadAt, "not marked as read, so it retries");
+    store.resumeAppleHealth();
+    assert.deepEqual(store.loadAppleHealth("alice").nights, []);
+    assert.deepEqual((await store.refreshAppleHealth("alice")).nights, []);
     reply = { sleep: night };
     const fresh = await store.refreshAppleHealth("alice");
     assert.equal(fresh.nights.length, 1);
-    assert.notEqual(fresh.lastReadAt, "then");
+    assert.ok(fresh.lastReadAt);
+    reply = { sleep: [], partialError: "com.apple.healthkit:4" };
+    assert.deepEqual((await store.refreshAppleHealth("alice")).nights, []);
+    reply = { sleep: night };
+    assert.equal((await store.refreshAppleHealth("alice")).nights.length, 1);
+    reply = { sleep: [] };
+    assert.deepEqual((await store.refreshAppleHealth("alice")).nights, []);
+    assert.deepEqual(store.loadAppleHealth("alice").nights, []);
   } finally {
     delete globalThis.window;
   }
 });
 
-test("a partly failed read keeps earlier HRV and resting HR, and retries", async () => {
+test("a partial Health read never restores absent metrics and a failed storage wipe stays disconnected", async () => {
   const store = await load("src/lib/health/apple-health-store.ts");
-  const prev = [{ ...shortNights[6], date: "2026-11-15", hrvMs: 44, restingHr: 58 }];
-  const next = [
-    { ...shortNights[6], date: "2026-11-15", hrvMs: null, restingHr: null, sleepDurationMin: 333 },
-  ];
-  const [m] = store.mergePartial(prev, next);
-  assert.deepEqual([m.sleepDurationMin, m.hrvMs, m.restingHr], [333, 44, 58]);
+  const mem = new Map();
+  let reply = {
+    sleep: night,
+    hrv: [{ ...night[1], ms: 44 }],
+    restingHeartRate: [{ ...night[1], bpm: 58 }],
+  };
+  globalThis.window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => "ios",
+      isPluginAvailable: () => true,
+      Plugins: {
+        RestPilotHealth: {
+          requestReadAuthorization: async () => ({ requested: true }),
+          readSamples: async () => reply,
+        },
+      },
+    },
+    localStorage: {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: () => {
+        throw new Error("unavailable");
+      },
+    },
+    dispatchEvent: () => true,
+  };
+  try {
+    store.setAppleHealthAccount("alice");
+    const initial = await store.connectAppleHealth("alice");
+    assert.equal(initial.nights[0].hrvMs, 44);
+    reply = { sleep: night, partialError: "com.apple.healthkit:6" };
+    const next = await store.refreshAppleHealth("alice");
+    assert.deepEqual(
+      [next.nights[0].hrvMs, next.nights[0].restingHr, next.lastReadAt],
+      [null, null, null],
+    );
+    window.localStorage.setItem = () => {
+      throw new Error("blocked");
+    };
+    store.clearAppleHealth();
+    assert.equal(store.loadAppleHealth("alice"), null);
+    assert.equal(await store.refreshAppleHealth("alice"), null);
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("background re-read: due after an hour, at most once per 15 minutes", async () => {
@@ -392,7 +448,7 @@ test("a refresh that finishes after another account connected leaves that copy a
     v: 1,
     ownerUserId: "bob",
     connectedAt: "x",
-    lastReadAt: "now",
+    lastReadAt: null,
     nights: [],
   });
   globalThis.window = {
@@ -430,8 +486,59 @@ test("a refresh that finishes after another account connected leaves that copy a
         nights: shortNights,
       }),
     );
+    store.setAppleHealthAccount("alice");
     assert.equal(await store.refreshAppleHealth("alice"), null);
     assert.equal(mem.get("rp:apple-health:v1"), bob, "Bob's copy is kept and Alice's is not saved");
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("late Apple Health callbacks cannot reconnect after disconnect, logout or an account switch", async () => {
+  const store = await load("src/lib/health/apple-health-store.ts");
+  const mem = new Map();
+  const plugin = {};
+  globalThis.window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => "ios",
+      isPluginAvailable: () => true,
+      Plugins: { RestPilotHealth: plugin },
+    },
+    localStorage: {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: (k) => mem.delete(k),
+    },
+    dispatchEvent: () => true,
+  };
+  try {
+    store.setAppleHealthAccount("alice");
+    plugin.requestReadAuthorization = async () => {
+      store.clearAppleHealth();
+      return { requested: true };
+    };
+    plugin.readSamples = () => assert.fail("must not read after disconnect");
+    await assert.rejects(store.connectAppleHealth("alice"), /cancelled/);
+    assert.equal(mem.size, 0);
+    plugin.requestReadAuthorization = async () => ({ requested: true });
+    plugin.readSamples = async () => {
+      store.setAppleHealthAccount(null);
+      return { sleep: night };
+    };
+    await assert.rejects(store.connectAppleHealth("alice"), /cancelled/);
+    assert.equal(mem.size, 0);
+    store.setAppleHealthAccount("alice");
+    plugin.readSamples = async () => {
+      store.setAppleHealthAccount("bob");
+      plugin.readSamples = async () => ({ sleep: [] });
+      await store.connectAppleHealth("bob");
+      return { sleep: night };
+    };
+    await assert.rejects(store.connectAppleHealth("alice"), /cancelled/);
+    assert.equal(store.loadAppleHealth("alice"), null);
+    assert.deepEqual(store.loadAppleHealth("bob").nights, []);
+    assert.equal(JSON.parse(mem.get("rp:apple-health:v1")).ownerUserId, "bob");
   } finally {
     delete globalThis.window;
   }

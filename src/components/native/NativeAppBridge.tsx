@@ -16,7 +16,7 @@ import { fetchEmployers } from "@/lib/employers";
 import { DEFAULT_PREFS, fetchPrefs } from "@/lib/prefs";
 import { fetchShifts } from "@/lib/shifts";
 import { isNativeApp } from "@/lib/native-app";
-import { clearAppleHealth } from "@/lib/health/apple-health-store";
+import { resumeAppleHealth, setAppleHealthAccount } from "@/lib/health/apple-health-store";
 import {
   asHandle,
   nativePlugin,
@@ -51,22 +51,25 @@ function Bridge({ signedIn }: { signedIn: boolean }) {
   // Who is signed in; wipe native user data when they sign out.
   useEffect(() => {
     let active = true;
+    let sessionObserved = false;
     supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
+      if (!active || sessionObserved) return;
       const id = data.session?.user.id ?? null;
       setUserId(id);
+      setAppleHealthAccount(id);
       // Opened with nobody signed in (the session expired, or the app was
       // killed mid sign-out): nothing from a previous account may remain.
       if (!id) {
         void clearNativeUserData();
-        clearAppleHealth();
       }
     });
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      sessionObserved = true;
       setUserId(session?.user.id ?? null);
-      if (event === "SIGNED_OUT") {
+      setAppleHealthAccount(session?.user.id ?? null);
+      if (!session || event === "SIGNED_OUT") {
         void clearNativeUserData();
-        clearAppleHealth();
       }
     });
     return () => {
@@ -134,6 +137,7 @@ function Bridge({ signedIn }: { signedIn: boolean }) {
       handles.push(
         asHandle(
           app.addListener("resume", () => {
+            resumeAppleHealth();
             setTick((n) => n + 1);
             void qc.invalidateQueries({ queryKey: ["shifts"] });
           }),
